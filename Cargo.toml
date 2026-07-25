@@ -1,0 +1,28 @@
+[package]
+name = "alint"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+description = "A fast, memory-frugal Ansible linter written in Rust"
+license = "MIT"
+
+[dependencies]
+clap = { version = "4.6.1", features = ["derive"] }
+ignore = "0.4.28"
+rayon = "1.12.0"
+serde_json = "1.0.150"
+yaml-rust2 = "0.11.0"
+
+[lib]
+name = "alint"
+path = "src/lib.rs"
+
+[[bin]]
+name = "alint"
+path = "src/main.rs"
+
+# Optimize the release binary for speed; strip symbols to keep it small.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

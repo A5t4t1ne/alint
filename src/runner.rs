@@ -1,0 +1,341 @@
+//! The lint pipeline: read -> parse -> classify -> run rules -> filter.
+//!
+//! Files are processed in parallel with rayon. Each worker owns exactly
+//! one file at a time — content and parse tree are dropped before the next
+//! file starts — so peak memory is O(threads x largest file), never
+//! O(repository size). Only the violations survive, and those are small.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use rayon::prelude::*;
+
+use crate::ansible::{classify, plays, tasks, LintFile, Play, Task};
+use crate::config::Config;
+use crate::discovery::Candidate;
+use crate::noqa;
+use crate::rules::{Ctx, Rule};
+use crate::violation::{Severity, Violation};
+use crate::yaml::{parse_str, Pos, Span};
+
+/// Files larger than this are almost certainly not hand-written Ansible
+/// content (vault blobs, generated data); refusing them keeps memory flat.
+const MAX_FILE_SIZE: u64 = 5 * 1024 * 1024;
+
+pub struct Summary {
+    pub violations: Vec<Violation>,
+    pub files_scanned: usize,
+    pub duration: std::time::Duration,
+    pub errors: usize,
+    pub warnings: usize,
+}
+
+/// Lint all candidate files in parallel and return sorted violations.
+pub fn lint_files(
+    candidates: Vec<Candidate>,
+    config: &Config,
+    rules: &[&'static dyn Rule],
+) -> Summary {
+    let started = Instant::now();
+    let files_scanned = candidates.len();
+
+    let mut violations: Vec<Violation> = candidates
+        .into_par_iter()
+        .flat_map_iter(|candidate| lint_candidate(&candidate, config, rules))
+        .collect();
+
+    violations.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    let errors = violations
+        .iter()
+        .filter(|v| v.severity == Severity::Error)
+        .count();
+    let warnings = violations.len() - errors;
+
+    Summary {
+        violations,
+        files_scanned,
+        duration: started.elapsed(),
+        errors,
+        warnings,
+    }
+}
+
+fn lint_candidate(
+    candidate: &Candidate,
+    config: &Config,
+    rules: &[&'static dyn Rule],
+) -> Vec<Violation> {
+    let path: Arc<str> = Arc::from(candidate.rel_path.as_str());
+
+    match read_lintable(&candidate.path) {
+        ReadOutcome::Content(content) => {
+            let mut violations = lint_source(&candidate.rel_path, &content, config, rules);
+            // lint_source built its own Arc per call; unify to one.
+            for violation in &mut violations {
+                violation.path = path.clone();
+            }
+            violations
+        }
+        ReadOutcome::Skip => Vec::new(),
+        ReadOutcome::Failure(message) => vec![load_failure(path, message, Severity::Error)],
+    }
+}
+
+enum ReadOutcome {
+    Content(String),
+    /// Legitimately not lintable (vault-encrypted, oversized).
+    Skip,
+    Failure(String),
+}
+
+fn read_lintable(path: &PathBuf) -> ReadOutcome {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.len() > MAX_FILE_SIZE => {
+            return ReadOutcome::Failure(format!(
+                "file skipped: {} bytes exceeds the {MAX_FILE_SIZE} byte limit",
+                meta.len()
+            ))
+        }
+        Ok(_) => {}
+        Err(e) => return ReadOutcome::Failure(format!("cannot stat file: {e}")),
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) => return ReadOutcome::Failure(format!("cannot read file: {e}")),
+    };
+    // Vault-encrypted files cannot be linted without the vault password.
+    if bytes.starts_with(b"$ANSIBLE_VAULT") {
+        return ReadOutcome::Skip;
+    }
+    match String::from_utf8(bytes) {
+        Ok(content) => ReadOutcome::Content(content),
+        Err(_) => ReadOutcome::Failure("file is not valid UTF-8".to_string()),
+    }
+}
+
+fn load_failure(path: Arc<str>, message: String, severity: Severity) -> Violation {
+    Violation {
+        rule: "load-failure",
+        severity,
+        message,
+        path,
+        span: Span::point(Pos { line: 1, col: 0 }),
+    }
+}
+
+/// One YAML document's extracted structure, computed once and reused
+/// across every rule (mirroring the whole-file `plays`/`tasks` reuse this
+/// module has always done — a file with several `---`-separated
+/// documents just repeats that per document instead of assuming one).
+struct DocumentView<'a> {
+    file: LintFile<'a>,
+    plays: Vec<Play<'a>>,
+    tasks: Vec<Task<'a>>,
+}
+
+/// Lint one file's content. Public so tests (and future embedders, e.g.
+/// an LSP server) can lint buffers without touching the filesystem.
+pub fn lint_source(
+    rel_path: &str,
+    content: &str,
+    config: &Config,
+    rules: &[&'static dyn Rule],
+) -> Vec<Violation> {
+    let path: Arc<str> = Arc::from(rel_path);
+    let mut out: Vec<Violation> = Vec::new();
+
+    let parsed = match parse_str(content) {
+        Ok(result) => Some(result),
+        Err(e) => {
+            out.push(load_failure(
+                path.clone(),
+                format!("failed to parse YAML: {e}"),
+                Severity::Error,
+            ));
+            None
+        }
+    };
+    let (docs, warnings) = match parsed {
+        Some(r) => (r.docs, r.warnings),
+        None => (Vec::new(), Vec::new()),
+    };
+
+    let documents: Vec<DocumentView> = docs
+        .iter()
+        .map(|root| {
+            let kind = classify(rel_path, Some(root));
+            let file = LintFile {
+                rel_path,
+                kind,
+                content,
+                root: Some(root),
+                load_warnings: &warnings,
+            };
+            let plays = plays(&file);
+            let tasks = tasks(&file);
+            DocumentView { file, plays, tasks }
+        })
+        .collect();
+
+    // Whole-file (text-level) rules see the first document as `root` for
+    // API uniformity, but by convention only read `content`/`load_warnings`
+    // (see `Rule::check_file`'s doc comment).
+    let whole_file = LintFile {
+        rel_path,
+        kind: documents
+            .first()
+            .map(|d| d.file.kind)
+            .unwrap_or_else(|| classify(rel_path, None)),
+        content,
+        root: docs.first(),
+        load_warnings: &warnings,
+    };
+
+    let noqa_map = noqa::parse(content);
+    let mut ctx = Ctx::new(&whole_file);
+    for rule in rules {
+        rule.check_file(&whole_file, &mut ctx);
+        for doc in &documents {
+            rule.check_document(&doc.file, &mut ctx);
+            for play in &doc.plays {
+                rule.check_play(play, &mut ctx);
+            }
+            for task in &doc.tasks {
+                rule.check_task(task, &mut ctx);
+            }
+        }
+        let base_id = rule.id();
+        let tags = rule.tags();
+        for finding in ctx.take_findings() {
+            if config.is_skipped(finding.id, base_id, tags) {
+                continue;
+            }
+            if noqa::is_suppressed(&noqa_map, finding.span.start.line, finding.id, base_id) {
+                continue;
+            }
+            let severity = if config.is_warning(finding.id, base_id, tags) {
+                Severity::Warning
+            } else {
+                Severity::Error
+            };
+            out.push(Violation {
+                rule: finding.id,
+                severity,
+                message: finding.message,
+                path: path.clone(),
+                span: finding.span,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::REGISTRY;
+
+    #[test]
+    fn broken_yaml_yields_load_failure_not_panic() {
+        let config = Config::default();
+        let out = lint_source("x.yml", "foo: [unclosed\n  bar: {\n", &config, REGISTRY);
+        assert!(out.iter().any(|v| v.rule == "load-failure"));
+    }
+
+    #[test]
+    fn skip_list_filters_variants() {
+        let config = Config {
+            skip_list: vec!["name[missing]".into()],
+            ..Config::default()
+        };
+        let src = "---\n- ansible.builtin.ping:\n";
+        let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
+        assert!(out.iter().all(|v| v.rule != "name[missing]"));
+    }
+
+    #[test]
+    fn warn_list_downgrades_severity() {
+        let config = Config {
+            warn_list: vec!["fqcn".into()],
+            ..Config::default()
+        };
+        let src = "---\n- name: T\n  ping:\n";
+        let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
+        let fqcn = out.iter().find(|v| v.rule.starts_with("fqcn")).unwrap();
+        assert_eq!(fqcn.severity, Severity::Warning);
+    }
+
+    #[test]
+    fn clean_playbook_is_clean() {
+        let config = Config::default();
+        let src = "\
+---
+- name: Provision web servers
+  hosts: web
+  become: true
+  tasks:
+    - name: Install nginx
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+
+    - name: Deploy configuration
+      ansible.builtin.template:
+        src: nginx.conf.j2
+        dest: /etc/nginx/nginx.conf
+        mode: '0644'
+      notify: Restart nginx
+
+  handlers:
+    - name: Restart nginx
+      ansible.builtin.service:
+        name: nginx
+        state: restarted
+";
+        let out = lint_source("site.yml", src, &config, REGISTRY);
+        assert!(
+            out.is_empty(),
+            "expected no violations, got: {:?}",
+            out.iter().map(|v| v.rule).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn noqa_blanket_suppresses_all_findings_on_the_line() {
+        let config = Config::default();
+        let src = "---\n- name: task\n  command: echo hi  # noqa\n  changed_when: false\n";
+        let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
+        assert!(out.iter().all(|v| v.span.start.line != 3));
+    }
+
+    #[test]
+    fn noqa_specific_rule_suppresses_only_that_rule() {
+        let config = Config::default();
+        let src = "---\n- name: task\n  command: echo hi  # noqa: fqcn\n  changed_when: false\n";
+        let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
+        assert!(out.iter().all(|v| !v.rule.starts_with("fqcn")));
+        assert!(out.iter().any(|v| v.rule == "name[casing]"));
+    }
+
+    #[test]
+    fn multi_document_file_lints_every_document() {
+        let config = Config::default();
+        let src = "\
+---
+- hosts: a
+  tasks:
+    - ansible.builtin.ping:
+---
+- hosts: b
+  tasks:
+    - ansible.builtin.ping:
+";
+        let out = lint_source("site.yml", src, &config, REGISTRY);
+        // Both plays are unnamed and both tasks are unnamed: 2 of each.
+        let play_count = out.iter().filter(|v| v.rule == "name[play]").count();
+        let task_count = out.iter().filter(|v| v.rule == "name[missing]").count();
+        assert_eq!(play_count, 2);
+        assert_eq!(task_count, 2);
+    }
+}

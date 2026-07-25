@@ -1,0 +1,726 @@
+//! Small single-purpose rules that need no shared helpers:
+//! `deprecated-local-action`, `ignore-errors`, `package-latest`, `latest`,
+//! `partial-become`, `no-relative-paths`, `literal-compare`,
+//! `empty-string-compare`, `no-jinja-when`, `key-order`, `no-handler`,
+//! `run-once`, `only-builtins`.
+
+use crate::ansible::keywords::is_builtin_module;
+use crate::ansible::{Play, Task};
+use crate::config::Profile;
+use crate::rules::{Ctx, Rule};
+use crate::yaml::{Node, Value};
+
+// ---------------------------------------------------------------------------
+
+pub struct DeprecatedLocalActionRule;
+
+impl Rule for DeprecatedLocalActionRule {
+    fn id(&self) -> &'static str {
+        "deprecated-local-action"
+    }
+
+    fn description(&self) -> &'static str {
+        "Do not use 'local_action', use 'delegate_to: localhost'"
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["deprecations"]
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        if let Some((key, _)) = task.entry("local_action") {
+            ctx.report(
+                "deprecated-local-action",
+                key.span,
+                "Do not use 'local_action', use 'delegate_to: localhost'",
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+pub struct IgnoreErrorsRule;
+
+impl Rule for IgnoreErrorsRule {
+    fn id(&self) -> &'static str {
+        "ignore-errors"
+    }
+
+    fn description(&self) -> &'static str {
+        "Use failed_when and specify error conditions instead of using ignore_errors"
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["unpredictability"]
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        let Some(value) = task.get("ignore_errors") else { return };
+        // Ignoring errors is acceptable when the result is registered and
+        // presumably inspected later.
+        if value.truthy() && task.get("register").is_none() {
+            ctx.report(
+                "ignore-errors",
+                value.span,
+                "Use failed_when and specify error conditions instead of using ignore_errors",
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+pub struct PackageLatestRule;
+
+const PACKAGE_MODULES: &[&str] = &[
+    "apk", "apt", "dnf", "dnf5", "homebrew", "pacman", "package", "pip", "yum", "zypper",
+];
+
+impl Rule for PackageLatestRule {
+    fn id(&self) -> &'static str {
+        "package-latest"
+    }
+
+    fn description(&self) -> &'static str {
+        "Package installs should not use latest"
+    }
+
+    fn profile(&self) -> Option<Profile> {
+        Some(Profile::Safety)
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["idempotency"]
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        let Some(action) = &task.action else { return };
+        if !PACKAGE_MODULES.contains(&action.short_module()) {
+            return;
+        }
+        if let Some(state) = action.arg("state") {
+            if state.as_str() == Some("latest") {
+                ctx.report(
+                    "package-latest",
+                    state.span,
+                    "Package installs should not use latest; pin the version for repeatable runs",
+                );
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+/// `latest[git]` / `latest[hg]` — checkouts must pin an explicit version.
+pub struct LatestRule;
+
+impl Rule for LatestRule {
+    fn id(&self) -> &'static str {
+        "latest"
+    }
+
+    fn description(&self) -> &'static str {
+        "Result of the command may vary on subsequent runs"
+    }
+
+    fn profile(&self) -> Option<Profile> {
+        Some(Profile::Safety)
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["idempotency"]
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        let Some(action) = &task.action else { return };
+        let (id, param) = match action.short_module() {
+            "git" => ("latest[git]", "version"),
+            "hg" => ("latest[hg]", "revision"),
+            _ => return,
+        };
+        let pinned = match action.arg(param) {
+            Some(node) => !matches!(node.as_str(), Some("HEAD") | Some("latest") | Some("default")),
+            None => action.has_param(param),
+        };
+        if !pinned {
+            ctx.report(
+                id,
+                action.key_span,
+                format!("Result may vary between runs; pin `{param}` to an explicit value"),
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+pub struct PartialBecomeRule;
+
+impl Rule for PartialBecomeRule {
+    fn id(&self) -> &'static str {
+        "partial-become"
+    }
+
+    fn description(&self) -> &'static str {
+        "become_user requires become to work as expected"
+    }
+
+    fn profile(&self) -> Option<Profile> {
+        Some(Profile::Safety)
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["unpredictability"]
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        let Some((key, _)) = task.entry("become_user") else { return };
+        let has_become = task.get("become").is_some() || task.become_inherited;
+        if !has_become {
+            ctx.report(
+                "partial-become",
+                key.span,
+                "become_user requires become to work as expected",
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+pub struct NoRelativePathsRule;
+
+impl Rule for NoRelativePathsRule {
+    fn id(&self) -> &'static str {
+        "no-relative-paths"
+    }
+
+    fn description(&self) -> &'static str {
+        "Doing a copy or template with a relative parent path"
+    }
+
+    fn profile(&self) -> Option<Profile> {
+        Some(Profile::Moderate)
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["idiom"]
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        let Some(action) = &task.action else { return };
+        if !matches!(
+            action.short_module(),
+            "copy" | "template" | "win_copy" | "win_template"
+        ) {
+            return;
+        }
+        let Some(src) = action.arg("src") else { return };
+        let Some(path) = src.as_str() else { return };
+        if path.starts_with("../") || path.contains("/../") {
+            ctx.report(
+                "no-relative-paths",
+                src.span,
+                "Do not use parent-relative paths (`../`) in `src`; \
+                 rely on role file/template search paths instead",
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+/// Conditional keywords checked by `literal-compare` and `no-jinja-when`.
+const CONDITION_KEYS: &[&str] = &["when", "changed_when", "failed_when", "until"];
+
+pub struct LiteralCompareRule;
+
+impl Rule for LiteralCompareRule {
+    fn id(&self) -> &'static str {
+        "literal-compare"
+    }
+
+    fn description(&self) -> &'static str {
+        "Don't compare to literal True/False"
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["idiom"]
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        for key in CONDITION_KEYS {
+            if let Some(value) = task.get(key) {
+                for_each_condition(value, &mut |node, text| {
+                    if compares_to_literal_bool(text) {
+                        ctx.report(
+                            "literal-compare",
+                            node.span,
+                            "Don't compare to literal True/False; \
+                             use `when: var` or `when: not var`",
+                        );
+                    }
+                });
+            }
+        }
+    }
+}
+
+/// Apply `f` to a condition value, descending into list-form conditions.
+fn for_each_condition(node: &Node, f: &mut impl FnMut(&Node, &str)) {
+    match &node.value {
+        Value::Str(s) => f(node, s),
+        Value::Seq(items) => {
+            for item in items {
+                for_each_condition(item, f);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Extract the right-hand operand of every `==`/`!=` comparison in a
+/// Jinja-ish condition string, whichever way it's spaced (`x == y`,
+/// `x==y`, `x ==y`), and hand each to `f`. Shared by `literal-compare`
+/// and `empty-string-compare`, which only differ in what operand they
+/// consider suspicious.
+fn each_comparison_operand(text: &str, mut f: impl FnMut(&str)) {
+    let mut tokens = text.split_whitespace().peekable();
+    while let Some(token) = tokens.next() {
+        let (glued_operand, next_is_operand) = match token {
+            "==" | "!=" => (None, true),
+            t => match t.split_once("==").or_else(|| t.split_once("!=")) {
+                Some((_, rest)) if !rest.is_empty() => (Some(rest), false),
+                Some(_) => (None, true), // `x==` -> operand is next token
+                None => continue,
+            },
+        };
+        let operand = if next_is_operand {
+            tokens.peek().copied().unwrap_or("")
+        } else {
+            glued_operand.unwrap_or("")
+        };
+        f(operand);
+    }
+}
+
+fn compares_to_literal_bool(text: &str) -> bool {
+    let lowered = text.to_ascii_lowercase();
+    let mut found = false;
+    each_comparison_operand(&lowered, |operand| {
+        found |= matches!(operand, "true" | "false");
+    });
+    found
+}
+
+// ---------------------------------------------------------------------------
+
+pub struct EmptyStringCompareRule;
+
+impl Rule for EmptyStringCompareRule {
+    fn id(&self) -> &'static str {
+        "empty-string-compare"
+    }
+
+    fn description(&self) -> &'static str {
+        "Don't compare to empty string"
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["idiom"]
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        for key in CONDITION_KEYS {
+            if let Some(value) = task.get(key) {
+                for_each_condition(value, &mut |node, text| {
+                    if compares_to_empty_string(text) {
+                        ctx.report(
+                            "empty-string-compare",
+                            node.span,
+                            "Don't compare to an empty string; \
+                             use `when: var` or `when: not var`",
+                        );
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn compares_to_empty_string(text: &str) -> bool {
+    let mut found = false;
+    each_comparison_operand(text, |operand| {
+        found |= operand == "\"\"" || operand == "''";
+    });
+    found
+}
+
+// ---------------------------------------------------------------------------
+
+pub struct NoJinjaWhenRule;
+
+impl Rule for NoJinjaWhenRule {
+    fn id(&self) -> &'static str {
+        "no-jinja-when"
+    }
+
+    fn description(&self) -> &'static str {
+        "No Jinja2 in when"
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["deprecations"]
+    }
+
+    fn check_play(&self, play: &Play, ctx: &mut Ctx) {
+        if let Some(when) = play.get("when") {
+            self.check_when(when, ctx);
+        }
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        if let Some(when) = task.get("when") {
+            self.check_when(when, ctx);
+        }
+    }
+}
+
+impl NoJinjaWhenRule {
+    fn check_when(&self, node: &Node, ctx: &mut Ctx) {
+        for_each_condition(node, &mut |n, text| {
+            if text.contains("{{") {
+                ctx.report(
+                    "no-jinja-when",
+                    n.span,
+                    "`when` is already a raw Jinja2 expression; remove the `{{ }}` markers",
+                );
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+/// `key-order[task]` / `key-order[play]` — `name` should come first, so a
+/// reader scanning the file sees what each unit does before how.
+pub struct KeyOrderRule;
+
+impl Rule for KeyOrderRule {
+    fn id(&self) -> &'static str {
+        "key-order"
+    }
+
+    fn description(&self) -> &'static str {
+        "Ensure specific order of keys in mappings"
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["formatting"]
+    }
+
+    fn check_play(&self, play: &Play, ctx: &mut Ctx) {
+        check_name_first(play.node, "key-order[play]", "play", ctx);
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        check_name_first(task.node, "key-order[task]", "task", ctx);
+    }
+}
+
+fn check_name_first(node: &Node, id: &'static str, what: &str, ctx: &mut Ctx) {
+    let Some(entries) = node.as_map() else { return };
+    let has_name_elsewhere = entries
+        .iter()
+        .skip(1)
+        .any(|(k, _)| k.as_str() == Some("name"));
+    if has_name_elsewhere {
+        ctx.report(
+            id,
+            node.span,
+            format!("`name` should be the first key of the {what}"),
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+/// `no-handler` — a task gated on a registered result's `.changed` should
+/// usually be a handler notified by the task that produced the change,
+/// not a manually chained `when:`.
+pub struct NoHandlerRule;
+
+impl Rule for NoHandlerRule {
+    fn id(&self) -> &'static str {
+        "no-handler"
+    }
+
+    fn description(&self) -> &'static str {
+        "Tasks that run when changed should likely be handlers"
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["idiom"]
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        if task.is_handler {
+            return;
+        }
+        let Some(when) = task.get("when") else { return };
+        for_each_condition(when, &mut |node, text| {
+            if references_changed(text) {
+                ctx.report(
+                    "no-handler",
+                    node.span,
+                    "Tasks that run when changed should likely be handlers; \
+                     consider `notify:` plus a handler instead",
+                );
+            }
+        });
+    }
+}
+
+fn references_changed(text: &str) -> bool {
+    text.contains(".changed") || text.contains(" is changed") || text.ends_with("is changed")
+}
+
+// ---------------------------------------------------------------------------
+
+/// `run-once` — `run_once` combined with `strategy: free` is a well-known
+/// Ansible gotcha: the "one host" it runs on is not deterministic under
+/// the free strategy, unlike under the default linear strategy.
+pub struct RunOnceRule;
+
+impl Rule for RunOnceRule {
+    fn id(&self) -> &'static str {
+        "run-once"
+    }
+
+    fn description(&self) -> &'static str {
+        "Using run_once may not work as expected under the free strategy"
+    }
+
+    fn profile(&self) -> Option<Profile> {
+        Some(Profile::Moderate)
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["unpredictability"]
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        let Some((key, value)) = task.entry("run_once") else { return };
+        if value.truthy() && task.play_strategy_free {
+            ctx.report(
+                "run-once",
+                key.span,
+                "`run_once` picks a host at task time; combined with \
+                 `strategy: free` that choice is not deterministic",
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+/// `only-builtins` — restrict action modules to `ansible.builtin`. Opt-in:
+/// most projects use third-party collections deliberately, so this only
+/// makes sense for environments that explicitly want to restrict to it.
+pub struct OnlyBuiltinsRule;
+
+impl Rule for OnlyBuiltinsRule {
+    fn id(&self) -> &'static str {
+        "only-builtins"
+    }
+
+    fn description(&self) -> &'static str {
+        "Use only builtin actions"
+    }
+
+    fn profile(&self) -> Option<Profile> {
+        None
+    }
+
+    fn tags(&self) -> &'static [&'static str] {
+        &["opt-in"]
+    }
+
+    fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        let Some(action) = &task.action else { return };
+        let module = action.module;
+        let is_allowed = module.starts_with("ansible.builtin.")
+            || module.starts_with("ansible.legacy.")
+            || (!module.contains('.') && is_builtin_module(module));
+        if !is_allowed {
+            ctx.report(
+                "only-builtins",
+                action.key_span,
+                format!(
+                    "Only builtin actions are allowed, found `{}`",
+                    action.short_module()
+                ),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::rules::testutil::{has_rule, lint, lint_tasks};
+
+    #[test]
+    fn local_action_is_flagged() {
+        let bad = lint_tasks("- name: T\n  local_action: ansible.builtin.command echo hi\n  changed_when: false\n");
+        assert!(has_rule(&bad, "deprecated-local-action"));
+    }
+
+    #[test]
+    fn ignore_errors_without_register_is_flagged() {
+        let bad = lint_tasks("- name: T\n  ansible.builtin.ping:\n  ignore_errors: true\n");
+        assert!(has_rule(&bad, "ignore-errors"));
+        let ok = lint_tasks(
+            "- name: T\n  ansible.builtin.ping:\n  ignore_errors: true\n  register: result\n",
+        );
+        assert!(!has_rule(&ok, "ignore-errors"));
+        let ok2 = lint_tasks("- name: T\n  ansible.builtin.ping:\n  ignore_errors: false\n");
+        assert!(!has_rule(&ok2, "ignore-errors"));
+    }
+
+    #[test]
+    fn state_latest_is_flagged() {
+        let bad = lint_tasks(
+            "- name: T\n  ansible.builtin.apt:\n    name: nginx\n    state: latest\n",
+        );
+        assert!(has_rule(&bad, "package-latest"));
+        let ok = lint_tasks(
+            "- name: T\n  ansible.builtin.apt:\n    name: nginx\n    state: present\n",
+        );
+        assert!(!has_rule(&ok, "package-latest"));
+    }
+
+    #[test]
+    fn unpinned_git_is_flagged() {
+        let bad = lint_tasks("- name: T\n  ansible.builtin.git:\n    repo: r\n    dest: /d\n");
+        assert!(has_rule(&bad, "latest[git]"));
+        let ok = lint_tasks(
+            "- name: T\n  ansible.builtin.git:\n    repo: r\n    dest: /d\n    version: v1.2.3\n",
+        );
+        assert!(!has_rule(&ok, "latest[git]"));
+    }
+
+    #[test]
+    fn become_user_without_become_is_flagged() {
+        let bad = lint_tasks("- name: T\n  ansible.builtin.ping:\n  become_user: postgres\n");
+        assert!(has_rule(&bad, "partial-become"));
+        let ok = lint(
+            "site.yml",
+            "- hosts: all\n  become: true\n  tasks:\n    - name: T\n      ansible.builtin.ping:\n      become_user: postgres\n",
+        );
+        assert!(!has_rule(&ok, "partial-become"));
+    }
+
+    #[test]
+    fn relative_parent_src_is_flagged() {
+        let bad = lint_tasks(
+            "- name: T\n  ansible.builtin.copy:\n    src: ../../files/x\n    dest: /x\n    mode: '0644'\n",
+        );
+        assert!(has_rule(&bad, "no-relative-paths"));
+    }
+
+    #[test]
+    fn literal_bool_compare_is_flagged() {
+        let bad = lint_tasks("- name: T\n  ansible.builtin.ping:\n  when: enabled == True\n");
+        assert!(has_rule(&bad, "literal-compare"));
+        let bad2 = lint_tasks("- name: T\n  ansible.builtin.ping:\n  when: enabled==false\n");
+        assert!(has_rule(&bad2, "literal-compare"));
+        let ok = lint_tasks("- name: T\n  ansible.builtin.ping:\n  when: enabled\n");
+        assert!(!has_rule(&ok, "literal-compare"));
+        let ok2 = lint_tasks("- name: T\n  ansible.builtin.ping:\n  when: x == 'true-ish'\n");
+        assert!(!has_rule(&ok2, "literal-compare"));
+    }
+
+    #[test]
+    fn jinja_in_when_is_flagged() {
+        let bad = lint_tasks("- name: T\n  ansible.builtin.ping:\n  when: '{{ enabled }}'\n");
+        assert!(has_rule(&bad, "no-jinja-when"));
+        let ok = lint_tasks("- name: T\n  ansible.builtin.ping:\n  when: enabled\n");
+        assert!(!has_rule(&ok, "no-jinja-when"));
+    }
+
+    #[test]
+    fn name_not_first_is_flagged() {
+        let bad = lint_tasks("- ansible.builtin.ping:\n  name: T\n");
+        assert!(has_rule(&bad, "key-order[task]"));
+        let ok = lint_tasks("- name: T\n  ansible.builtin.ping:\n");
+        assert!(!has_rule(&ok, "key-order[task]"));
+    }
+
+    #[test]
+    fn empty_string_compare_is_flagged() {
+        let bad = lint_tasks("- name: T\n  ansible.builtin.ping:\n  when: myvar == \"\"\n");
+        assert!(has_rule(&bad, "empty-string-compare"));
+        let bad2 = lint_tasks("- name: T\n  ansible.builtin.ping:\n  when: myvar != ''\n");
+        assert!(has_rule(&bad2, "empty-string-compare"));
+        let ok = lint_tasks("- name: T\n  ansible.builtin.ping:\n  when: myvar == 'x'\n");
+        assert!(!has_rule(&ok, "empty-string-compare"));
+    }
+
+    #[test]
+    fn no_handler_flags_when_changed_outside_handlers() {
+        let bad = lint_tasks(
+            "- name: T\n  ansible.builtin.command: restart-thing\n  when: config_result.changed\n  changed_when: false\n",
+        );
+        assert!(has_rule(&bad, "no-handler"));
+
+        // The same condition inside an actual handlers file is fine.
+        let ok = crate::rules::testutil::lint(
+            "roles/test/handlers/main.yml",
+            "- name: T\n  ansible.builtin.command: restart-thing\n  when: config_result.changed\n  changed_when: false\n",
+        );
+        assert!(!has_rule(&ok, "no-handler"));
+    }
+
+    #[test]
+    fn run_once_with_free_strategy_is_flagged() {
+        let bad = lint(
+            "site.yml",
+            "- hosts: all\n  strategy: free\n  tasks:\n    - name: T\n      ansible.builtin.ping:\n      run_once: true\n",
+        );
+        assert!(has_rule(&bad, "run-once"));
+
+        let ok = lint(
+            "site.yml",
+            "- hosts: all\n  tasks:\n    - name: T\n      ansible.builtin.ping:\n      run_once: true\n",
+        );
+        assert!(!has_rule(&ok, "run-once"));
+    }
+
+    #[test]
+    fn only_builtins_is_opt_in_and_flags_third_party_actions() {
+        use crate::config::Config;
+        use crate::runner::lint_source;
+        use crate::rules::REGISTRY;
+
+        let config = Config {
+            enable_list: vec!["only-builtins".into()],
+            ..Config::default()
+        };
+        let src = "- name: T\n  community.general.something:\n";
+        let out = lint_source("roles/test/tasks/main.yml", src, &config, REGISTRY);
+        assert!(out.iter().any(|v| v.rule == "only-builtins"));
+
+        let ok_src = "- name: T\n  ansible.builtin.ping:\n";
+        let ok = lint_source("roles/test/tasks/main.yml", ok_src, &config, REGISTRY);
+        assert!(!ok.iter().any(|v| v.rule == "only-builtins"));
+
+        // active_rules() is what main.rs actually uses to filter by
+        // profile/enable_list; confirm the rule is excluded there without
+        // an explicit enable.
+        use crate::rules::active_rules;
+        let rules = active_rules(None, |_, _| false);
+        assert!(!rules.iter().any(|r| r.id() == "only-builtins"));
+    }
+}
