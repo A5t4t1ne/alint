@@ -1,0 +1,212 @@
+# alint
+
+A fast, memory-frugal Ansible linter written in Rust — a from-scratch
+reimplementation of the most useful parts of
+[ansible-lint](https://github.com/ansible/ansible-lint), in the spirit of
+what [ruff](https://github.com/astral-sh/ruff) did for Python linting.
+
+```console
+$ alint demo
+demo/playbook.yml
+  3:3      error    name[play]                All plays should be named
+  8:7      error    fqcn[action-core]         Use `ansible.builtin.apt` instead of `apt`
+  10:16    error    package-latest            Package installs should not use latest; ...
+  ...
+
+Failed: 26 error(s), 0 warning(s) in 3 file(s) scanned (300µs)
+```
+
+## Design priorities
+
+1. **Reliability.** Malformed, hostile or giant input produces a
+   diagnostic, never a panic or an OOM. The YAML loader enforces a node
+   budget that defuses alias bombs ("billion laughs"); the runner caps
+   file size, skips vault-encrypted files, and turns parse failures into
+   `load-failure` findings instead of aborting the run.
+2. **Speed.** One parse per file feeds every rule. Rules are stateless
+   statics dispatched over a borrowed task/play view (zero-copy), files
+   are linted in parallel with rayon, and there are no regex engines —
+   every text check is a hand-rolled scan.
+3. **Memory.** Nothing about a file outlives its lint. Each worker thread
+   holds at most one file's content and parse tree at a time, so peak
+   memory is `O(threads × largest file)` — independent of repository
+   size. Linting ~25,000 tasks peaks well under 20 MiB.
+
+## Usage
+
+```console
+alint                        # lint the current directory
+alint site.yml roles/        # lint specific paths
+alint -P safety              # run only min+basic+moderate+safety rules
+alint -x yaml,name[casing]   # skip rules or whole variants/tags
+alint -w fqcn                # demote a rule to warning
+alint -f pep8                # or json, sarif (for CI)
+alint --enable-list only-builtins  # opt in to a non-default rule
+alint -L                     # list rules
+```
+
+Exit codes match ansible-lint: `0` clean, `2` violations, `1` internal
+error.
+
+### Inline suppression
+
+A trailing `# noqa` comment suppresses every finding on that line;
+`# noqa: rule,rule2` suppresses only the named rules or tags (matched the
+same way `skip_list` entries are — full id, base id, or `base[` prefix):
+
+```yaml
+- name: Legacy step, do not touch
+  ansible.builtin.command: /opt/legacy/run.sh  # noqa: command-instead-of-module
+```
+
+Matching is textual (line-based), the same tradeoff ansible-lint itself
+makes — a `#` inside a quoted scalar is not distinguished from a real
+comment, which in practice is never an issue since noqa is a convention
+placed at the end of a real source line.
+
+### Configuration
+
+An existing `.ansible-lint` (or `.ansible-lint.yml`,
+`.config/ansible-lint.yml`) file is picked up automatically; the
+supported subset is:
+
+```yaml
+profile: moderate      # min | basic | moderate | safety | shared | production
+exclude_paths:
+  - vendor/
+skip_list:
+  - yaml[line-length]
+warn_list:
+  - no-changed-when
+enable_list: []
+```
+
+Unknown keys are ignored, so a config shared with ansible-lint keeps
+working. CLI list options are appended to the file's lists; `--profile`
+overrides the file.
+
+## Implemented rules
+
+| Rule | Variants / notes |
+|---|---|
+| `yaml` | `key-duplicates`, `truthy` (non-canonical `yes`/`On`/`False`/...), `alias-unresolved`, `trailing-spaces`, `document-start`, `new-line-at-end-of-file`, `line-length` |
+| `name` | `play`, `missing`, `casing`, `template` |
+| `fqcn` | `action-core` (builtin + `ansible.legacy.`), `action` |
+| `no-free-form` | flags k=v smuggled into free-form; non-command modules always |
+| `command-instead-of-shell` | shell metacharacter aware |
+| `command-instead-of-module` | curl/git/systemctl/... table; read-only subcommands exempt |
+| `inline-env-var` | `command: FOO=bar prog` |
+| `no-changed-when` | handlers and `creates`/`removes` exempt |
+| `risky-shell-pipe` | `\|` without pipefail (`\|\|` is not a pipe) |
+| `risky-file-permissions` | creating modules need `mode`; `create: true` modules included |
+| `deprecated-local-action` | |
+| `ignore-errors` | exempt when `register` is used |
+| `package-latest` | `state: latest` on 10 package managers |
+| `latest` | `git`, `hg` — unpinned checkouts |
+| `partial-become` | play/block `become` inheritance tracked, no false positives |
+| `no-relative-paths` | `../` in copy/template `src` |
+| `literal-compare` | `when: x == true` |
+| `empty-string-compare` | `when: x == ""` |
+| `no-jinja-when` | `{{ }}` inside `when` |
+| `key-order` | `task`, `play` — `name` first |
+| `no-handler` | `when:` on `.changed`/`is changed` outside a handlers file |
+| `run-once` | `run_once` combined with `strategy: free` |
+| `jinja` | `spacing` — `{{var}}` vs `{{ var }}` |
+| `var-naming` | `pattern`, `no-keyword` (Python keywords), `no-reserved` (Ansible magic vars) — vars files, play/task vars, `set_fact`, `register` |
+| `only-builtins` | **opt-in** — restrict actions to `ansible.builtin`/`ansible.legacy` |
+
+Plus `load-failure` for unreadable/unparseable files.
+
+## Architecture
+
+```
+src/
+├── yaml/          span-preserving YAML: event-driven loader → Node tree
+│                  (duplicate-key detection, merge keys, alias-bomb budget)
+├── ansible/       semantics: file-kind classification, play/task extraction
+│                  (block/rescue/always flattening, become inheritance,
+│                  action detection incl. action:/local_action: forms)
+├── rules/         static registry of stateless Rule impls + per-rule tests
+├── discovery.rs   gitignore-aware file walking (`ignore` crate)
+├── runner.rs      rayon pipeline; per-document extraction, noqa/skip/warn
+│                  filtering, severity mapping
+├── noqa.rs        `# noqa` inline suppression comment parsing
+├── config.rs      .ansible-lint subset, profiles, shared pattern matcher
+└── output.rs      pretty | pep8 | json | sarif
+```
+
+Adding a rule means: one file in `src/rules/` implementing `Rule`
+(usually `check_task`; use `check_document` instead of `check_file` for
+AST-based file-level checks — see the `Rule` trait doc comment for the
+distinction), one line in the `REGISTRY`, and unit tests via
+`rules::testutil::lint_tasks`. The runner, config filtering, noqa,
+profiles and all output formats pick it up automatically. A file may
+contain multiple `---`-separated YAML documents; each is classified and
+extracted independently, so nothing needs to special-case that.
+
+## Performance
+
+`scripts/bench.sh` generates a synthetic repository (default 500 roles /
+1,500 files / ~25,500 tasks) and times both linters on it. Measured on
+this machine (Linux, 2026-07):
+
+| | wall time | peak RSS |
+|---|---|---|
+| alint 0.1.0 | **0.11 s** | **12 MiB** |
+| ansible-lint 26.4.0 (ansible-core 2.21.1) | 371 s | 404 MiB |
+
+That is ~3,400× faster using ~34× less memory. The comparison is not
+rule-for-rule identical (ansible-lint runs more rules, including a full
+ansible-core syntax check), but it reflects the honest end-to-end cost
+of linting the same tree in CI.
+
+## Security
+
+alint is designed to be safe to point at untrusted repositories:
+
+- **No execution.** Linted content is never evaluated: no Jinja
+  rendering, no Python, no subprocesses, no network. (ansible-lint by
+  contrast imports ansible-core machinery over the project it lints.)
+- **No writes.** alint only reads; there is no cache, no temp files.
+- **Bounded resources on hostile input**, each covered by tests:
+  alias bombs are stopped by a node budget; nesting bombs (`- - - ...`)
+  by a 512-level depth cap (events are pumped iteratively — the parser's
+  recursive `load()` driver is deliberately not used); oversized files
+  by a 5 MiB cap.
+- **Terminal escape injection is neutralized**: control characters in
+  file-derived text (variable names, paths, messages) are replaced with
+  U+FFFD before reaching the terminal; JSON/SARIF escape natively.
+- **Memory safety:** `unsafe`-free code over five mainstream,
+  version-pinned dependencies; symlinks are not followed during
+  discovery.
+
+Not yet done: fuzzing (`cargo-fuzz` on `parse_str`/`lint_source` would be
+the next hardening step).
+
+## Deliberate divergences from ansible-lint
+
+- Rules that require executing Python (module argument-spec validation,
+  `syntax-check` via ansible-core, galaxy/collection metadata) are out of
+  scope; the ~20 highest-value static rules are implemented instead.
+- Profile assignments approximate upstream's; a handful of rules sit in
+  slightly different profiles.
+- `command-instead-of-module` uses a curated command table with a
+  read-only-subcommand exemption list, trading a few upstream findings
+  for fewer false positives.
+- Vault-encrypted files are skipped silently (upstream needs a vault
+  password to do better; we never will at lint time).
+- Most yamllint checks beyond the ones listed above (indentation,
+  comment-spacing, octal-values, ...) are not implemented; run yamllint
+  alongside if you need full parity.
+- `run-once` is our own approximation of upstream's rule: it flags
+  `run_once` specifically combined with `strategy: free`, rather than
+  upstream's broader heuristic.
+
+## Roadmap
+
+- an LSP server for on-keystroke linting (the per-buffer `lint_source`
+  entry point exists for exactly this)
+- `--fix` for the mechanical rules (fqcn, key-order, yaml)
+- Jinja parsing (via `minijinja`) for real template-validity checks
+- more rules: `schema` (JSON-schema validation of meta/requirements),
+  `args` (module arg checking from collection docs), `loop-var-prefix`

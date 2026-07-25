@@ -1,0 +1,30 @@
+---
+# Deliberately messy playbook used by the integration test and README demo.
+- hosts: web
+  vars:
+    AppPort: 8080
+  tasks:
+    - name: install nginx
+      apt:
+        name: nginx
+        state: latest
+
+    - shell: echo hello
+      become_user: deploy
+
+    - name: Count errors in {{ logfile }} carefully
+      ansible.builtin.shell: grep -c ERROR {{logfile}} | tail -1
+      register: ErrorCount
+
+    - name: Fetch installer
+      ansible.builtin.command: curl -o /tmp/install.sh https://example.com/install.sh
+      ignore_errors: true
+
+    - name: Copy config
+      ansible.builtin.copy:
+        src: ../../shared/nginx.conf
+        dest: /etc/nginx/nginx.conf
+      when: deploy_config == True
+
+    - name: Run migrations
+      local_action: ansible.builtin.command uv run migrate.py

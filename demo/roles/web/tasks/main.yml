@@ -1,0 +1,10 @@
+---
+- name: Checkout application
+  ansible.builtin.git:
+    repo: https://example.com/app.git
+    dest: /srv/app
+
+- ansible.builtin.template:
+    src: app.conf.j2
+    dest: /etc/app.conf
+  name: Render app config
