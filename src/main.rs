@@ -28,6 +28,14 @@ fn run(args: Args) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
+    // Serve LSP before anything else touches stdout: from here on that
+    // stream carries protocol frames, and a stray byte would desynchronize
+    // the client.
+    if args.lsp {
+        let code = alint::lsp::run().map_err(|e| format!("language server failed: {e}"))?;
+        return Ok(ExitCode::from(code as u8));
+    }
+
     let config = resolve_config(&args)?;
 
     if let Some(threads) = args.threads {

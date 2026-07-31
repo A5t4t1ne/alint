@@ -47,6 +47,15 @@ pub struct Args {
     #[arg(short = 'L', long)]
     pub list_rules: bool,
 
+    /// Run as a language server on stdin/stdout instead of linting
+    #[arg(long)]
+    pub lsp: bool,
+
+    /// Accepted and ignored; editors pass it when launching a language
+    /// server, and stdio is the only transport alint speaks anyway.
+    #[arg(long, hide = true)]
+    pub stdio: bool,
+
     /// Disable colored output (also honored: NO_COLOR env var)
     #[arg(long)]
     pub no_color: bool,

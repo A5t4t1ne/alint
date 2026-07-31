@@ -96,6 +96,74 @@ back to upstream ansible-lint's own default — `experimental`,
 either source) replaces that default rather than adding to it, again
 matching upstream.
 
+## Editor integration (LSP)
+
+`alint --lsp` runs as a language server on stdin/stdout, linting the
+buffer you are editing rather than the file on disk. It is the same
+pipeline the CLI uses — same config discovery, same profile, same rules —
+so the editor and the command line never disagree about a file.
+
+| Feature | What you get |
+|---|---|
+| Diagnostics | On open and on every keystroke, from the workspace's own `.ansible-lint` / `.yamllint` |
+| Quick fixes | "Suppress `<rule>` on this line" and "Suppress all …", inserting or extending a `# noqa` comment |
+| Hover | A rule's description, profile and tags — over a finding, over an id in a `# noqa:` list, or over one in an `.ansible-lint` file |
+| Document symbols | Outline of plays, blocks, tasks and handlers, for breadcrumbs and jump-to-symbol |
+
+The server adds **no dependencies** — it is JSON-RPC over
+`Content-Length` frames built on the `serde_json` that was already there,
+so the binary stays the same size and starts just as fast. It is
+single-threaded and synchronous: a lint takes tens of microseconds, so
+there is no debounce, no worker pool and no chance of a stale result
+overwriting a fresh one.
+
+### Neovim
+
+With `nvim-lspconfig` installed, alint has no built-in config, so define
+it once:
+
+```lua
+vim.lsp.config.alint = {
+  cmd = { 'alint', '--lsp' },
+  filetypes = { 'yaml', 'yaml.ansible' },
+  root_markers = { '.ansible-lint', '.config/ansible-lint.yml', '.git' },
+}
+vim.lsp.enable('alint')
+```
+
+On Neovim older than 0.11, use the `lspconfig` form instead:
+
+```lua
+local configs = require('lspconfig.configs')
+configs.alint = {
+  default_config = {
+    cmd = { 'alint', '--lsp' },
+    filetypes = { 'yaml', 'yaml.ansible' },
+    root_dir = require('lspconfig.util').root_pattern('.ansible-lint', '.git'),
+  },
+}
+require('lspconfig').alint.setup({})
+```
+
+Quick fixes come up under `vim.lsp.buf.code_action()`, the outline under
+`vim.lsp.buf.document_symbol()`, and hover under `K`.
+
+Restricting the server to Ansible files specifically (rather than all
+YAML) is worth doing if you edit unrelated YAML in the same project —
+either narrow `filetypes` to `yaml.ansible`, or set `exclude_paths` in
+`.ansible-lint`, which the server honors for classification the same way
+the CLI does.
+
+### Other editors
+
+Any LSP client works; the server speaks stdio and needs no arguments
+beyond `--lsp` (a `--stdio` flag is accepted and ignored, since editors
+tend to pass it). It advertises `positionEncoding`, preferring `utf-32`
+or `utf-8` when the client offers them and falling back to the protocol's
+`utf-16` default. Configuration is read from the workspace root, not from
+LSP settings, so there is nothing to configure client-side; saving
+`.ansible-lint` or `.yamllint` reloads it and re-lints every open buffer.
+
 ## Implemented rules
 
 | Rule | Variants / notes |
@@ -143,8 +211,20 @@ src/
 │                  filtering, severity mapping
 ├── noqa.rs        `# noqa` inline suppression comment parsing
 ├── config.rs      .ansible-lint subset, profiles, shared pattern matcher
-└── output.rs      pretty | pep8 | json | sarif
+├── output.rs      pretty | pep8 | json | sarif
+└── lsp/           language server: a second front end over the same pipeline
+    ├── codec.rs     Content-Length framing + JSON-RPC (no async runtime)
+    ├── document.rs  open buffers; alint ↔ LSP coordinate translation
+    ├── symbols.rs   plays/tasks/handlers outline
+    └── server.rs    dispatch, diagnostics, code actions, hover
 ```
+
+The LSP server is deliberately a *caller* of the lint pipeline, never a
+second implementation of it: it invokes `runner::lint_source` — the same
+buffer-in, findings-out function the tests use — with the config and rule
+selection the binary would have picked. Nothing under `lsp/` reaches into
+`rules/`, so a rule change cannot regress the editor and an editor change
+cannot regress linting.
 
 Adding a rule means: one file in `src/rules/` implementing `Rule`
 (usually `check_task`; use `check_document` instead of `check_file` for
@@ -215,8 +295,10 @@ the next hardening step).
 
 ## Roadmap
 
-- an LSP server for on-keystroke linting (the per-buffer `lint_source`
-  entry point exists for exactly this)
+- completion in the LSP server: task keywords and FQCN-first builtin
+  module names come free from the existing tables, and `notify:`/`when:`
+  candidates from the parsed buffer. Module *argument* completion would
+  need an arg-spec table generated from ansible-core and vendored in
 - `--fix` for the mechanical rules (fqcn, key-order, yaml)
 - Jinja parsing (via `minijinja`) for real template-validity checks
 - more rules: `schema` (JSON-schema validation of meta/requirements),
