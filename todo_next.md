@@ -1,85 +1,280 @@
-Bigger projects (multi-day to multi-week)
+# What's next
 
-┌─────────────────────────┬───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│          Item           │                                                                                    Assessment                                                                                     │
-├─────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│                         │ Architecture already supports it (lint_source is a buffer-in, violations-out function with no filesystem dependency) — this is "just" wiring tower-lsp's didOpen/didChange to     │
-│ LSP server              │ that function and publishing diagnostics. 2–4 days for something useful. This is where Rust's speed actually changes the user experience qualitatively (on-keystroke linting is a │
-│                         │  non-starter for Python ansible-lint), so I'd rank it high despite the size.                                                                                                      │
-├─────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ Jinja parsing           │ Needed for real template validity checking (unbalanced braces, unknown filters) beyond the current spacing heuristic. Real dependency + integration work, 3–5 days for a first    │
-│ (minijinja integration) │ useful version. Worth doing eventually, not urgent — the spacing rule already covers the most common complaint.                                                                   │
-├─────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│                         │ Valuable and frequently requested, but risky: turning span-based findings into safe text rewrites without corrupting files needs surgical edits, idempotency tests, and probably  │
-│ --fix autofix           │ a dry-run/diff mode before trusting it on someone's repo. Given "reliability first" is the explicit priority, I'd sequence this after rule coverage is broader and after          │
-│                         │ noqa/multi-doc land — a buggy autofix is strictly worse than no autofix.                                                                                                          │
-├─────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ args\[module] (module   │ I'd actually recommend not doing this one. It requires extracting DOCUMENTATION blocks from installed collections' Python source — hacky, and only works if the user has          │
-│ arg-spec validation)    │ collections vendored alongside the repo, which most CI setups don't. High effort, narrow applicability.                                                                           │
-├─────────────────────────┼───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ syntax-check via        │ I'd recommend explicitly not implementing this. It requires shelling out to Python/ansible-core, which is the exact dependency alint exists to eliminate — it would undo the      │
-│ ansible-core            │ speed, memory, and "no execution of untrusted content" security properties that are the whole point of the rewrite.                                                               │
-└─────────────────────────┴───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+Ordered by leverage, not by size. Each item says what it costs and why it
+matters, so the list can be re-prioritized without re-deriving the
+reasoning. Anything already shipped is recorded at the bottom.
 
+---
 
-1. # noqa support first — it's the biggest real-world adoption blocker, medium effort.
-2. Batch the seven quick-win rules right after — cheap, additive, meaningfully closes the coverage gap for almost no risk.
-3. Multi-document linting alongside those (it's nearly free once you're touching that code).
-4. ~~Then LSP server~~ — DONE. `src/lsp/`, run with `alint --lsp`. Hand-rolled JSON-RPC over
-   `Content-Length` frames on the existing serde_json (zero new dependencies, binary unchanged
-   at 2.6 MB), single-threaded and synchronous. Provides diagnostics, `# noqa` quick fixes,
-   rule-doc hover and a plays/tasks/handlers outline. Completion was considered and deferred:
-   task keywords, FQCN-first builtin modules, `notify:`/`when:` candidates and rule ids are all
-   free from existing tables, but module *argument* completion would need an arg-spec table
-   generated from ansible-core and vendored in — see the Roadmap in the README.
-5. --fix and Jinja/minijinja after that, once rule coverage and `#noqa` are solid enough that `autofix` has something trustworthy to act on.
-6. ~~Explicitly shelve args\[module\]~~ — REVISITED and implemented, but scoped differently than the
-   assessment above assumed. The objection was to extracting DOCUMENTATION from *installed
-   collections* at lint time; instead the specs for `ansible.builtin` only (71 modules,
-   818 parameters) are generated once by `tools/gen-argspecs.py` and committed as
-   `src/ansible/argspecs.rs`. No Python at lint time, no dependency on what the user has
-   vendored. Non-builtin modules are never checked, which is the safe failure mode.
-   Rule id `args`, variants `unknown`/`choice`/`type`/`missing`. Regenerate on ansible-core bumps.
-   syntax-check remains shelved for the original (still correct) reason.
+## Tier 1 — infrastructure gaps (cheap, and everything else rests on them)
 
+### CI — nothing exists today
+No workflow at all. With 237 tests and a *generated* source file, this is
+the biggest structural hole in the project. A first workflow wants four
+jobs:
 
-Both previously-noted gaps are now closed:
-- `.yamllint` is now discovered and parsed (`discover_yamllint`/`load_yamllint` in
-  config.rs), layered on top of ansible-lint's own yamllint overlay defaults
-  (document-start disabled, line-length 160, trailing-spaces/new-line-at-end-of-file
-  enabled — see `YamllintConfig::default()`). `yaml[line-length]`, `yaml[trailing-spaces]`,
-  `yaml[document-start]` and `yaml[new-line-at-end-of-file]` all honor it; key-duplicates
-  and truthy stay always-on (loader-level), matching yamllint's own non-overridden
-  defaults for those two.
-- risky-octal is implemented (src/rules/permissions.rs, RiskyOctalRule), ported bit-for-bit
-  from ansible-lint's `OctalPermissionsRule.is_invalid_permission`. Only checks the same
-  module list upstream does (assemble, copy, file, ini_file, lineinfile, replace,
-  synchronize, template, unarchive) and only fires on a bare/unquoted `mode:` — a quoted
-  string mode is always exempt, matching upstream.
-- yaml[octal-values] (yamllint's own rule — distinct from risky-octal above: it applies to
-  *any* unquoted scalar in the file, not just `mode:` on specific modules, and fires on the
-  literal digits regardless of whether they'd form a sane permission bit pattern) is now
-  detected during parsing (src/yaml/loader.rs: `is_implicit_octal`/`is_explicit_octal`,
-  ported from yamllint's own regexes) and independently configurable via
-  `forbid_implicit_octal`/`forbid_explicit_octal` in YamllintConfig — both default `true`,
-  matching ansible-lint's bundled `.yamllint` overlay (vanilla yamllint ships this rule
-  disabled).
+- `cargo test` + `cargo clippy -- -D warnings` + `cargo fmt --check`
+- **argspecs drift check**: re-run `tools/gen-argspecs.py` against a
+  pinned ansible-core and fail on a diff. Nothing currently notices when
+  a new ansible-core adds modules or parameters, so `args` silently
+  decays. This is the job that matters most.
+- MSRV check against the declared `rust-version = "1.75"`, which is
+  currently unverified.
+- Half a day, and it stops every other item on this list from rotting.
 
-short_module() gap is CLOSED. `KNOWN_COLLECTION_MODULES` is gone; the strip is now generic
-with one guard. The old list's 8 entries turned out to be exactly the set of non-builtin
-short names the rule tables key on (apk, archive, hg, homebrew, htpasswd, ini_file, pacman,
-zypper) — it was hand-approximating a rule, one collection at a time.
+### `LICENSE` file is missing
+`Cargo.toml` declares `license = "MIT"` but no license text is in the
+repo. Blocks publishing and leaves the actual grant ambiguous. Five
+minutes; do it before anyone else sees the code.
 
-That rule, now stated directly in `Action::short_module`:
+### No benchmarks
+The README makes specific performance claims ("~25,000 tasks peaks well
+under 20 MiB", timings in µs) with nothing to verify or regression-test
+them. A small `benches/` harness over a generated repo would let the
+claims be checked and would catch a rule that accidentally goes
+quadratic. Note the project's own no-dependency stance argues against
+pulling in criterion — a hand-rolled timing harness fits better.
 
-  a third-party FQCN resolves to its last segment only when that segment is not
-  itself a builtin module's name — a foreign module is never aliased onto a builtin.
+---
 
-So `kewlfft.aur.pacman` and `community.general.pacman` both resolve to `pacman` (no builtin
-claims that name), while `some.other.service` / `.copy` / `.template` stay fully qualified
-and match nothing. Any non-builtin name a future rule table adds is covered automatically,
-with no parallel list to maintain. An exhaustive test asserts no name in BUILTIN_MODULES can
-be produced from a foreign FQCN, so the invariant cannot rot as that table grows.
+## Tier 2 — high user value, and now cheap
 
-`only-builtins` and `args` are unaffected: both decide from `action.module` directly rather
-than the short form (args deliberately uses a stricter resolver that rejects any dotted name).
+### LSP completion
+Deferred earlier because module-argument completion needed a spec table.
+**That table now exists** (`src/ansible/argspecs.rs`), so the whole
+feature is wiring rather than data engineering:
+
+| Completion | Source | Cost |
+|---|---|---|
+| Task keywords (`when:`, `loop:`, …) | `TASK_KEYWORDS` | free |
+| FQCN-first module names | `BUILTIN_MODULES` | free |
+| Module arguments, with `choices` | `argspecs.rs` | free |
+| `notify:` → handler names | parsed buffer | free |
+| `when:` → `register:`/`vars:` names | parsed buffer | free |
+| Rule ids after `# noqa:` / in config | `REGISTRY` | free |
+
+The one real design problem: completion fires mid-keystroke, when the
+buffer usually does **not** parse. The context detector ("am I at a task
+key? inside `notify:`?") therefore has to be a line-and-indentation text
+scan, with the AST only as enrichment when it happens to parse. That is
+the same hand-rolled-scan style the text rules already use.
+
+### `source.fixAll` + `textDocument/formatting`
+`fix.rs` already produces verified edits and the LSP already offers them
+per-finding. Advertising the `source.fixAll` code-action kind and a
+formatting provider would give "fix all alint issues on save" in every
+editor, which is the single biggest ergonomic win available. Perhaps a
+day, almost entirely plumbing.
+
+### `--show-source` context in pretty output
+Currently a finding is one `line:col` line. Printing the offending source
+line with a caret under the span (ruff/rustc style) makes findings
+readable without jumping to the file. The spans are already exact enough
+to render this.
+
+### stdin support (`alint -`)
+Needed for editor pipelines, `pre-commit`, and quick one-off checks.
+`lint_source` already takes a buffer, so this is CLI plumbing plus a
+decision about what path to report (`--stdin-filename`, since file kind
+is derived from the path).
+
+### `.pre-commit-hooks.yaml`
+ansible-lint users overwhelmingly drive it through pre-commit. A hook
+definition is a dozen lines and is the most likely way anyone else
+adopts this.
+
+---
+
+## Tier 3 — coverage and correctness
+
+### More autofixes
+Each blocked on something specific rather than on effort:
+
+- `jinja[spacing]` and `yaml[octal-values]`/`risky-octal` — both need the
+  scalar's **source** text, not its parsed value. Jinja is almost always
+  quoted (`msg: '{{x}}'`), so the value is not what is in the file, and
+  the loader's octal warnings carry no original token. Fixing either
+  means teaching the loader to record a scalar's source extent, which is
+  worth doing once for both.
+- `key-order[task]` — moving `name:` to the front is a structural rewrite
+  that must carry comments and blank lines with it. Real work.
+- `no-free-form` — converting `command: foo=bar baz` to an `args:` dict
+  changes shape, not just tokens.
+- `deprecated-local-action` — `local_action:` → `delegate_to: localhost`
+  plus reshaping the module call. Structural.
+- `literal-compare` — `when: x == true` → `when: x` is tempting but
+  changes semantics for non-boolean values. Probably should stay manual.
+
+### `args` rule extensions
+The spec table already carries more than the rule consumes:
+
+- `required_together` / `mutually_exclusive` / `required_one_of` are not
+  modelled at all; they are a common source of real runtime failures.
+- Deprecated parameters — ansible-doc exposes deprecation metadata; an
+  `args[deprecated]` variant would be nearly free.
+- `elements:` on list parameters (element type is currently ignored).
+- `suboptions` (exactly one builtin parameter has them today).
+- Optional `ansible-doc` enrichment for third-party collections, strictly
+  opt-in and LSP-only, so the CLI keeps its no-Python guarantee.
+
+### Config coverage
+Supported today: `profile`, `exclude_paths`, `skip_list`, `warn_list`,
+`enable_list`, plus a `.yamllint` subset. Missing and worth adding:
+
+- `var_naming_pattern` — `src/rules/vars.rs` hardcodes
+  `^[a-z_][a-z0-9_]*$` as *both* a display string (`PATTERN_DESC`) and a
+  hand-written `is_valid_var_name`. Teams with a house style currently
+  cannot use `var-naming` at all. **This is harder than it looks**: the
+  project has no regex engine on purpose ("every text check is a
+  hand-rolled scan"), so supporting an arbitrary user pattern means
+  either taking a regex dependency — a real departure from the design —
+  or accepting a restricted character-class subset that covers the
+  patterns people actually write. Decide which before starting.
+- **Glob `exclude_paths`** — matching is plain prefix comparison
+  (`discovery.rs::is_excluded`), so `roles/*/molecule` does not work.
+  Likely the most-hit limitation of the three.
+- `.yamllint` `extends:` is not resolved (assumed to be `default`).
+- `mock_modules` / `mock_roles` / `kinds` for projects that lean on them.
+
+### LSP: watch the config file properly
+Config reloads only when `.ansible-lint` is saved *inside the editor*. An
+external change — `git checkout`, another editor, a `sed` — is not
+noticed. Fixing means registering `workspace/didChangeWatchedFiles` via
+`client/registerCapability`, which also means tracking outgoing request
+ids. Small but not zero.
+
+### Rules not yet implemented
+`schema` (JSON-schema validation of `meta/`, `requirements.yml`,
+galaxy metadata), `loop-var-prefix`, `no-log-password`, and the
+`avoid-implicit` family. All additive, all low risk — one file each plus
+a `REGISTRY` line.
+
+---
+
+## Tier 4 — robustness
+
+### Fuzzing
+Two components parse untrusted input: the YAML loader and the LSP codec.
+"Reliability first" and "hostile input must never panic or OOM" are the
+project's stated top priority, and both currently rest on hand-written
+tests. `cargo-fuzz` targets for `parse_str` and `read_message` would test
+that claim properly. The loader's node budget and depth cap are exactly
+the kind of invariant a fuzzer checks better than a person.
+
+### Commit the ansible-doc corpus as a fixture
+The 71 `EXAMPLES` blocks used to validate `args` and `--fix` were
+generated ad hoc and thrown away. Vendoring a snapshot turns the strongest
+regression signal in the project into something CI can run on every
+commit — it is what proved autofix touched nothing it should not.
+
+### More output formats
+GitHub Actions annotations (`::error file=…,line=…::`) is the obvious
+one: it makes findings show up inline on pull requests, and it is ~20
+lines. `codeclimate` and `junit` follow if anyone asks.
+
+---
+
+## Tier 5 — distribution
+
+Nothing here is interesting, but all of it is between the project and
+anyone actually using it: a release workflow with prebuilt binaries,
+publishing to crates.io, shell completions (clap generates them), a man
+page, `CHANGELOG.md`, and `CONTRIBUTING.md` describing the "one file in
+`src/rules/`, one `REGISTRY` line, tests via `testutil`" loop.
+
+---
+
+## Known exposures worth remembering
+
+- **`short_module` aliasing.** Generic prefix stripping is guarded so a
+  foreign module is never aliased onto a builtin's name, but the 8
+  distinctive non-builtin names rule tables key on (`pacman`, `archive`,
+  `htpasswd`, …) would misfire if some collection shipped an unrelated
+  module with one of those names. If that ever surfaces, the fix is a
+  small deny-list, not reinstating the old mapping.
+- **`argspecs.rs` staleness.** Generated from ansible-core 2.21.2. Until
+  the CI drift check exists, this decays silently.
+- **`args` covers `ansible.builtin` only**, by design. Third-party
+  modules produce no findings rather than guesses.
+
+## Explicitly not doing
+
+- **`syntax-check` via ansible-core.** Still the right call: it requires
+  shelling out to Python, undoing the speed, memory and
+  "no execution of untrusted content" properties the whole project
+  exists for.
+- **Loading collections at lint time** to extend `args`. The vendored
+  table gets the common case without the dependency; runtime loading only
+  works if collections happen to be vendored next to the repo, which most
+  CI setups do not do.
+
+---
+---
+
+# Shipped
+
+## LSP server
+`src/lsp/`, run with `alint --lsp`. Hand-rolled JSON-RPC over
+`Content-Length` frames on the existing serde_json — zero new
+dependencies, binary unchanged at 2.6 MB — single-threaded and
+synchronous, because a lint takes tens of microseconds and that removes
+stale-result races rather than managing them. Provides diagnostics,
+quick fixes (rule repairs ranked above `# noqa` suppressions), rule-doc
+hover and a plays/tasks/handlers outline. Full-text sync deliberately,
+to avoid a class of incremental-edit divergence bugs.
+
+Also improved `load-failure` to report where parsing actually failed
+rather than always line 1 — mid-edit buffers are invalid constantly, and
+an editor that always squiggles line 1 is useless.
+
+## `args` rule with vendored argument specs
+`src/rules/args.rs` + `src/ansible/argspecs.rs`, generated by
+`tools/gen-argspecs.py` and committed. 71 modules, 818 parameters, no
+Python at lint time.
+
+This reverses the earlier recommendation to shelve `args[module]` — but
+the original objection was to extracting DOCUMENTATION from *installed
+collections* at lint time, which is still not done. Scoping to
+`ansible.builtin` and generating once made it a different, safer feature.
+
+The checks are asymmetric because Ansible coerces far more freely than its
+documented types suggest: `str`/`path`/`list`/`dict` are never
+type-checked, `bool`/`int`/`float` only for genuinely uncoercible values,
+and only string values are compared against `choices` (YAML resolves an
+unquoted `yes` to a bool before the rule sees it, while the spec lists the
+string `"yes"` — affects `apt.upgrade`, `uri.follow_redirects`,
+`iptables.log_level`, `yum_repository.ip_resolve`). `set_fact`/`add_host`
+are exempt from unknown-parameter checks; `args[missing]` stands down when
+`args:`, `module_defaults` or a free-form string could supply a value.
+
+## `--fix` / `--diff`
+`src/fix.rs`. Repairs `fqcn[action-core]`, `yaml[trailing-spaces]`,
+`yaml[new-line-at-end-of-file]` and `yaml[document-start]`. Five guards
+stand between a rule's span arithmetic and a user's file: unparseable
+files are never rewritten, every edit declares and verifies the text it
+expects to replace, fixes are atomic, overlapping edits are refused, and
+the result must still parse or it is discarded. Bounded fixpoint with a
+re-lint between passes.
+
+Whether a repair is safe turned out to be a property of the *finding*,
+not the rule — `fqcn` can rewrite `apt:` but must decline on the
+`action:` mapping form, where `key_span` points at the keyword and the
+module name lives in the value. Rewriting there would have destroyed the
+task. Hence `Ctx::report_fix` taking an `Option`.
+
+## `short_module()` generalization
+`KNOWN_COLLECTION_MODULES` is gone. Its 8 entries were exactly the
+non-builtin short names the rule tables key on — a hand-approximation of
+one rule, one collection at a time. That rule is now stated directly: a
+third-party FQCN resolves to its last segment only when that segment is
+not itself a builtin's name. `kewlfft.aur.pacman` now resolves where only
+`community.general.pacman` did; `some.other.service` still does not. An
+exhaustive test asserts no `BUILTIN_MODULES` entry is reachable from a
+foreign FQCN.
+
+## Earlier
+`# noqa` inline suppression; multi-document linting (each document
+classified and extracted independently); `.yamllint` discovery layered
+on ansible-lint's own overlay defaults; `risky-octal` ported from
+upstream's `OctalPermissionsRule`; `yaml[octal-values]` detected during
+parsing with independently configurable implicit/explicit sub-checks.
