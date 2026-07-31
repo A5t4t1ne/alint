@@ -373,8 +373,15 @@ alint is designed to be safe to point at untrusted repositories:
   version-pinned dependencies; symlinks are not followed during
   discovery.
 
-Not yet done: fuzzing (`cargo-fuzz` on `parse_str`/`lint_source` would be
-the next hardening step).
+Not yet done: fuzzing. Two components parse untrusted input — the YAML
+loader and the LSP codec — and both currently rest on hand-written tests.
+`cargo-fuzz` targets for `parse_str` and the codec's `read_message` are
+the next hardening step, and the right way to test the budget/depth caps
+above.
+
+**No `--fix` on files that do not parse**, so autofix cannot write into a
+file alint could not fully model. See [Autofix](#autofix) for the other
+four guards.
 
 ## Deliberate divergences from ansible-lint
 
@@ -399,18 +406,61 @@ the next hardening step).
   `run_once` specifically combined with `strategy: free`, rather than
   upstream's broader heuristic.
 
+## Known limitations
+
+Worth knowing before you rely on it:
+
+- **`exclude_paths` is prefix matching, not globbing.** `vendor/` works;
+  `roles/*/molecule` does not.
+- **`var-naming`'s pattern is fixed** at `^[a-z_][a-z0-9_]*$`. Upstream's
+  `var_naming_pattern` config key is not read, so a project with a
+  different house style has to skip the rule outright. (Supporting it
+  means either taking a regex dependency or accepting a restricted
+  pattern subset — alint has no regex engine by design.)
+- **`args` covers `ansible.builtin` only**, from a table generated at
+  ansible-core 2.21.2. Other collections are never checked, and nothing
+  currently detects that the table has gone stale.
+- **No stdin input**, so `pre-commit` and editor pipelines have to go
+  through real files.
+- **`.yamllint`'s `extends:` is not resolved**; the bundled ansible-lint
+  overlay is assumed as the base.
+- **The language server reloads config only when it is saved in the
+  editor** — an external `git checkout` is not noticed.
+
 ## Roadmap
 
-- completion in the LSP server: task keywords, FQCN-first builtin module
-  names, `notify:`/`when:` candidates from the parsed buffer, and rule
-  ids — all available from tables that already exist. Module *argument*
-  completion is unblocked too, now that `argspecs.rs` is vendored
-- more autofixes: `jinja[spacing]` and `yaml[octal-values]` need the
-  scalar's *source* text rather than its parsed value (templates are
-  almost always quoted); `key-order` and `no-free-form` need structural
-  rewrites rather than token edits
-- Jinja parsing (via `minijinja`) for real template-validity checks
-- more rules: `schema` (JSON-schema validation of meta/requirements),
-  `loop-var-prefix`
-- CI: nothing currently guards against `argspecs.rs` drifting from a
-  newer ansible-core; a job that regenerates it and fails on a diff would
+`todo_next.md` carries the full list with effort and risk notes. The
+short version, in order of leverage:
+
+**Infrastructure.** There is no CI yet, which matters most for
+`argspecs.rs`: it is generated, and nothing detects drift when a new
+ansible-core adds modules or parameters. A `LICENSE` file is also missing
+despite `Cargo.toml` declaring MIT, and the performance claims above have
+no benchmark backing them.
+
+**Editor experience.** LSP completion is now mostly wiring rather than
+data work, since `argspecs.rs` supplies the module arguments that were
+the missing piece — task keywords, FQCN-first module names, `notify:`
+handlers and `when:` variables all come from tables that already exist.
+Advertising `source.fixAll` would give "fix all alint issues on save" in
+every editor for very little code.
+
+**Output and input.** Source-context lines with a caret under the span
+(ruff/rustc style), stdin support, a `.pre-commit-hooks.yaml`, and GitHub
+Actions annotations so findings appear inline on pull requests.
+
+**More autofixes.** `jinja[spacing]` and `yaml[octal-values]` both need
+the scalar's *source* text rather than its parsed value — templates are
+almost always quoted, so the value is not what is in the file. Teaching
+the loader to record a scalar's source extent unblocks both at once.
+`key-order` and `no-free-form` need structural rewrites instead of token
+edits.
+
+**Rule coverage.** `schema` (JSON-schema validation of
+`meta/`/`requirements.yml`), `loop-var-prefix`, `no-log-password`, and
+extending `args` to the `required_together` / `mutually_exclusive` /
+`required_one_of` relationships the spec table already carries.
+
+**Hardening.** `cargo-fuzz` targets for the YAML loader and the LSP
+codec, and committing the ansible-doc example corpus as a regression
+fixture — it is what proved autofix touched nothing it should not.
