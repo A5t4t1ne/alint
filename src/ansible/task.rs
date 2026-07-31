@@ -57,13 +57,37 @@ pub struct Action<'a> {
     pub free_form: Option<&'a str>,
 }
 
+/// Third-party collection modules that rules key on by short name (package
+/// managers, `hg`, `htpasswd`/`ini_file`, `archive`). Listed explicitly —
+/// the same way ansible-lint's own rule tables enumerate both spellings —
+/// rather than stripping any collection prefix generically, which would
+/// risk mistaking an unrelated third-party module for a same-named
+/// builtin one (e.g. some other collection's own `service` module).
+const KNOWN_COLLECTION_MODULES: &[(&str, &str)] = &[
+    ("community.general.apk", "apk"),
+    ("community.general.archive", "archive"),
+    ("community.general.hg", "hg"),
+    ("community.general.homebrew", "homebrew"),
+    ("community.general.htpasswd", "htpasswd"),
+    ("community.general.ini_file", "ini_file"),
+    ("community.general.pacman", "pacman"),
+    ("community.general.zypper", "zypper"),
+];
+
 impl<'a> Action<'a> {
     /// Module name with any `ansible.builtin.` / `ansible.legacy.` prefix
-    /// stripped, for rules keyed on the short name.
+    /// stripped, or a known third-party FQCN resolved to its short name,
+    /// for rules keyed on the short name.
     pub fn short_module(&self) -> &'a str {
         self.module
             .strip_prefix("ansible.builtin.")
             .or_else(|| self.module.strip_prefix("ansible.legacy."))
+            .or_else(|| {
+                KNOWN_COLLECTION_MODULES
+                    .iter()
+                    .find(|(fqcn, _)| *fqcn == self.module)
+                    .map(|(_, short)| *short)
+            })
             .unwrap_or(self.module)
     }
 
@@ -252,17 +276,20 @@ fn detect_action<'a>(map: &'a [(Node, Node)]) -> Option<Action<'a>> {
 mod tests {
     use super::*;
     use crate::ansible::file::classify;
+    use crate::config::YamllintConfig;
     use crate::yaml::parse_str;
 
     fn with_file<T>(path: &str, src: &str, f: impl FnOnce(&LintFile) -> T) -> T {
         let parsed = parse_str(src).unwrap();
         let root = parsed.docs.first();
+        let yamllint = YamllintConfig::default();
         let file = LintFile {
             rel_path: path,
             kind: classify(path, root),
             content: src,
             root,
             load_warnings: &parsed.warnings,
+            yamllint: &yamllint,
         };
         f(&file)
     }
@@ -322,6 +349,36 @@ mod tests {
             let a2 = tasks[2].action.as_ref().unwrap();
             assert_eq!(a2.short_module(), "setup");
             assert!(a2.free_form.is_none());
+        });
+    }
+
+    #[test]
+    fn short_module_resolves_known_third_party_collections() {
+        let src = "\
+- community.general.htpasswd:
+    path: /a
+- community.general.pacman:
+    name: nginx
+- some.other.unrelated_module:
+    x: 1
+";
+        with_file("roles/r/tasks/main.yml", src, |file| {
+            let tasks = tasks(file);
+            assert_eq!(
+                tasks[0].action.as_ref().unwrap().short_module(),
+                "htpasswd"
+            );
+            assert_eq!(
+                tasks[1].action.as_ref().unwrap().short_module(),
+                "pacman"
+            );
+            // Unknown collections are left fully qualified rather than
+            // guessed at, so they can never collide with an unrelated
+            // builtin of the same last segment.
+            assert_eq!(
+                tasks[2].action.as_ref().unwrap().short_module(),
+                "some.other.unrelated_module"
+            );
         });
     }
 }

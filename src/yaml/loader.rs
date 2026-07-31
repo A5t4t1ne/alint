@@ -46,6 +46,20 @@ pub struct LoadWarning {
     pub span: Span,
     pub rule: &'static str,
     pub message: String,
+    /// Set only for `yaml[octal-values]` warnings, since (unlike
+    /// key-duplicates/truthy, which are always on) that rule's two forms
+    /// are independently configurable via `.yamllint` — see
+    /// [`crate::config::YamllintConfig`].
+    pub octal_kind: Option<OctalKind>,
+}
+
+/// Which of yamllint's two `octal-values` sub-checks fired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OctalKind {
+    /// A bare leading-zero number, e.g. `0755`.
+    Implicit,
+    /// An explicit `0o`-prefixed number, e.g. `0o755`.
+    Explicit,
 }
 
 #[derive(Debug)]
@@ -202,6 +216,7 @@ impl Builder {
                     span: key.span,
                     rule: "yaml[key-duplicates]",
                     message: format!("duplicate key \"{name}\""),
+                    octal_kind: None,
                 });
             }
         }
@@ -255,6 +270,27 @@ fn is_noncanonical_truthy(text: &str) -> bool {
     )
 }
 
+/// True for plain scalars YAML 1.1 resolves via legacy leading-zero octal,
+/// e.g. `0755` (mirrors yamllint's `octal-values` `forbid-implicit-octal`:
+/// more than one digit, leading `0`, every remaining digit in `0`-`7`).
+fn is_implicit_octal(text: &str) -> bool {
+    text.len() > 1
+        && text.starts_with('0')
+        && text.as_bytes()[1..]
+            .iter()
+            .all(|b| (b'0'..=b'7').contains(b))
+}
+
+/// True for plain scalars using the explicit `0o` octal prefix, e.g.
+/// `0o755` (mirrors yamllint's `forbid-explicit-octal`).
+fn is_explicit_octal(text: &str) -> bool {
+    text.len() > 2
+        && text.starts_with("0o")
+        && text.as_bytes()[2..]
+            .iter()
+            .all(|b| (b'0'..=b'7').contains(b))
+}
+
 impl MarkedEventReceiver for Builder {
     fn on_event(&mut self, ev: Event, mark: Marker) {
         if self.overflow || self.too_deep {
@@ -274,12 +310,32 @@ impl MarkedEventReceiver for Builder {
             | Event::DocumentStart
             | Event::DocumentEnd => {}
             Event::Scalar(text, style, anchor, _tag) => {
-                if style == TScalarStyle::Plain && is_noncanonical_truthy(&text) {
-                    self.warnings.push(LoadWarning {
-                        span: Span::point(pos),
-                        rule: "yaml[truthy]",
-                        message: format!("Truthy value should be `true` or `false` (found `{text}`)"),
-                    });
+                if style == TScalarStyle::Plain {
+                    if is_noncanonical_truthy(&text) {
+                        self.warnings.push(LoadWarning {
+                            span: Span::point(pos),
+                            rule: "yaml[truthy]",
+                            message: format!(
+                                "Truthy value should be `true` or `false` (found `{text}`)"
+                            ),
+                            octal_kind: None,
+                        });
+                    }
+                    if is_implicit_octal(&text) {
+                        self.warnings.push(LoadWarning {
+                            span: Span::point(pos),
+                            rule: "yaml[octal-values]",
+                            message: format!("Forbidden implicit octal value \"{text}\""),
+                            octal_kind: Some(OctalKind::Implicit),
+                        });
+                    } else if is_explicit_octal(&text) {
+                        self.warnings.push(LoadWarning {
+                            span: Span::point(pos),
+                            rule: "yaml[octal-values]",
+                            message: format!("Forbidden explicit octal value \"{text}\""),
+                            octal_kind: Some(OctalKind::Explicit),
+                        });
+                    }
                 }
                 let value = if style == TScalarStyle::Plain {
                     Value::from_plain(text)
@@ -364,6 +420,7 @@ impl MarkedEventReceiver for Builder {
                             span: Span::point(pos),
                             rule: "yaml[alias-unresolved]",
                             message: "unresolved YAML alias".to_string(),
+                            octal_kind: None,
                         });
                         Node {
                             value: Value::Null,
@@ -425,6 +482,30 @@ mod tests {
         // is already canonical, `d: 'no'` (4) is quoted so it is a plain
         // string not a boolean, and `e: false` (5) is canonical.
         assert_eq!(flagged_lines, vec![1, 3]);
+    }
+
+    #[test]
+    fn implicit_and_explicit_octal_values_are_reported() {
+        let result = parse_str(
+            "a: 0755\nb: 0o755\nc: '0755'\nd: 8\ne: 018\nf: 010,021\n",
+        )
+        .unwrap();
+        let octal: Vec<(&str, OctalKind)> = result
+            .warnings
+            .iter()
+            .filter(|w| w.rule == "yaml[octal-values]")
+            .map(|w| (w.message.as_str(), w.octal_kind.unwrap()))
+            .collect();
+        // `a` is implicit octal, `b` is explicit; `c` is quoted so it's a
+        // plain string; `d` has no leading zero; `e` has an `8`, which is
+        // not a valid octal digit; `f` contains a comma so it never looks
+        // like a bare number to begin with (matches yamllint's own
+        // `010,021` "passes" example).
+        assert_eq!(octal.len(), 2);
+        assert_eq!(octal[0].1, OctalKind::Implicit);
+        assert!(octal[0].0.contains("\"0755\""));
+        assert_eq!(octal[1].1, OctalKind::Explicit);
+        assert!(octal[1].0.contains("\"0o755\""));
     }
 
     #[test]

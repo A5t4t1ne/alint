@@ -1,5 +1,6 @@
 //! Per-file lint context and file-kind classification.
 
+use crate::config::YamllintConfig;
 use crate::yaml::{LoadWarning, Node};
 
 /// What role a YAML file plays in an Ansible project. Determines which
@@ -30,6 +31,9 @@ pub struct LintFile<'a> {
     /// First YAML document, if the file parsed.
     pub root: Option<&'a Node>,
     pub load_warnings: &'a [LoadWarning],
+    /// The project's effective `.yamllint` settings, for the text-level
+    /// `yaml[*]` rules that are configurable (see [`YamllintConfig`]).
+    pub yamllint: &'a YamllintConfig,
 }
 
 /// Classify a file from its path and (if it parsed) its content.

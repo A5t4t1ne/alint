@@ -106,6 +106,7 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &commands::NoChangedWhenRule,
     &commands::RiskyShellPipeRule,
     &permissions::RiskyFilePermissionsRule,
+    &permissions::RiskyOctalRule,
     &misc::DeprecatedLocalActionRule,
     &misc::IgnoreErrorsRule,
     &misc::PackageLatestRule,
@@ -153,8 +154,11 @@ pub(crate) mod testutil {
     use crate::runner::lint_source;
 
     pub fn lint(path: &str, src: &str) -> Vec<(String, u32)> {
-        let config = Config::default();
-        lint_source(path, src, &config, super::REGISTRY)
+        lint_with_config(path, src, &Config::default())
+    }
+
+    pub fn lint_with_config(path: &str, src: &str, config: &Config) -> Vec<(String, u32)> {
+        lint_source(path, src, config, super::REGISTRY)
             .into_iter()
             .map(|v| (v.rule.to_string(), v.span.start.line))
             .collect()
