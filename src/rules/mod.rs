@@ -13,6 +13,7 @@ use crate::ansible::{LintFile, Play, Task};
 use crate::config::Profile;
 use crate::yaml::Span;
 
+mod args;
 mod commands;
 mod fqcn;
 mod jinja;
@@ -122,6 +123,7 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &misc::OnlyBuiltinsRule,
     &jinja::JinjaSpacingRule,
     &vars::VarNamingRule,
+    &args::ArgsRule,
 ];
 
 /// Rules active under the given profile/enable_list selection.
