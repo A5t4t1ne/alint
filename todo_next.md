@@ -33,7 +33,14 @@ Bigger projects (multi-day to multi-week)
    free from existing tables, but module *argument* completion would need an arg-spec table
    generated from ansible-core and vendored in — see the Roadmap in the README.
 5. --fix and Jinja/minijinja after that, once rule coverage and `#noqa` are solid enough that `autofix` has something trustworthy to act on.
-6. Explicitly shelve args\[module\] and syntax-check — bad effort-to-value ratio, and the latter actively contradicts the project's design goals.
+6. ~~Explicitly shelve args\[module\]~~ — REVISITED and implemented, but scoped differently than the
+   assessment above assumed. The objection was to extracting DOCUMENTATION from *installed
+   collections* at lint time; instead the specs for `ansible.builtin` only (71 modules,
+   818 parameters) are generated once by `tools/gen-argspecs.py` and committed as
+   `src/ansible/argspecs.rs`. No Python at lint time, no dependency on what the user has
+   vendored. Non-builtin modules are never checked, which is the safe failure mode.
+   Rule id `args`, variants `unknown`/`choice`/`type`/`missing`. Regenerate on ansible-core bumps.
+   syntax-check remains shelved for the original (still correct) reason.
 
 
 Both previously-noted gaps are now closed:
@@ -58,9 +65,21 @@ Both previously-noted gaps are now closed:
   matching ansible-lint's bundled `.yamllint` overlay (vanilla yamllint ships this rule
   disabled).
 
-short_module() gap is partially addressed: `KNOWN_COLLECTION_MODULES` in
-src/ansible/task.rs now resolves a short explicit list of third-party FQCNs
-(community.general.htpasswd, .pacman, .archive, etc.) to their short names, but it's
-still not a generic collection-prefix strip — an unlisted third-party module keeps its
-full FQCN and won't match rule tables keyed on the bare name. Extending the list (or
-making the strip generic) is still open if more collections come up.
+short_module() gap is CLOSED. `KNOWN_COLLECTION_MODULES` is gone; the strip is now generic
+with one guard. The old list's 8 entries turned out to be exactly the set of non-builtin
+short names the rule tables key on (apk, archive, hg, homebrew, htpasswd, ini_file, pacman,
+zypper) — it was hand-approximating a rule, one collection at a time.
+
+That rule, now stated directly in `Action::short_module`:
+
+  a third-party FQCN resolves to its last segment only when that segment is not
+  itself a builtin module's name — a foreign module is never aliased onto a builtin.
+
+So `kewlfft.aur.pacman` and `community.general.pacman` both resolve to `pacman` (no builtin
+claims that name), while `some.other.service` / `.copy` / `.template` stay fully qualified
+and match nothing. Any non-builtin name a future rule table adds is covered automatically,
+with no parallel list to maintain. An exhaustive test asserts no name in BUILTIN_MODULES can
+be produced from a foreign FQCN, so the invariant cannot rot as that table grows.
+
+`only-builtins` and `args` are unaffected: both decide from `action.module` directly rather
+than the short form (args deliberately uses a stricter resolver that rejects any dotted name).

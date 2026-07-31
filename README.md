@@ -192,9 +192,59 @@ LSP settings, so there is nothing to configure client-side; saving
 | `run-once` | `run_once` combined with `strategy: free` |
 | `jinja` | `spacing` — `{{var}}` vs `{{ var }}` |
 | `var-naming` | `pattern`, `no-keyword` (Python keywords), `no-reserved` (Ansible magic vars) — vars files, play/task vars, `set_fact`, `register` |
+| `args` | `unknown`, `choice`, `type`, `missing` — checked against a vendored `ansible.builtin` argument-spec table |
 | `only-builtins` | **opt-in** — restrict actions to `ansible.builtin`/`ansible.legacy` |
 
 Plus `load-failure` for unreadable/unparseable files.
+
+### Module argument checking (`args`)
+
+`args` validates a task's module arguments against the module's real
+argument spec: misspelled parameters (`nmae:`), invalid choices
+(`state: presnt`), values that cannot convert to the declared type, and
+missing required parameters.
+
+The specs live in `src/ansible/argspecs.rs` — a table generated from
+ansible-core and **committed**, so linting still needs no Python:
+
+```console
+python3 tools/gen-argspecs.py > src/ansible/argspecs.rs   # dev-time only
+```
+
+Only `ansible.builtin` is covered. A module from any other collection is
+not in the table and is therefore **never checked** — that is the
+deliberate failure mode: a module alint knows nothing about produces no
+findings rather than guesses. A third-party FQCN whose last segment
+happens to match a builtin (`some.other.service`) is rejected too.
+
+The checks are deliberately asymmetric, because Ansible coerces arguments
+far more freely than its documented types suggest and a naive check flags
+working playbooks:
+
+- **`str`, `path`, `list` and `dict` are never type-checked.** Ansible
+  converts whatever it is given — `paths: /a,/b` is a valid list, and
+  `mode: 0644` is a *quoting* problem (`risky-octal` owns that), not a
+  type error.
+- **`bool`, `int` and `float` are checked**, but only for values that
+  genuinely cannot convert. `update_cache: "yes"` is accepted, because
+  Ansible's boolean set contains the string `"yes"`; `update_cache:
+  "maybe"` is not.
+- **Only string values are compared against `choices`.** YAML resolves an
+  unquoted `yes` to a boolean before alint sees it, so `apt: upgrade:
+  yes` arrives as a bool while the spec lists the *string* `"yes"`;
+  comparing those would flag valid input. The misspellings worth catching
+  are strings anyway.
+- **Templated values are skipped entirely** — `state: "{{ desired }}"`
+  has no knowable type or content.
+- **`args[missing]` stands down** whenever a parameter could arrive from
+  outside the task's own mapping: a task-level `args:`, a
+  `module_defaults` anywhere up the play/block chain, or a free-form
+  string.
+- **Open-ended modules are exempt** from unknown-parameter checking:
+  `set_fact` takes any fact name and `add_host` any host variable.
+
+Validated against every `EXAMPLES` block ansible-core ships (71 modules,
+author-written): zero `args[*]` findings.
 
 ## Architecture
 
@@ -205,6 +255,7 @@ src/
 ├── ansible/       semantics: file-kind classification, play/task extraction
 │                  (block/rescue/always flattening, become inheritance,
 │                  action detection incl. action:/local_action: forms)
+│                  + argspecs.rs — generated ansible.builtin argument specs
 ├── rules/         static registry of stateless Rule impls + per-rule tests
 ├── discovery.rs   gitignore-aware file walking (`ignore` crate)
 ├── runner.rs      rayon pipeline; per-document extraction, noqa/skip/warn
@@ -276,9 +327,13 @@ the next hardening step).
 
 ## Deliberate divergences from ansible-lint
 
-- Rules that require executing Python (module argument-spec validation,
-  `syntax-check` via ansible-core, galaxy/collection metadata) are out of
-  scope; the ~20 highest-value static rules are implemented instead.
+- Rules that require executing Python at lint time (`syntax-check` via
+  ansible-core, galaxy/collection metadata) are out of scope.
+- `args` covers upstream's `args[module]` for `ansible.builtin` only, and
+  splits it into four variants (`unknown`, `choice`, `type`, `missing`)
+  so each can be skipped independently. Upstream validates against every
+  installed collection by loading ansible-core at runtime; alint uses a
+  committed table and stays silent on modules it does not have.
 - Profile assignments approximate upstream's; a handful of rules sit in
   slightly different profiles.
 - `command-instead-of-module` uses a curated command table with a
@@ -295,11 +350,14 @@ the next hardening step).
 
 ## Roadmap
 
-- completion in the LSP server: task keywords and FQCN-first builtin
-  module names come free from the existing tables, and `notify:`/`when:`
-  candidates from the parsed buffer. Module *argument* completion would
-  need an arg-spec table generated from ansible-core and vendored in
-- `--fix` for the mechanical rules (fqcn, key-order, yaml)
+- completion in the LSP server: task keywords, FQCN-first builtin module
+  names, `notify:`/`when:` candidates from the parsed buffer, and rule
+  ids — all available from tables that already exist. Module *argument*
+  completion is unblocked too, now that `argspecs.rs` is vendored
+- `--fix` for more rules: `key-order` and `no-free-form` are the obvious
+  next ones, both needing structural rewrites rather than token edits
 - Jinja parsing (via `minijinja`) for real template-validity checks
 - more rules: `schema` (JSON-schema validation of meta/requirements),
-  `args` (module arg checking from collection docs), `loop-var-prefix`
+  `loop-var-prefix`
+- CI: nothing currently guards against `argspecs.rs` drifting from a
+  newer ansible-core; a job that regenerates it and fails on a diff would
