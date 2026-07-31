@@ -8,7 +8,7 @@
 use crate::yaml::{Node, Span, Value};
 
 use super::file::{FileKind, LintFile};
-use super::keywords::is_task_keyword;
+use super::keywords::{is_builtin_module, is_task_keyword};
 
 /// A play inside a playbook.
 pub struct Play<'a> {
@@ -57,38 +57,47 @@ pub struct Action<'a> {
     pub free_form: Option<&'a str>,
 }
 
-/// Third-party collection modules that rules key on by short name (package
-/// managers, `hg`, `htpasswd`/`ini_file`, `archive`). Listed explicitly —
-/// the same way ansible-lint's own rule tables enumerate both spellings —
-/// rather than stripping any collection prefix generically, which would
-/// risk mistaking an unrelated third-party module for a same-named
-/// builtin one (e.g. some other collection's own `service` module).
-const KNOWN_COLLECTION_MODULES: &[(&str, &str)] = &[
-    ("community.general.apk", "apk"),
-    ("community.general.archive", "archive"),
-    ("community.general.hg", "hg"),
-    ("community.general.homebrew", "homebrew"),
-    ("community.general.htpasswd", "htpasswd"),
-    ("community.general.ini_file", "ini_file"),
-    ("community.general.pacman", "pacman"),
-    ("community.general.zypper", "zypper"),
-];
-
 impl<'a> Action<'a> {
-    /// Module name with any `ansible.builtin.` / `ansible.legacy.` prefix
-    /// stripped, or a known third-party FQCN resolved to its short name,
-    /// for rules keyed on the short name.
+    /// Module name reduced to the short form rules key their tables on.
+    ///
+    /// `ansible.builtin.` / `ansible.legacy.` prefixes are stripped
+    /// outright. A third-party FQCN resolves to its last segment **only
+    /// when that segment is not itself a builtin module's name** — the
+    /// invariant that makes generic stripping safe:
+    ///
+    /// > a foreign module is never aliased onto a builtin's name.
+    ///
+    /// Some other collection's `service` module has nothing to do with
+    /// `ansible.builtin.service`, so `some.other.service` stays fully
+    /// qualified and matches no table. But `community.general.pacman`
+    /// (and any other collection's `pacman`) resolves to `pacman`,
+    /// because no builtin claims that name and every rule table entry
+    /// spelled `pacman` means the package manager.
+    ///
+    /// This replaced a hand-maintained FQCN list whose entries turned out
+    /// to be exactly the non-builtin names the rule tables key on — the
+    /// list was approximating this rule, one collection at a time, and
+    /// silently missed the same module shipped by anyone else.
     pub fn short_module(&self) -> &'a str {
-        self.module
+        if let Some(rest) = self
+            .module
             .strip_prefix("ansible.builtin.")
             .or_else(|| self.module.strip_prefix("ansible.legacy."))
-            .or_else(|| {
-                KNOWN_COLLECTION_MODULES
-                    .iter()
-                    .find(|(fqcn, _)| *fqcn == self.module)
-                    .map(|(_, short)| *short)
-            })
-            .unwrap_or(self.module)
+        {
+            return rest;
+        }
+        // An FQCN is exactly `namespace.collection.module`; anything with
+        // a different shape is not one, and is left alone.
+        let mut segments = self.module.split('.');
+        match (
+            segments.next(),
+            segments.next(),
+            segments.next(),
+            segments.next(),
+        ) {
+            (Some(_), Some(_), Some(last), None) if !is_builtin_module(last) => last,
+            _ => self.module,
+        }
     }
 
     pub fn arg(&self, name: &str) -> Option<&'a Node> {
@@ -130,6 +139,12 @@ pub struct Task<'a> {
     /// `run-once`, since `run_once` combined with the free strategy is a
     /// well-known Ansible gotcha: the "one host" is not deterministic).
     pub play_strategy_free: bool,
+    /// Whether `module_defaults` is set on this task or anything
+    /// enclosing it. Defaults supply module parameters that are nowhere
+    /// in the task's own text, so `args[missing]` must stay quiet when
+    /// one is in scope rather than report a parameter that is in fact
+    /// provided.
+    pub module_defaults_in_scope: bool,
     pub action: Option<Action<'a>>,
 }
 
@@ -166,15 +181,23 @@ pub fn tasks<'a>(file: &LintFile<'a>) -> Vec<Task<'a>> {
             for play in plays(file) {
                 let play_become = play.get("become").is_some_and(Node::truthy);
                 let strategy_free = play.get("strategy").and_then(Node::as_str) == Some("free");
+                let play_defaults = play.get("module_defaults").is_some();
                 for (section, is_handler) in PLAY_TASK_SECTIONS {
                     if let Some(seq) = play.get(section) {
-                        collect_tasks(seq, is_handler, play_become, strategy_free, &mut out);
+                        collect_tasks(
+                            seq,
+                            is_handler,
+                            play_become,
+                            strategy_free,
+                            play_defaults,
+                            &mut out,
+                        );
                     }
                 }
             }
         }
-        FileKind::Tasks => collect_tasks(root, false, false, false, &mut out),
-        FileKind::Handlers => collect_tasks(root, true, false, false, &mut out),
+        FileKind::Tasks => collect_tasks(root, false, false, false, false, &mut out),
+        FileKind::Handlers => collect_tasks(root, true, false, false, false, &mut out),
         _ => {}
     }
     out
@@ -185,6 +208,7 @@ fn collect_tasks<'a>(
     is_handler: bool,
     inherit_become: bool,
     strategy_free: bool,
+    inherit_module_defaults: bool,
     out: &mut Vec<Task<'a>>,
 ) {
     let Some(items) = seq.as_seq() else { return };
@@ -194,11 +218,22 @@ fn collect_tasks<'a>(
             .get("become")
             .map(Node::truthy)
             .unwrap_or(inherit_become);
+        // Unlike `become`, defaults only ever accumulate: an inner
+        // `module_defaults` adds to the enclosing one rather than
+        // replacing it, so presence anywhere up the chain counts.
+        let defaults_here = inherit_module_defaults || item.has("module_defaults");
         let is_block = item.has("block") || item.has("rescue") || item.has("always");
         if is_block {
             for section in ["block", "rescue", "always"] {
                 if let Some(inner) = item.get(section) {
-                    collect_tasks(inner, is_handler, become_here, strategy_free, out);
+                    collect_tasks(
+                        inner,
+                        is_handler,
+                        become_here,
+                        strategy_free,
+                        defaults_here,
+                        out,
+                    );
                 }
             }
         } else {
@@ -207,6 +242,7 @@ fn collect_tasks<'a>(
                 is_handler,
                 become_inherited: inherit_become,
                 play_strategy_free: strategy_free,
+                module_defaults_in_scope: defaults_here,
                 action: detect_action(map),
             });
         }
@@ -352,33 +388,77 @@ mod tests {
         });
     }
 
-    #[test]
-    fn short_module_resolves_known_third_party_collections() {
-        let src = "\
-- community.general.htpasswd:
-    path: /a
-- community.general.pacman:
-    name: nginx
-- some.other.unrelated_module:
-    x: 1
-";
+    /// `short_module()` for a single-task snippet.
+    fn short_of(src: &str) -> String {
         with_file("roles/r/tasks/main.yml", src, |file| {
-            let tasks = tasks(file);
+            tasks(file)[0]
+                .action
+                .as_ref()
+                .expect("snippet must have an action")
+                .short_module()
+                .to_string()
+        })
+    }
+
+    #[test]
+    fn short_module_strips_the_ansible_prefixes() {
+        assert_eq!(short_of("- ansible.builtin.copy:\n    dest: /a\n"), "copy");
+        assert_eq!(short_of("- ansible.legacy.copy:\n    dest: /a\n"), "copy");
+        assert_eq!(short_of("- copy:\n    dest: /a\n"), "copy");
+    }
+
+    #[test]
+    fn short_module_resolves_any_collections_non_builtin_module() {
+        // No builtin claims these names, so the collection that ships
+        // them does not matter — which is the point: the old explicit
+        // list only knew about community.general.
+        assert_eq!(short_of("- community.general.pacman:\n    name: x\n"), "pacman");
+        assert_eq!(short_of("- kewlfft.aur.pacman:\n    name: x\n"), "pacman");
+        assert_eq!(short_of("- community.general.htpasswd:\n    path: /a\n"), "htpasswd");
+        assert_eq!(short_of("- community.general.ini_file:\n    path: /a\n"), "ini_file");
+        assert_eq!(short_of("- some.vendor.archive:\n    path: /a\n"), "archive");
+    }
+
+    #[test]
+    fn short_module_never_aliases_a_foreign_module_onto_a_builtin() {
+        // The invariant that makes generic stripping safe: another
+        // collection's `service`/`copy`/`file` is a different module, so
+        // it stays qualified and matches no rule table keyed on the
+        // builtin's short name.
+        for module in ["service", "copy", "file", "template", "command", "set_fact"] {
+            let src = format!("- some.other.{module}:\n    x: 1\n");
             assert_eq!(
-                tasks[0].action.as_ref().unwrap().short_module(),
-                "htpasswd"
+                short_of(&src),
+                format!("some.other.{module}"),
+                "a foreign `{module}` must not resolve to the builtin"
             );
+        }
+    }
+
+    #[test]
+    fn no_builtin_name_is_reachable_from_a_foreign_fqcn() {
+        // The invariant above, checked against the whole builtin table
+        // rather than a sample: generic stripping must not be able to
+        // produce *any* builtin's short name from another collection's
+        // module, whatever gets added to that table later.
+        for module in super::super::keywords::BUILTIN_MODULES {
+            let resolved = short_of(&format!("- some.other.{module}:\n    x: 1\n"));
             assert_eq!(
-                tasks[1].action.as_ref().unwrap().short_module(),
-                "pacman"
+                resolved,
+                format!("some.other.{module}"),
+                "foreign `{module}` leaked onto the builtin name"
             );
-            // Unknown collections are left fully qualified rather than
-            // guessed at, so they can never collide with an unrelated
-            // builtin of the same last segment.
-            assert_eq!(
-                tasks[2].action.as_ref().unwrap().short_module(),
-                "some.other.unrelated_module"
-            );
-        });
+        }
+    }
+
+    #[test]
+    fn short_module_leaves_non_fqcn_shapes_alone() {
+        // An FQCN is exactly namespace.collection.module; anything else
+        // is not one and is not second-guessed.
+        assert_eq!(short_of("- two.segments:\n    x: 1\n"), "two.segments");
+        assert_eq!(
+            short_of("- a.b.c.d:\n    x: 1\n"),
+            "a.b.c.d"
+        );
     }
 }

@@ -234,7 +234,8 @@ mod tests {
         // `create` to true, so omitting `create:` entirely still means
         // a new file may be created with an umask-dependent mode. Also
         // exercises the module's `community.general.` FQCN form, which
-        // `short_module()` resolves via its known-third-party-module list.
+        // `short_module()` resolves because no builtin claims the name
+        // `htpasswd` (see its doc comment for why that is the safe test).
         let bad = lint_tasks(
             "- name: T\n  community.general.htpasswd:\n    path: /b\n    name: u\n    password: p\n",
         );

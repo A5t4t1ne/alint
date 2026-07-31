@@ -1,6 +1,7 @@
 //! Ansible semantics layered over the YAML tree: file classification,
 //! play/task extraction and static vocabulary (keywords, builtin modules).
 
+pub mod argspecs;
 pub mod file;
 pub mod keywords;
 pub mod task;
