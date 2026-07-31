@@ -25,6 +25,7 @@ use serde_json::{json, Value};
 
 use crate::config::{discover_config, discover_yamllint, load_config, load_yamllint, Config};
 use crate::discovery::display_path;
+use crate::fix::Fix;
 use crate::lsp::codec::{read_message, write_message, Incoming};
 use crate::lsp::document::{Document, PositionEncoding};
 use crate::lsp::symbols::{self, Symbol};
@@ -69,6 +70,11 @@ struct Diagnostic {
     severity: Severity,
     start: (u32, u32),
     end: (u32, u32),
+    /// The rule's own repair, when it has one. Offered as a quick fix
+    /// alongside the `# noqa` suppressions — the same [`Fix`] value
+    /// `--fix` applies, so the editor and the command line perform
+    /// byte-identical edits.
+    fix: Option<Fix>,
 }
 
 struct Server<W: Write> {
@@ -403,6 +409,22 @@ impl<W: Write> Server<W> {
             if on_line.is_empty() {
                 continue;
             }
+            // Real repairs come first: fixing a finding is nearly always
+            // preferable to silencing it, and editors present the list in
+            // the order it is returned.
+            for diagnostic in &on_line {
+                let Some(fix) = &diagnostic.fix else { continue };
+                let Some(edits) = fix_edits(document, fix, self.encoding) else {
+                    continue;
+                };
+                actions.push(quick_fix_edits(
+                    fix.title.clone(),
+                    &uri,
+                    edits,
+                    std::slice::from_ref(diagnostic),
+                ));
+            }
+
             let existing = noqa::find_directive(document.line(line));
             // A blanket directive already covers everything here.
             if matches!(existing, Some((_, Directive::All))) {
@@ -651,6 +673,7 @@ fn compute_diagnostics(
                 severity: Severity::Error,
                 start: (0, 0),
                 end: (0, 0),
+                fix: None,
             }]
         }
     };
@@ -664,6 +687,7 @@ fn compute_diagnostics(
                 severity: violation.severity,
                 start,
                 end,
+                fix: violation.fix,
             }
         })
         .collect()
@@ -788,16 +812,66 @@ fn quick_fix(
     new_text: String,
     diagnostics: &[&Diagnostic],
 ) -> Value {
+    quick_fix_edits(
+        title,
+        uri,
+        vec![json!({ "range": range, "newText": new_text })],
+        diagnostics,
+    )
+}
+
+fn quick_fix_edits(
+    title: String,
+    uri: &str,
+    edits: Vec<Value>,
+    diagnostics: &[&Diagnostic],
+) -> Value {
     json!({
         "title": title,
         "kind": "quickfix",
         "diagnostics": diagnostics.iter().map(|d| render_diagnostic(d)).collect::<Vec<_>>(),
-        "edit": {
-            "changes": {
-                uri: [{ "range": range, "newText": new_text }],
-            },
-        },
+        "edit": { "changes": { uri: edits } },
     })
+}
+
+/// Translate a rule's [`Fix`] into LSP text edits.
+///
+/// Returns `None` if any edit fails to resolve or does not match the text
+/// it expects — the same all-or-nothing verification `--fix` performs, so
+/// an edit the CLI would refuse is never offered in the editor either.
+fn fix_edits(document: &Document, fix: &Fix, encoding: PositionEncoding) -> Option<Vec<Value>> {
+    let mut out = Vec::with_capacity(fix.edits.len());
+    for edit in &fix.edits {
+        if edit.start.line != edit.end.line {
+            // Every fix alint produces today is single-line; a
+            // multi-line one would need its own verification path rather
+            // than being approximated here.
+            return None;
+        }
+        let line = edit.start.line.checked_sub(1)?;
+        if line >= document.line_count() {
+            return None;
+        }
+        let text = document.line(line);
+        let start_char = edit.start.col as usize;
+        let end_char = edit.end.col as usize;
+        let actual: String = text
+            .chars()
+            .skip(start_char)
+            .take(end_char.checked_sub(start_char)?)
+            .collect();
+        if actual != edit.expected {
+            return None;
+        }
+        out.push(json!({
+            "range": range_json(
+                (line, document.encode_col(line, edit.start.col, encoding)),
+                (line, document.encode_col(line, edit.end.col, encoding)),
+            ),
+            "newText": edit.replacement,
+        }));
+    }
+    Some(out)
 }
 
 // ---- hover content -----------------------------------------------------

@@ -6,7 +6,8 @@ use clap::Parser;
 
 use alint::cli::Args;
 use alint::config::{discover_config, discover_yamllint, load_config, load_yamllint, Config};
-use alint::discovery::discover;
+use alint::discovery::{discover, Candidate};
+use alint::fix::{fix_source, unified_diff};
 use alint::output::{write_report, Colors, Format};
 use alint::rules::{active_rules, REGISTRY};
 use alint::runner::lint_files;
@@ -55,6 +56,15 @@ fn run(args: Args) -> Result<ExitCode, String> {
         args.paths.clone()
     };
     let candidates = discover(&paths, &config.exclude_paths);
+
+    // Fixing happens before reporting, so the report describes what is
+    // left rather than what was already repaired.
+    let repaired = if args.fix || args.diff {
+        Some(repair(&candidates, &config, &rules, args.diff)?)
+    } else {
+        None
+    };
+
     let summary = lint_files(candidates, &config, &rules);
 
     let format: Format = args.format.into();
@@ -79,12 +89,65 @@ fn run(args: Args) -> Result<ExitCode, String> {
         Err(e) => return Err(format!("cannot write output: {e}")),
     }
 
-    // ansible-lint compatible: 2 when violations failed the run.
-    Ok(if summary.errors > 0 {
+    if let Some(repaired) = &repaired {
+        if !args.quiet && format == Format::Pretty {
+            let verb = if args.diff { "Would fix" } else { "Fixed" };
+            eprintln!(
+                "{verb} {} issue(s) in {} file(s)",
+                repaired.fixes, repaired.files
+            );
+        }
+    }
+
+    // ansible-lint compatible: 2 when violations failed the run. `--diff`
+    // additionally fails when it found something to change, so it works
+    // as a CI check that nothing needs fixing.
+    let pending_diff = args.diff && repaired.is_some_and(|r| r.fixes > 0);
+    Ok(if summary.errors > 0 || pending_diff {
         ExitCode::from(2)
     } else {
         ExitCode::SUCCESS
     })
+}
+
+struct Repaired {
+    fixes: usize,
+    files: usize,
+}
+
+/// Apply every available fix across the candidate files, either writing
+/// them back or printing a diff.
+///
+/// Diffs go to stdout (they are the requested output); the summary line
+/// goes to stderr so `alint --diff | git apply` works.
+fn repair(
+    candidates: &[Candidate],
+    config: &Config,
+    rules: &[&'static dyn alint::rules::Rule],
+    diff_only: bool,
+) -> Result<Repaired, String> {
+    let mut repaired = Repaired { fixes: 0, files: 0 };
+    for candidate in candidates {
+        let Ok(content) = std::fs::read_to_string(&candidate.path) else {
+            // Unreadable or non-UTF-8; the lint pass reports it properly.
+            continue;
+        };
+        let Some(fixed) = fix_source(&candidate.rel_path, &content, config, rules) else {
+            continue;
+        };
+        repaired.fixes += fixed.applied;
+        repaired.files += 1;
+        if diff_only {
+            print!(
+                "{}",
+                unified_diff(&candidate.rel_path, &content, &fixed.content)
+            );
+        } else {
+            std::fs::write(&candidate.path, &fixed.content)
+                .map_err(|e| format!("cannot write {}: {e}", candidate.rel_path))?;
+        }
+    }
+    Ok(repaired)
 }
 
 /// Load the config file (explicit or discovered) and fold CLI options in.

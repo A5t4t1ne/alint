@@ -43,6 +43,15 @@ pub struct Args {
     #[arg(long = "enable-list", value_delimiter = ',', value_name = "RULE")]
     pub enable_list: Vec<String>,
 
+    /// Apply fixes for rules that can be repaired mechanically, rewriting
+    /// files in place
+    #[arg(long)]
+    pub fix: bool,
+
+    /// Show what --fix would change, as a unified diff, without writing
+    #[arg(long)]
+    pub diff: bool,
+
     /// List all rules and exit
     #[arg(short = 'L', long)]
     pub list_rules: bool,

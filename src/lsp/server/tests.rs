@@ -372,6 +372,60 @@ fn quick_fixes_suppress_a_rule_and_the_result_is_clean() {
 }
 
 #[test]
+fn a_rules_own_repair_is_offered_before_suppressing_it() {
+    let text = "---\n- name: Install\n  apt:\n    name: nginx\n";
+    let sent = session(&[initialize(), did_open(URI, text), code_action(URI, 2)]);
+    let actions = actions_of(&sent);
+
+    // Fixing beats silencing, so the repair must come first in the menu.
+    assert_eq!(
+        actions[0]["title"],
+        json!("Use `ansible.builtin.apt`"),
+        "expected the repair first, got {actions:?}"
+    );
+
+    let fixed = apply(text, &actions[0], URI);
+    assert_eq!(
+        fixed,
+        "---\n- name: Install\n  ansible.builtin.apt:\n    name: nginx\n"
+    );
+    // ...and it is byte-identical to what `--fix` would have written.
+    let cli = crate::fix::fix_source(
+        &crate::lsp::server::tests::rel_for(URI),
+        text,
+        &Config::default(),
+        REGISTRY,
+    )
+    .expect("the CLI should fix this too");
+    assert_eq!(fixed, cli.content);
+
+    // Suppression is still offered, just after the real repair.
+    assert!(actions
+        .iter()
+        .any(|a| a["title"] == json!("Suppress fqcn[action-core] on this line")));
+}
+
+/// The workspace-relative path the server derives for `uri`, so a test can
+/// call the CLI fixer with exactly the same input the server used.
+fn rel_for(uri: &str) -> String {
+    Server::new(Vec::new()).rel_path(uri)
+}
+
+#[test]
+fn a_repair_is_withheld_when_it_cannot_be_verified() {
+    // `key_span` points at the `action` keyword here, not the module, so
+    // the rule declines to attach a fix; only suppression is offered.
+    let text = "---\n- name: T\n  action:\n    module: copy\n    dest: /b\n";
+    let sent = session(&[initialize(), did_open(URI, text), code_action(URI, 2)]);
+    assert!(
+        actions_of(&sent)
+            .iter()
+            .all(|a| a["title"].as_str().is_some_and(|t| t.starts_with("Suppress"))),
+        "a rewrite was offered for the action form"
+    );
+}
+
+#[test]
 fn a_blanket_suppression_is_offered_and_silences_the_line() {
     let text = "---\n- ansible.builtin.ping:\n";
     let sent = session(&[initialize(), did_open(URI, text), code_action(URI, 1)]);

@@ -32,6 +32,7 @@ pub mod ansible;
 pub mod cli;
 pub mod config;
 pub mod discovery;
+pub mod fix;
 pub mod lsp;
 pub mod noqa;
 pub mod output;

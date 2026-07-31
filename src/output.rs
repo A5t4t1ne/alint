@@ -255,6 +255,7 @@ mod tests {
                 message: "All tasks should be named".to_string(),
                 path,
                 span: Span::point(Pos { line: 3, col: 4 }),
+                fix: None,
             }],
             files_scanned: 1,
             duration: Duration::from_millis(5),

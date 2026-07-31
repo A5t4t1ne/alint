@@ -121,6 +121,7 @@ fn load_failure(path: Arc<str>, message: String, severity: Severity) -> Violatio
         message,
         path,
         span: Span::point(Pos { line: 1, col: 0 }),
+        fix: None,
     }
 }
 
@@ -234,6 +235,7 @@ pub fn lint_source(
                 message: finding.message,
                 path: path.clone(),
                 span: finding.span,
+                fix: finding.fix,
             });
         }
     }

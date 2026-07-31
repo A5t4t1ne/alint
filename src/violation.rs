@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::fix::Fix;
 use crate::yaml::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -31,6 +32,9 @@ pub struct Violation {
     /// File path shared between all violations of one file.
     pub path: Arc<str>,
     pub span: Span,
+    /// Set when the rule could describe an unambiguous repair; consumed
+    /// by `--fix` and offered by the language server as a code action.
+    pub fix: Option<Fix>,
 }
 
 impl Violation {
