@@ -31,7 +31,7 @@ pub type NoqaMap = HashMap<u32, Directive>;
 pub fn parse(content: &str) -> NoqaMap {
     let mut map = NoqaMap::new();
     for (idx, line) in content.lines().enumerate() {
-        if let Some(directive) = find_directive(line) {
+        if let Some((_, directive)) = find_directive(line) {
             map.insert(idx as u32 + 1, directive);
         }
     }
@@ -49,8 +49,14 @@ pub fn is_suppressed(map: &NoqaMap, line: u32, full_id: &str, base_id: &str) -> 
     }
 }
 
-/// Find a `# noqa` (optionally `: rule,rule`) directive on one line.
-fn find_directive(line: &str) -> Option<Directive> {
+/// Find a `# noqa` (optionally `: rule,rule`) directive on one line,
+/// together with the byte offset of its `#`.
+///
+/// The offset is what the LSP server's quick fixes edit against: adding a
+/// rule to an existing directive means rewriting from that `#` to the end
+/// of the line, and doing that from this function keeps one definition of
+/// the syntax instead of a second, drifting copy in the server.
+pub fn find_directive(line: &str) -> Option<(usize, Directive)> {
     let mut search_from = 0usize;
     loop {
         let hash_rel = line[search_from..].find('#')?;
@@ -65,7 +71,7 @@ fn find_directive(line: &str) -> Option<Directive> {
                 .map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_'));
             if word_boundary {
                 let after = after.trim_start();
-                return Some(match after.strip_prefix(':') {
+                let directive = match after.strip_prefix(':') {
                     Some(rule_part) => {
                         let ids: Vec<String> = rule_part
                             .split(',')
@@ -80,7 +86,8 @@ fn find_directive(line: &str) -> Option<Directive> {
                         }
                     }
                     None => Directive::All,
-                });
+                };
+                return Some((hash_pos, directive));
             }
         }
         search_from = hash_pos + 1;
@@ -95,11 +102,11 @@ mod tests {
     fn blanket_and_specific_directives() {
         assert!(matches!(
             find_directive("command: rm -rf /  # noqa"),
-            Some(Directive::All)
+            Some((_, Directive::All))
         ));
         assert!(matches!(
             find_directive("command: rm -rf /  # noqa: command-instead-of-module"),
-            Some(Directive::Rules(_))
+            Some((_, Directive::Rules(_)))
         ));
         assert!(find_directive("command: rm -rf /").is_none());
     }
@@ -114,9 +121,21 @@ mod tests {
     #[test]
     fn rule_list_is_comma_separated_and_trimmed() {
         match find_directive("x: 1 # noqa: fqcn, name[casing]") {
-            Some(Directive::Rules(ids)) => assert_eq!(ids, vec!["fqcn", "name[casing]"]),
+            Some((_, Directive::Rules(ids))) => assert_eq!(ids, vec!["fqcn", "name[casing]"]),
             other => panic!("expected Rules directive, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn directive_offset_points_at_the_hash() {
+        let line = "x: 1  # noqa: fqcn";
+        let (offset, _) = find_directive(line).unwrap();
+        assert_eq!(&line[offset..], "# noqa: fqcn");
+
+        // A `#` earlier in the line must not be mistaken for the comment.
+        let line = "msg: 'a # b'  # noqa";
+        let (offset, _) = find_directive(line).unwrap();
+        assert_eq!(&line[offset..], "# noqa");
     }
 
     #[test]

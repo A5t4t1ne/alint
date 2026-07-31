@@ -25,7 +25,13 @@ Bigger projects (multi-day to multi-week)
 1. # noqa support first — it's the biggest real-world adoption blocker, medium effort.
 2. Batch the seven quick-win rules right after — cheap, additive, meaningfully closes the coverage gap for almost no risk.
 3. Multi-document linting alongside those (it's nearly free once you're touching that code).
-4. Then LSP server — biggest differentiated value relative to effort, plays directly to the "fast" thesis.
+4. ~~Then LSP server~~ — DONE. `src/lsp/`, run with `alint --lsp`. Hand-rolled JSON-RPC over
+   `Content-Length` frames on the existing serde_json (zero new dependencies, binary unchanged
+   at 2.6 MB), single-threaded and synchronous. Provides diagnostics, `# noqa` quick fixes,
+   rule-doc hover and a plays/tasks/handlers outline. Completion was considered and deferred:
+   task keywords, FQCN-first builtin modules, `notify:`/`when:` candidates and rule ids are all
+   free from existing tables, but module *argument* completion would need an arg-spec table
+   generated from ansible-core and vendored in — see the Roadmap in the README.
 5. --fix and Jinja/minijinja after that, once rule coverage and `#noqa` are solid enough that `autofix` has something trustworthy to act on.
 6. Explicitly shelve args\[module\] and syntax-check — bad effort-to-value ratio, and the latter actively contradicts the project's design goals.
 

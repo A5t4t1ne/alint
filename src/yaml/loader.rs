@@ -90,6 +90,22 @@ impl std::fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
+impl LoadError {
+    /// Where in the source the failure was detected, when that is known.
+    ///
+    /// A scan error carries the marker the parser gave up at, which is the
+    /// only useful place to anchor the resulting `load-failure`. The two
+    /// budget errors have no meaningful single position — they are a
+    /// property of the whole document — so they report `None` and the
+    /// caller falls back to the top of the file.
+    pub fn position(&self) -> Option<Pos> {
+        match self {
+            LoadError::Scan(e) => Some(pos_of(*e.marker())),
+            LoadError::TooLarge | LoadError::TooDeep => None,
+        }
+    }
+}
+
 pub fn parse_str(source: &str) -> Result<LoadResult, LoadError> {
     parse_str_with_budget(source, MAX_NODES)
 }

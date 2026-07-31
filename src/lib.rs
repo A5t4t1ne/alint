@@ -9,7 +9,14 @@
 //!                  |- rules::*       static registry of stateless rules
 //!                  '- config         skip/warn/enable filtering
 //!                output               pretty | pep8 | json | sarif
+//!
+//! lsp        ->  runner::lint_source (same pipeline, buffer instead of file)
 //! ```
+//!
+//! The language server is a second front end over the same pipeline, not a
+//! second implementation: it calls [`runner::lint_source`] with the same
+//! config and rule selection the binary uses, so an editor and a command
+//! line never disagree about a file.
 //!
 //! Design constraints, in priority order:
 //!
@@ -25,6 +32,7 @@ pub mod ansible;
 pub mod cli;
 pub mod config;
 pub mod discovery;
+pub mod lsp;
 pub mod noqa;
 pub mod output;
 pub mod rules;

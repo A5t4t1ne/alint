@@ -148,11 +148,18 @@ pub fn lint_source(
     let parsed = match parse_str(content) {
         Ok(result) => Some(result),
         Err(e) => {
-            out.push(load_failure(
+            // Anchor the failure where the parser actually gave up rather
+            // than at the top of the file. The budget errors have no such
+            // position and keep the line 1 fallback.
+            let mut failure = load_failure(
                 path.clone(),
                 format!("failed to parse YAML: {e}"),
                 Severity::Error,
-            ));
+            );
+            if let Some(pos) = e.position() {
+                failure.span = Span::point(pos);
+            }
+            out.push(failure);
             None
         }
     };
@@ -243,6 +250,39 @@ mod tests {
         let config = Config::default();
         let out = lint_source("x.yml", "foo: [unclosed\n  bar: {\n", &config, REGISTRY);
         assert!(out.iter().any(|v| v.rule == "load-failure"));
+    }
+
+    #[test]
+    fn load_failure_is_anchored_where_parsing_failed() {
+        let config = Config::default();
+        let src = "---\na: 1\nb: 2\n  c: [unclosed\n";
+        let out = lint_source("x.yml", src, &config, REGISTRY);
+        let failure = out.iter().find(|v| v.rule == "load-failure").unwrap();
+        assert!(
+            failure.span.start.line > 1,
+            "expected the failure at the offending line, got line {}",
+            failure.span.start.line
+        );
+    }
+
+    #[test]
+    fn budget_failures_fall_back_to_the_top_of_the_file() {
+        // An alias bomb has no single offending position, so line 1 stays
+        // the anchor for that class of failure.
+        let config = Config::default();
+        let src = "\
+a: &a [x, x, x, x, x, x, x, x, x]
+b: &b [*a, *a, *a, *a, *a, *a, *a, *a, *a]
+c: &c [*b, *b, *b, *b, *b, *b, *b, *b, *b]
+d: &d [*c, *c, *c, *c, *c, *c, *c, *c, *c]
+e: &e [*d, *d, *d, *d, *d, *d, *d, *d, *d]
+f: &f [*e, *e, *e, *e, *e, *e, *e, *e, *e]
+g: &g [*f, *f, *f, *f, *f, *f, *f, *f, *f]
+h: [*g, *g, *g, *g, *g, *g, *g, *g, *g]
+";
+        let out = lint_source("x.yml", src, &config, REGISTRY);
+        let failure = out.iter().find(|v| v.rule == "load-failure").unwrap();
+        assert_eq!(failure.span.start.line, 1);
     }
 
     #[test]
