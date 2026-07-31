@@ -26,5 +26,35 @@ Bigger projects (multi-day to multi-week)
 2. Batch the seven quick-win rules right after — cheap, additive, meaningfully closes the coverage gap for almost no risk.
 3. Multi-document linting alongside those (it's nearly free once you're touching that code).
 4. Then LSP server — biggest differentiated value relative to effort, plays directly to the "fast" thesis.
-5. --fix and Jinja/minijinja after that, once rule coverage and noqa are solid enough that autofix has something trustworthy to act on.
-6. Explicitly shelve args[module] and syntax-check — bad effort-to-value ratio, and the latter actively contradicts the project's design goals.
+5. --fix and Jinja/minijinja after that, once rule coverage and `#noqa` are solid enough that `autofix` has something trustworthy to act on.
+6. Explicitly shelve args\[module\] and syntax-check — bad effort-to-value ratio, and the latter actively contradicts the project's design goals.
+
+
+Both previously-noted gaps are now closed:
+- `.yamllint` is now discovered and parsed (`discover_yamllint`/`load_yamllint` in
+  config.rs), layered on top of ansible-lint's own yamllint overlay defaults
+  (document-start disabled, line-length 160, trailing-spaces/new-line-at-end-of-file
+  enabled — see `YamllintConfig::default()`). `yaml[line-length]`, `yaml[trailing-spaces]`,
+  `yaml[document-start]` and `yaml[new-line-at-end-of-file]` all honor it; key-duplicates
+  and truthy stay always-on (loader-level), matching yamllint's own non-overridden
+  defaults for those two.
+- risky-octal is implemented (src/rules/permissions.rs, RiskyOctalRule), ported bit-for-bit
+  from ansible-lint's `OctalPermissionsRule.is_invalid_permission`. Only checks the same
+  module list upstream does (assemble, copy, file, ini_file, lineinfile, replace,
+  synchronize, template, unarchive) and only fires on a bare/unquoted `mode:` — a quoted
+  string mode is always exempt, matching upstream.
+- yaml[octal-values] (yamllint's own rule — distinct from risky-octal above: it applies to
+  *any* unquoted scalar in the file, not just `mode:` on specific modules, and fires on the
+  literal digits regardless of whether they'd form a sane permission bit pattern) is now
+  detected during parsing (src/yaml/loader.rs: `is_implicit_octal`/`is_explicit_octal`,
+  ported from yamllint's own regexes) and independently configurable via
+  `forbid_implicit_octal`/`forbid_explicit_octal` in YamllintConfig — both default `true`,
+  matching ansible-lint's bundled `.yamllint` overlay (vanilla yamllint ships this rule
+  disabled).
+
+short_module() gap is partially addressed: `KNOWN_COLLECTION_MODULES` in
+src/ansible/task.rs now resolves a short explicit list of third-party FQCNs
+(community.general.htpasswd, .pacman, .archive, etc.) to their short names, but it's
+still not a generic collection-prefix strip — an unlisted third-party module keeps its
+full FQCN and won't match rule tables keyed on the bare name. Extending the list (or
+making the strip generic) is still open if more collections come up.

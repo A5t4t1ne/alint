@@ -602,6 +602,17 @@ mod tests {
     }
 
     #[test]
+    fn state_latest_is_flagged_for_third_party_package_managers() {
+        // pacman, zypper, homebrew and apk all ship in community.general,
+        // not ansible.builtin; `short_module()` must still resolve their
+        // FQCN form to match this rule's table.
+        let bad = lint_tasks(
+            "- name: T\n  community.general.pacman:\n    name: nginx\n    state: latest\n",
+        );
+        assert!(has_rule(&bad, "package-latest"));
+    }
+
+    #[test]
     fn unpinned_git_is_flagged() {
         let bad = lint_tasks("- name: T\n  ansible.builtin.git:\n    repo: r\n    dest: /d\n");
         assert!(has_rule(&bad, "latest[git]"));
@@ -609,6 +620,18 @@ mod tests {
             "- name: T\n  ansible.builtin.git:\n    repo: r\n    dest: /d\n    version: v1.2.3\n",
         );
         assert!(!has_rule(&ok, "latest[git]"));
+    }
+
+    #[test]
+    fn unpinned_hg_is_flagged() {
+        // `hg` is a community.general module, unlike `git`.
+        let bad =
+            lint_tasks("- name: T\n  community.general.hg:\n    repo: r\n    dest: /d\n");
+        assert!(has_rule(&bad, "latest[hg]"));
+        let ok = lint_tasks(
+            "- name: T\n  community.general.hg:\n    repo: r\n    dest: /d\n    revision: abc123\n",
+        );
+        assert!(!has_rule(&ok, "latest[hg]"));
     }
 
     #[test]

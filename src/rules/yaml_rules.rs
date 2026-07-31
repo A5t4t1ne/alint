@@ -1,16 +1,15 @@
 //! `yaml[*]` — text-level YAML hygiene, a focused subset of what
 //! ansible-lint delegates to yamllint: key duplicates, non-canonical
-//! truthy spellings and unresolved aliases (all caught during parsing —
-//! see [`crate::yaml::loader`]), trailing spaces, missing document start,
-//! missing final newline and overlong lines.
+//! truthy spellings, implicit/explicit octal values and unresolved
+//! aliases (all caught during parsing — see [`crate::yaml::loader`]),
+//! trailing spaces, missing document start, missing final newline and
+//! overlong lines. Each of these (besides key-duplicates/truthy, which
+//! are always on) is individually configurable via a project's
+//! `.yamllint` — see [`crate::config::YamllintConfig`].
 
 use crate::ansible::LintFile;
 use crate::rules::{Ctx, Rule};
-use crate::yaml::{Pos, Span};
-
-/// Matches ansible-lint's yamllint configuration (which raises yamllint's
-/// default of 80).
-const MAX_LINE_LENGTH: usize = 160;
+use crate::yaml::{OctalKind, Pos, Span};
 
 pub struct YamlRule;
 
@@ -28,8 +27,16 @@ impl Rule for YamlRule {
     }
 
     fn check_file(&self, file: &LintFile, ctx: &mut Ctx) {
+        let yamllint = file.yamllint;
         for warning in file.load_warnings {
-            ctx.report(warning.rule, warning.span, warning.message.clone());
+            let allowed = match warning.octal_kind {
+                Some(OctalKind::Implicit) => yamllint.forbid_implicit_octal,
+                Some(OctalKind::Explicit) => yamllint.forbid_explicit_octal,
+                None => true,
+            };
+            if allowed {
+                ctx.report(warning.rule, warning.span, warning.message.clone());
+            }
         }
 
         let mut line_no: u32 = 0;
@@ -37,13 +44,15 @@ impl Rule for YamlRule {
         let mut saw_content = false;
         for line in file.content.lines() {
             line_no += 1;
-            let trimmed_end = line.trim_end();
-            if trimmed_end.len() < line.len() {
-                ctx.report(
-                    "yaml[trailing-spaces]",
-                    line_span(line_no, trimmed_end.chars().count() as u32),
-                    "Trailing spaces",
-                );
+            if yamllint.trailing_spaces {
+                let trimmed_end = line.trim_end();
+                if trimmed_end.len() < line.len() {
+                    ctx.report(
+                        "yaml[trailing-spaces]",
+                        line_span(line_no, trimmed_end.chars().count() as u32),
+                        "Trailing spaces",
+                    );
+                }
             }
             if !saw_content {
                 let trimmed = line.trim();
@@ -54,24 +63,29 @@ impl Rule for YamlRule {
                     saw_content = true;
                 }
             }
-            let width = line.chars().count();
-            if width > MAX_LINE_LENGTH {
-                ctx.report(
-                    "yaml[line-length]",
-                    line_span(line_no, MAX_LINE_LENGTH as u32),
-                    format!("Line too long ({width} > {MAX_LINE_LENGTH} characters)"),
-                );
+            if let Some(max_line_length) = yamllint.line_length {
+                let width = line.chars().count();
+                if width > max_line_length {
+                    ctx.report(
+                        "yaml[line-length]",
+                        line_span(line_no, max_line_length as u32),
+                        format!("Line too long ({width} > {max_line_length} characters)"),
+                    );
+                }
             }
         }
 
-        if saw_content && !saw_document_start {
+        if yamllint.document_start && saw_content && !saw_document_start {
             ctx.report(
                 "yaml[document-start]",
                 line_span(1, 0),
                 "Missing document start \"---\"",
             );
         }
-        if !file.content.is_empty() && !file.content.ends_with('\n') {
+        if yamllint.new_line_at_end_of_file
+            && !file.content.is_empty()
+            && !file.content.ends_with('\n')
+        {
             ctx.report(
                 "yaml[new-line-at-end-of-file]",
                 line_span(line_no.max(1), 0),
@@ -87,7 +101,8 @@ fn line_span(line: u32, col: u32) -> Span {
 
 #[cfg(test)]
 mod tests {
-    use crate::rules::testutil::{has_rule, lint};
+    use crate::config::Config;
+    use crate::rules::testutil::{has_rule, lint, lint_with_config};
 
     #[test]
     fn text_level_findings() {
@@ -95,7 +110,22 @@ mod tests {
         let results = lint("roles/r/tasks/main.yml", src);
         assert!(has_rule(&results, "yaml[trailing-spaces]"));
         assert!(has_rule(&results, "yaml[new-line-at-end-of-file]"));
+        // document-start is off by default, matching ansible-lint's own
+        // yamllint overlay (`document-start: disable`).
+        assert!(!has_rule(&results, "yaml[document-start]"));
+    }
+
+    #[test]
+    fn document_start_flagged_when_enabled_via_yamllint_config() {
+        let mut config = Config::default();
+        config.yamllint.document_start = true;
+        let src = "- name: T\n  ansible.builtin.ping:\n";
+        let results = lint_with_config("roles/r/tasks/main.yml", src, &config);
         assert!(has_rule(&results, "yaml[document-start]"));
+
+        let src_with_marker = "---\n- name: T\n  ansible.builtin.ping:\n";
+        let clean = lint_with_config("roles/r/tasks/main.yml", src_with_marker, &config);
+        assert!(!has_rule(&clean, "yaml[document-start]"));
     }
 
     #[test]
@@ -117,5 +147,36 @@ mod tests {
         let src = "---\n- name: T\n  ansible.builtin.service:\n    name: x\n    enabled: yes\n";
         let results = lint("roles/r/tasks/main.yml", src);
         assert!(has_rule(&results, "yaml[truthy]"));
+    }
+
+    #[test]
+    fn implicit_and_explicit_octal_values_surface_from_loader() {
+        let src = "---\n- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0755\n";
+        let results = lint("roles/r/tasks/main.yml", src);
+        assert!(has_rule(&results, "yaml[octal-values]"));
+
+        let src_explicit = "---\n- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0o755\n";
+        let results_explicit = lint("roles/r/tasks/main.yml", src_explicit);
+        assert!(has_rule(&results_explicit, "yaml[octal-values]"));
+
+        // Quoting sidesteps the check entirely, same as risky-octal.
+        let quoted = "---\n- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: '0755'\n";
+        let quoted_results = lint("roles/r/tasks/main.yml", quoted);
+        assert!(!has_rule(&quoted_results, "yaml[octal-values]"));
+    }
+
+    #[test]
+    fn octal_values_sub_checks_are_independently_configurable() {
+        let mut config = Config::default();
+        config.yamllint.forbid_explicit_octal = false;
+        let src = "---\n- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0o755\n";
+        let results = lint_with_config("roles/r/tasks/main.yml", src, &config);
+        assert!(!has_rule(&results, "yaml[octal-values]"));
+
+        config.yamllint.forbid_implicit_octal = false;
+        config.yamllint.forbid_explicit_octal = true;
+        let src_implicit = "---\n- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0755\n";
+        let results_implicit = lint_with_config("roles/r/tasks/main.yml", src_implicit, &config);
+        assert!(!has_rule(&results_implicit, "yaml[octal-values]"));
     }
 }

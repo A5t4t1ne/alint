@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::yaml::{parse_str, Node};
+use crate::yaml::{parse_str, Node, Value};
 
 /// Rule profiles, ordered by strictness. Mirrors ansible-lint: selecting a
 /// profile enables every rule assigned to it *and* to all weaker profiles.
@@ -56,6 +56,12 @@ impl fmt::Display for Profile {
     }
 }
 
+/// ansible-lint's own default `warn_list`, applied only when neither the
+/// config file nor the CLI specifies one — matching upstream's
+/// `merge_config`, where any user-supplied `warn_list` fully replaces this
+/// default rather than adding to it.
+pub const DEFAULT_WARN_LIST: &[&str] = &["experimental", "jinja[spacing]", "fqcn[deep]"];
+
 /// Fully resolved configuration the runner works from (file + CLI merged;
 /// CLI wins where both specify a value, lists are concatenated).
 #[derive(Debug, Default)]
@@ -66,6 +72,57 @@ pub struct Config {
     pub skip_list: Vec<String>,
     pub warn_list: Vec<String>,
     pub enable_list: Vec<String>,
+    pub yamllint: YamllintConfig,
+}
+
+/// The subset of a project's `.yamllint` file that alint's own `yaml[*]`
+/// checks honor. ansible-lint bundles its own yamllint overlay (not
+/// vanilla yamllint's defaults) as the baseline every project's
+/// `.yamllint` is layered on top of — these defaults mirror that overlay
+/// (`ansiblelint/data/.yamllint` upstream), which is why `document_start`
+/// is off by default: ansible-lint disables it too.
+///
+/// Only rules alint implements at the text level (in
+/// [`crate::rules::yaml_rules`]) are configurable here. `key-duplicates`
+/// and `truthy` are checked during YAML parsing itself (see
+/// [`crate::yaml::loader`]) rather than here, so they stay always-on
+/// regardless of a project's `.yamllint` — matching yamllint's own
+/// default of `enable` for both, which ansible-lint does not override.
+/// `octal-values` is also detected during parsing (same module), but —
+/// unlike those two — it *is* independently configurable via
+/// `forbid_implicit_octal`/`forbid_explicit_octal` below: `yaml_rules`
+/// filters the loader's findings against these flags before reporting.
+#[derive(Debug, Clone)]
+pub struct YamllintConfig {
+    pub document_start: bool,
+    pub trailing_spaces: bool,
+    pub new_line_at_end_of_file: bool,
+    /// `None` means the rule is disabled; `Some(max)` is the longest
+    /// permitted line width.
+    pub line_length: Option<usize>,
+    /// Flag a bare leading-zero number (`mode: 0755`) as a forbidden
+    /// implicit octal. Unlike most other fields here, this is `true` by
+    /// default: vanilla yamllint ships `octal-values: disable`, but
+    /// ansible-lint's overlay explicitly turns both `octal-values`
+    /// sub-checks on (`forbid-implicit-octal`/`forbid-explicit-octal:
+    /// true`), so that — not vanilla yamllint — is the baseline this
+    /// mirrors, same as `document_start`/`line_length` above.
+    pub forbid_implicit_octal: bool,
+    /// Flag an explicit `0o`-prefixed number (`mode: 0o755`) as forbidden.
+    pub forbid_explicit_octal: bool,
+}
+
+impl Default for YamllintConfig {
+    fn default() -> Self {
+        YamllintConfig {
+            document_start: false,
+            trailing_spaces: true,
+            new_line_at_end_of_file: true,
+            line_length: Some(160),
+            forbid_implicit_octal: true,
+            forbid_explicit_octal: true,
+        }
+    }
 }
 
 /// Match a single pattern against a rule/violation. A pattern matches a
@@ -98,6 +155,31 @@ impl Config {
     pub fn is_enabled_extra(&self, full_id: &str, base_id: &str, tags: &[&str]) -> bool {
         Self::list_matches(&self.enable_list, full_id, base_id, tags)
     }
+
+    /// Fold CLI-provided overrides onto a config already loaded from file
+    /// (or the default). `profile_override` replaces the file's profile;
+    /// the list options are appended to the file's lists. If the result
+    /// has no `warn_list` at all, ansible-lint's own default is used —
+    /// matching upstream's `merge_config`, a user-supplied `warn_list`
+    /// (file or CLI) replaces the default rather than adding to it.
+    pub fn merge_cli(
+        mut self,
+        profile_override: Option<Profile>,
+        skip_list: &[String],
+        warn_list: &[String],
+        enable_list: &[String],
+    ) -> Self {
+        if let Some(profile) = profile_override {
+            self.profile = Some(profile);
+        }
+        self.skip_list.extend(skip_list.iter().cloned());
+        self.warn_list.extend(warn_list.iter().cloned());
+        self.enable_list.extend(enable_list.iter().cloned());
+        if self.warn_list.is_empty() {
+            self.warn_list = DEFAULT_WARN_LIST.iter().map(|s| s.to_string()).collect();
+        }
+        self
+    }
 }
 
 /// Locations probed when no `--config` is given, in ansible-lint's order.
@@ -112,6 +194,18 @@ const DEFAULT_CONFIG_NAMES: [&str; 5] = [
 /// Find the default config file under `dir`, if any.
 pub fn discover_config(dir: &Path) -> Option<PathBuf> {
     DEFAULT_CONFIG_NAMES
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|p| p.is_file())
+}
+
+/// Locations probed for a project `.yamllint`, matching ansible-lint's own
+/// search order (a flat check of the given directory, no walking upward).
+const DEFAULT_YAMLLINT_NAMES: [&str; 3] = [".yamllint", ".yamllint.yml", ".yamllint.yaml"];
+
+/// Find the default yamllint config file under `dir`, if any.
+pub fn discover_yamllint(dir: &Path) -> Option<PathBuf> {
+    DEFAULT_YAMLLINT_NAMES
         .iter()
         .map(|name| dir.join(name))
         .find(|p| p.is_file())
@@ -158,6 +252,104 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
+/// Load a project's `.yamllint`, applying only the deltas it specifies on
+/// top of ansible-lint's own baseline overlay (see [`YamllintConfig`]).
+/// The `extends:` key is not resolved — real-world Ansible `.yamllint`
+/// files extend `default` and list a handful of overrides, which is
+/// exactly the shape `YamllintConfig::default()` already represents, so
+/// only the `rules:` map needs to be read. Rules alint doesn't implement
+/// are ignored, the same way unknown `.ansible-lint` keys are.
+pub fn load_yamllint(path: &Path) -> Result<YamllintConfig, ConfigError> {
+    let text = std::fs::read_to_string(path).map_err(|e| ConfigError::Io(path.to_path_buf(), e))?;
+    let parsed =
+        parse_str(&text).map_err(|e| ConfigError::Parse(path.to_path_buf(), e.to_string()))?;
+    let mut config = YamllintConfig::default();
+    let Some(root) = parsed.docs.first() else {
+        return Ok(config);
+    };
+    let Some(rules) = root.get("rules").and_then(Node::as_map) else {
+        return Ok(config);
+    };
+    for (key, value) in rules {
+        match key.as_str() {
+            Some("document-start") => apply_toggle(value, &mut config.document_start),
+            Some("trailing-spaces") => apply_toggle(value, &mut config.trailing_spaces),
+            Some("new-line-at-end-of-file") => {
+                apply_toggle(value, &mut config.new_line_at_end_of_file)
+            }
+            Some("line-length") => apply_line_length(value, &mut config.line_length),
+            Some("octal-values") => apply_octal_values(
+                value,
+                &mut config.forbid_implicit_octal,
+                &mut config.forbid_explicit_octal,
+            ),
+            _ => {}
+        }
+    }
+    Ok(config)
+}
+
+/// Apply a yamllint rule value (`false`/`disable`, `true`/`enable`, or a
+/// settings map — which counts as enabled, since alint doesn't model any
+/// sub-options for these particular rules) to a plain on/off rule.
+fn apply_toggle(value: &Node, flag: &mut bool) {
+    match &value.value {
+        Value::Bool(b) => *flag = *b,
+        Value::Str(s) if s == "disable" => *flag = false,
+        Value::Str(s) if s == "enable" => *flag = true,
+        Value::Map(_) => *flag = true,
+        _ => {}
+    }
+}
+
+/// `octal-values:` takes either a plain `enable`/`disable`/bool (applied to
+/// both sub-checks at once) or a settings map with `forbid-implicit-octal`/
+/// `forbid-explicit-octal` keys, each toggled independently.
+fn apply_octal_values(value: &Node, implicit: &mut bool, explicit: &mut bool) {
+    match &value.value {
+        Value::Bool(b) => {
+            *implicit = *b;
+            *explicit = *b;
+        }
+        Value::Str(s) if s == "disable" => {
+            *implicit = false;
+            *explicit = false;
+        }
+        Value::Str(s) if s == "enable" => {
+            *implicit = true;
+            *explicit = true;
+        }
+        Value::Map(entries) => {
+            for (key, val) in entries {
+                match key.as_str() {
+                    Some("forbid-implicit-octal") => apply_toggle(val, implicit),
+                    Some("forbid-explicit-octal") => apply_toggle(val, explicit),
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_line_length(value: &Node, max: &mut Option<usize>) {
+    match &value.value {
+        Value::Bool(false) => *max = None,
+        Value::Bool(true) => *max = Some(max.unwrap_or(160)),
+        Value::Str(s) if s == "disable" => *max = None,
+        Value::Str(s) if s == "enable" => *max = Some(max.unwrap_or(160)),
+        Value::Map(entries) => {
+            let configured_max = entries
+                .iter()
+                .find(|(k, _)| k.as_str() == Some("max"))
+                .and_then(|(_, v)| v.as_int())
+                .and_then(|n| usize::try_from(n).ok());
+            *max = Some(configured_max.unwrap_or_else(|| max.unwrap_or(160)));
+        }
+        _ => {}
+    }
+}
+
 fn string_list(node: Option<&Node>) -> Vec<String> {
     node.and_then(Node::as_seq)
         .map(|items| {
@@ -189,10 +381,78 @@ mod tests {
     }
 
     #[test]
+    fn merge_cli_falls_back_to_default_warn_list_when_unset() {
+        let config = Config::default().merge_cli(None, &[], &[], &[]);
+        assert_eq!(config.warn_list, DEFAULT_WARN_LIST);
+    }
+
+    #[test]
+    fn merge_cli_user_warn_list_replaces_the_default() {
+        let config = Config::default().merge_cli(None, &[], &["fqcn".to_string()], &[]);
+        assert_eq!(config.warn_list, vec!["fqcn".to_string()]);
+    }
+
+    #[test]
+    fn merge_cli_file_warn_list_also_replaces_the_default() {
+        let file_config = Config {
+            warn_list: vec!["no-changed-when".to_string()],
+            ..Config::default()
+        };
+        let config = file_config.merge_cli(None, &[], &[], &[]);
+        assert_eq!(config.warn_list, vec!["no-changed-when".to_string()]);
+    }
+
+    #[test]
+    fn merge_cli_appends_skip_and_enable_lists_and_overrides_profile() {
+        let file_config = Config {
+            profile: Some(Profile::Moderate),
+            skip_list: vec!["yaml".to_string()],
+            ..Config::default()
+        };
+        let config = file_config.merge_cli(
+            Some(Profile::Production),
+            &["name".to_string()],
+            &[],
+            &["only-builtins".to_string()],
+        );
+        assert_eq!(config.profile, Some(Profile::Production));
+        assert_eq!(config.skip_list, vec!["yaml".to_string(), "name".to_string()]);
+        assert_eq!(config.enable_list, vec!["only-builtins".to_string()]);
+    }
+
+    #[test]
     fn profile_ordering() {
         assert!(Profile::Min < Profile::Basic);
         assert!(Profile::Safety < Profile::Production);
         assert_eq!("moderate".parse::<Profile>().unwrap(), Profile::Moderate);
         assert!("bogus".parse::<Profile>().is_err());
+    }
+
+    fn load_yamllint_text(text: &str) -> YamllintConfig {
+        let path = std::env::temp_dir().join(format!(
+            "alint-test-yamllint-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::write(&path, text).unwrap();
+        let result = load_yamllint(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        result
+    }
+
+    #[test]
+    fn yamllint_octal_values_bool_toggles_both_subchecks() {
+        let config = load_yamllint_text("rules:\n  octal-values: disable\n");
+        assert!(!config.forbid_implicit_octal);
+        assert!(!config.forbid_explicit_octal);
+    }
+
+    #[test]
+    fn yamllint_octal_values_map_toggles_independently() {
+        let config = load_yamllint_text(
+            "rules:\n  octal-values:\n    forbid-implicit-octal: true\n    forbid-explicit-octal: false\n",
+        );
+        assert!(config.forbid_implicit_octal);
+        assert!(!config.forbid_explicit_octal);
     }
 }

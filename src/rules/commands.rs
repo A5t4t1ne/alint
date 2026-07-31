@@ -215,6 +215,10 @@ const READ_ONLY_SUBCOMMANDS: &[(&str, &[&str])] = &[
         &["cat", "is-active", "is-enabled", "list-units", "show", "status"],
     ),
     ("service", &["status"]),
+    // `-L`/`--list`, `-S`/`--list-rules` and `-C`/`--check` only query
+    // firewall state; only rule-changing flags (`-A`, `-I`, `-D`, ...)
+    // are what the `ansible.builtin.iptables` module suggestion is for.
+    ("iptables", &["-L", "--list", "-S", "--list-rules", "-C", "--check"]),
 ];
 
 impl Rule for CommandInsteadOfModuleRule {
@@ -380,7 +384,7 @@ impl Rule for RiskyShellPipeRule {
             return;
         }
         let Some(text) = action.command_text() else { return };
-        if contains_single_pipe(text) && !text.contains("pipefail") {
+        if contains_single_pipe(text) && !has_pipefail_option(text) {
             ctx.report(
                 "risky-shell-pipe",
                 action.key_span,
@@ -391,18 +395,70 @@ impl Rule for RiskyShellPipeRule {
     }
 }
 
-/// True when the text contains a `|` that is a pipe rather than half of a
-/// logical `||`.
+/// True when the text contains a `|` that is a shell pipe rather than
+/// half of a logical `||` or a Jinja filter pipe. A `|` inside `{{ }}` is
+/// Jinja filter syntax (e.g. `{{ x | join(',') }}`); it is resolved away
+/// by templating before the shell ever sees the command, so it carries
+/// none of the "silent pipeline failure" risk this rule is about.
 fn contains_single_pipe(text: &str) -> bool {
     let bytes = text.as_bytes();
+    let mut in_expr = false;
     let mut i = 0;
     while i < bytes.len() {
+        if bytes[i] == b'{' && bytes.get(i + 1) == Some(&b'{') {
+            in_expr = true;
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'}' && bytes.get(i + 1) == Some(&b'}') {
+            in_expr = false;
+            i += 2;
+            continue;
+        }
         if bytes[i] == b'|' {
             if i + 1 < bytes.len() && bytes[i + 1] == b'|' {
                 i += 2;
                 continue;
             }
-            return true;
+            if !in_expr {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// True when some line actually sets the pipefail shell option, mirroring
+/// ansible-lint's own detection (`set.*[+-][A-Za-z]*o\s*pipefail` per
+/// line): a `set` statement containing a `-`/`+` flag group that ends in
+/// `o` immediately before the word `pipefail`. A bare substring match on
+/// "pipefail" is not enough — scripts that write `set -e pipefail` (a
+/// common typo for `set -eo pipefail`) do not actually enable it, and
+/// both linters should still flag the unprotected pipe.
+fn has_pipefail_option(text: &str) -> bool {
+    text.lines()
+        .any(|line| line.trim_start().starts_with("set") && line_sets_pipefail(line))
+}
+
+fn line_sets_pipefail(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' || bytes[i] == b'-' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+                j += 1;
+            }
+            if j > i + 1 && bytes[j - 1] == b'o' {
+                let mut k = j;
+                while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if line[k..].starts_with("pipefail") {
+                    return true;
+                }
+            }
         }
         i += 1;
     }
@@ -430,6 +486,21 @@ mod tests {
             "- name: T\n  ansible.builtin.command: git status\n  changed_when: false\n",
         );
         assert!(!has_rule(&ok, "command-instead-of-module"));
+    }
+
+    #[test]
+    fn iptables_listing_is_exempt_but_rule_changes_are_flagged() {
+        // `-L` only queries the current rules; the iptables module has no
+        // equivalent listing mode, so there's nothing to suggest instead.
+        let ok = lint_tasks(
+            "- name: T\n  ansible.builtin.command: iptables -L INPUT -v -n\n  changed_when: false\n",
+        );
+        assert!(!has_rule(&ok, "command-instead-of-module"));
+        // An actual rule change should still prefer the declarative module.
+        let bad = lint_tasks(
+            "- name: T\n  ansible.builtin.command: iptables -A INPUT -p tcp -j ACCEPT\n  changed_when: false\n",
+        );
+        assert!(has_rule(&bad, "command-instead-of-module"));
     }
 
     #[test]
@@ -474,6 +545,40 @@ mod tests {
         // `||` is not a pipe.
         let ok2 = lint_tasks("- name: T\n  ansible.builtin.shell: run-thing || true\n  changed_when: false\n");
         assert!(!has_rule(&ok2, "risky-shell-pipe"));
+    }
+
+    #[test]
+    fn pipefail_typo_does_not_exempt_the_pipe() {
+        // `set -e pipefail` is a common typo for `set -eo pipefail`: it
+        // does not actually enable the shell option (bash treats
+        // "pipefail" as a bare positional parameter), so the pipe is
+        // still unprotected. A bare substring match on "pipefail" would
+        // wrongly exempt this, diverging from ansible-lint's own regex
+        // (which requires a `-`/`+` flag group ending in `o`).
+        let bad = lint_tasks(
+            "- name: T\n  ansible.builtin.shell: |\n    set -e pipefail\n    cat x | grep y\n  changed_when: false\n",
+        );
+        assert!(has_rule(&bad, "risky-shell-pipe"));
+        let ok = lint_tasks(
+            "- name: T\n  ansible.builtin.shell: |\n    set -eo pipefail\n    cat x | grep y\n  changed_when: false\n",
+        );
+        assert!(!has_rule(&ok, "risky-shell-pipe"));
+    }
+
+    #[test]
+    fn jinja_filter_pipe_is_not_a_shell_pipe() {
+        // The `|` inside `{{ }}` is a Jinja filter, resolved away by
+        // templating before the shell runs; it must not trip the rule.
+        let ok = lint_tasks(
+            "- name: T\n  ansible.builtin.shell: find {{ users | list | join(' ') }} -name x\n  changed_when: false\n",
+        );
+        assert!(!has_rule(&ok, "risky-shell-pipe"));
+        // A real shell pipe alongside an unrelated Jinja filter pipe must
+        // still be flagged.
+        let bad = lint_tasks(
+            "- name: T\n  ansible.builtin.shell: echo {{ x | default('y') }} | grep y\n  changed_when: false\n",
+        );
+        assert!(has_rule(&bad, "risky-shell-pipe"));
     }
 
     #[test]

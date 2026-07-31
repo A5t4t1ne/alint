@@ -85,6 +85,17 @@ Unknown keys are ignored, so a config shared with ansible-lint keeps
 working. CLI list options are appended to the file's lists; `--profile`
 overrides the file.
 
+### Severity
+
+Findings are `error` unless the rule's full id, base id, or a tag it
+carries appears in `warn_list` (file `warn_list:` and CLI `-w` are
+merged). If neither the config file nor `-w` names anything, alint falls
+back to upstream ansible-lint's own default — `experimental`,
+`jinja[spacing]`, `fqcn[deep]` are warnings out of the box, matching
+`ansible-lint`'s behavior exactly. Supplying your own `warn_list` (from
+either source) replaces that default rather than adding to it, again
+matching upstream.
+
 ## Implemented rules
 
 | Rule | Variants / notes |

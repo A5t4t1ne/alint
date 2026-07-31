@@ -171,6 +171,7 @@ pub fn lint_source(
                 content,
                 root: Some(root),
                 load_warnings: &warnings,
+                yamllint: &config.yamllint,
             };
             let plays = plays(&file);
             let tasks = tasks(&file);
@@ -190,6 +191,7 @@ pub fn lint_source(
         content,
         root: docs.first(),
         load_warnings: &warnings,
+        yamllint: &config.yamllint,
     };
 
     let noqa_map = noqa::parse(content);

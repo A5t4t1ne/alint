@@ -42,9 +42,22 @@ impl Rule for JinjaSpacingRule {
 
 fn has_bad_jinja_spacing(text: &str) -> bool {
     let bytes = text.as_bytes();
+    // Depth of dict/set literal braces opened inside the current template
+    // expression (e.g. `combine({'a': {'b': 1}})`). A `}` while this is
+    // above zero closes a nested literal, not the template's own `}}` —
+    // without this, closing two nested dicts back-to-back produces a
+    // literal `}}` that would otherwise be mistaken for (or missed as)
+    // the expression's real closing delimiter.
+    let mut dict_openings: u32 = 0;
     let mut i = 0;
     while i + 1 < bytes.len() {
-        if bytes[i] == b'{' && bytes[i + 1] == b'{' {
+        if bytes[i] == b'{' {
+            if bytes[i + 1] != b'{' {
+                // A lone `{` opens a dict/set literal, not a template.
+                dict_openings += 1;
+                i += 1;
+                continue;
+            }
             // Skip `{{{` runs (raw braces, not a template).
             if i + 2 < bytes.len() && bytes[i + 2] == b'{' {
                 i += 3;
@@ -62,7 +75,17 @@ fn has_bad_jinja_spacing(text: &str) -> bool {
                 _ => {}
             }
             i = j;
-        } else if bytes[i] == b'}' && bytes[i + 1] == b'}' {
+        } else if bytes[i] == b'}' {
+            if dict_openings > 0 {
+                // Closes a nested dict/set literal, not the expression.
+                dict_openings -= 1;
+                i += 1;
+                continue;
+            }
+            if bytes[i + 1] != b'}' {
+                i += 1;
+                continue;
+            }
             // Before `}}` (and an optional `-`) there must be whitespace.
             let mut j = i; // index just past the char preceding `}}`
             if j > 0 && bytes[j - 1] == b'-' {
@@ -95,6 +118,25 @@ mod tests {
         assert!(!has_bad_jinja_spacing("{{- var -}}"));
         assert!(!has_bad_jinja_spacing("no templates here"));
         assert!(!has_bad_jinja_spacing("literal {{ a }} and {{ b }}"));
+    }
+
+    #[test]
+    fn nested_dict_close_is_not_mistaken_for_template_close() {
+        // Two adjacent `}` closing nested dict/set literals inside a
+        // filter call must not be mistaken for the expression's own
+        // closing `}}` (a false positive on well-spaced templates).
+        assert!(!has_bad_jinja_spacing(
+            "{{ base | combine({'a': {'b': 'c'}}) }}"
+        ));
+        assert!(!has_bad_jinja_spacing("{{ {'a': {'b': 1}} }}"));
+        // Longer, multi-character dict keys must not desync the scan.
+        assert!(!has_bad_jinja_spacing(
+            "{{ combine({'longkey': {'other': 1}}) }}"
+        ));
+        // A real spacing violation right after a nested-dict close must
+        // still be caught, not swallowed by the dict-depth tracking.
+        assert!(has_bad_jinja_spacing("{{ combine({})}}"));
+        assert!(has_bad_jinja_spacing("{{combine({'a': 1})}}"));
     }
 
     #[test]

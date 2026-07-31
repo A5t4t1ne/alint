@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use clap::Parser;
 
 use alint::cli::Args;
-use alint::config::{discover_config, load_config, Config};
+use alint::config::{discover_config, discover_yamllint, load_config, load_yamllint, Config};
 use alint::discovery::discover;
 use alint::output::{write_report, Colors, Format};
 use alint::rules::{active_rules, REGISTRY};
@@ -90,13 +90,11 @@ fn resolve_config(args: &Args) -> Result<Config, String> {
         Some(path) => load_config(&path).map_err(|e| e.to_string())?,
         None => Config::default(),
     };
-    if let Some(profile) = &args.profile {
-        config.profile = Some(profile.parse()?);
+    if let Some(path) = discover_yamllint(&PathBuf::from(".")) {
+        config.yamllint = load_yamllint(&path).map_err(|e| e.to_string())?;
     }
-    config.skip_list.extend(args.skip_list.iter().cloned());
-    config.warn_list.extend(args.warn_list.iter().cloned());
-    config.enable_list.extend(args.enable_list.iter().cloned());
-    Ok(config)
+    let profile = args.profile.as_deref().map(str::parse).transpose()?;
+    Ok(config.merge_cli(profile, &args.skip_list, &args.warn_list, &args.enable_list))
 }
 
 fn list_rules() {
