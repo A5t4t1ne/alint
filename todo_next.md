@@ -22,10 +22,16 @@ jobs:
   currently unverified.
 - Half a day, and it stops every other item on this list from rotting.
 
-### `LICENSE` file is missing
-`Cargo.toml` declares `license = "MIT"` but no license text is in the
-repo. Blocks publishing and leaves the actual grant ambiguous. Five
-minutes; do it before anyone else sees the code.
+### ~~`LICENSE` file is missing~~ — DONE
+MIT, `Copyright (c) 2026 A5t4t1ne`, matching the pseudonymous git
+identity the history already uses. A handle is fine here: copyright vests
+in the author whatever name the notice carries. The only practical
+caveat is that enforcing it later means showing you are behind the
+handle — which the commit history and account ownership do.
+
+Still open if publishing to crates.io: `Cargo.toml` has no `authors`,
+`repository` or `description` beyond the one line, and crates.io wants
+`repository` for the sidebar link.
 
 ### No benchmarks
 The README makes specific performance claims ("~25,000 tasks peaks well
