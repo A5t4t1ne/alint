@@ -7,6 +7,7 @@
 use crate::ansible::keywords::is_builtin_module;
 use crate::ansible::Task;
 use crate::config::Profile;
+use crate::fix::Fix;
 use crate::rules::{Ctx, Rule};
 
 pub struct FqcnRule;
@@ -32,12 +33,29 @@ impl Rule for FqcnRule {
         let Some(action) = &task.action else { return };
         let module = action.module;
 
+        // In `action:`/`local_action:` form the module name lives inside
+        // the value, while `key_span` points at the `action` key itself —
+        // rewriting there would replace the keyword and destroy the task.
+        // Those findings are reported without a fix.
+        let rewritable = task.get("action").is_none() && task.get("local_action").is_none();
+        let fix = |short: &str| {
+            rewritable.then(|| {
+                Fix::replace_token(
+                    format!("Use `ansible.builtin.{short}`"),
+                    action.key_span.start,
+                    module,
+                    format!("ansible.builtin.{short}"),
+                )
+            })
+        };
+
         if let Some(short) = module.strip_prefix("ansible.legacy.") {
             if is_builtin_module(short) {
-                ctx.report(
+                ctx.report_fix(
                     "fqcn[action-core]",
                     action.key_span,
                     format!("Use `ansible.builtin.{short}` instead of `{module}`"),
+                    fix(short),
                 );
             }
             return;
@@ -46,10 +64,11 @@ impl Rule for FqcnRule {
             return; // Already fully qualified.
         }
         if is_builtin_module(module) {
-            ctx.report(
+            ctx.report_fix(
                 "fqcn[action-core]",
                 action.key_span,
                 format!("Use `ansible.builtin.{module}` instead of `{module}`"),
+                fix(module),
             );
         } else {
             ctx.report(

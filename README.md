@@ -42,6 +42,8 @@ alint -x yaml,name[casing]   # skip rules or whole variants/tags
 alint -w fqcn                # demote a rule to warning
 alint -f pep8                # or json, sarif (for CI)
 alint --enable-list only-builtins  # opt in to a non-default rule
+alint --fix                  # repair what can be repaired mechanically
+alint --diff                 # ...or just show what --fix would change
 alint -L                     # list rules
 ```
 
@@ -63,6 +65,54 @@ Matching is textual (line-based), the same tradeoff ansible-lint itself
 makes — a `#` inside a quoted scalar is not distinguished from a real
 comment, which in practice is never an issue since noqa is a convention
 placed at the end of a real source line.
+
+### Autofix
+
+`--fix` repairs findings whose correction is mechanical and unambiguous;
+`--diff` shows the same edits as a unified diff without writing anything,
+so you can inspect them first (and use it as a CI gate — it exits `2`
+when something would change).
+
+| Rule | Repair |
+|---|---|
+| `fqcn[action-core]` | `apt:` → `ansible.builtin.apt:` (also rewrites `ansible.legacy.`) |
+| `yaml[trailing-spaces]` | delete the trailing whitespace |
+| `yaml[new-line-at-end-of-file]` | append the missing newline |
+| `yaml[document-start]` | insert `---` |
+
+Everything else is left alone on purpose. Knowing a task should be named
+says nothing about what to name it, and `risky-file-permissions` cannot
+guess which mode you meant — a wrong autofix is strictly worse than none.
+
+Autofix is the only part of alint that writes to your files, so five
+independent guards sit between a rule's arithmetic and your playbook:
+
+1. **A file that does not parse is never rewritten at all.** Only
+   text-level findings are available there, and shuffling whitespace
+   under someone chasing a syntax error is not worth the risk.
+2. **Every edit declares the text it expects to replace**, and the
+   applier verifies it against the source first. A span that is subtly
+   wrong — a quoted key, a multi-byte character, a CRLF line ending —
+   drops the fix instead of corrupting the file.
+3. **Fixes are atomic.** If any edit of a multi-edit fix fails
+   verification, the whole fix is skipped rather than half-applied.
+4. **Overlapping edits are refused**, so two rules cannot compose into
+   nonsense; the loser is re-offered on the next pass.
+5. **The result must still parse.** If it does not, the entire result is
+   discarded and the file is left exactly as it was.
+
+Fixing then runs to a fixpoint (bounded), re-linting between passes so no
+rule ever works from a stale position.
+
+Some findings carry a repair but are still reported without one, because
+safety is a property of the individual finding rather than of the rule:
+`fqcn` can rewrite `apt:`, but the same rule firing on an `action:`
+mapping has no module token to rewrite — the module name lives in the
+value there — so no fix is offered.
+
+The language server offers these same repairs as quick fixes, ranked
+above the `# noqa` suppressions, from the same `Fix` values `--fix`
+applies — so the editor and the command line make byte-identical edits.
 
 ### Configuration
 
@@ -106,7 +156,7 @@ so the editor and the command line never disagree about a file.
 | Feature | What you get |
 |---|---|
 | Diagnostics | On open and on every keystroke, from the workspace's own `.ansible-lint` / `.yamllint` |
-| Quick fixes | "Suppress `<rule>` on this line" and "Suppress all …", inserting or extending a `# noqa` comment |
+| Quick fixes | The rule's own repair where it has one (see [Autofix](#autofix)), then "Suppress `<rule>` on this line" / "Suppress all …" inserting or extending a `# noqa` comment |
 | Hover | A rule's description, profile and tags — over a finding, over an id in a `# noqa:` list, or over one in an `.ansible-lint` file |
 | Document symbols | Outline of plays, blocks, tasks and handlers, for breadcrumbs and jump-to-symbol |
 
@@ -261,6 +311,7 @@ src/
 ├── runner.rs      rayon pipeline; per-document extraction, noqa/skip/warn
 │                  filtering, severity mapping
 ├── noqa.rs        `# noqa` inline suppression comment parsing
+├── fix.rs         autofix: verified text edits, fixpoint driver, diffs
 ├── config.rs      .ansible-lint subset, profiles, shared pattern matcher
 ├── output.rs      pretty | pep8 | json | sarif
 └── lsp/           language server: a second front end over the same pipeline
@@ -354,8 +405,10 @@ the next hardening step).
   names, `notify:`/`when:` candidates from the parsed buffer, and rule
   ids — all available from tables that already exist. Module *argument*
   completion is unblocked too, now that `argspecs.rs` is vendored
-- `--fix` for more rules: `key-order` and `no-free-form` are the obvious
-  next ones, both needing structural rewrites rather than token edits
+- more autofixes: `jinja[spacing]` and `yaml[octal-values]` need the
+  scalar's *source* text rather than its parsed value (templates are
+  almost always quoted); `key-order` and `no-free-form` need structural
+  rewrites rather than token edits
 - Jinja parsing (via `minijinja`) for real template-validity checks
 - more rules: `schema` (JSON-schema validation of meta/requirements),
   `loop-var-prefix`

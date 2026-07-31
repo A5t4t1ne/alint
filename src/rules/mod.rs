@@ -11,6 +11,7 @@
 
 use crate::ansible::{LintFile, Play, Task};
 use crate::config::Profile;
+use crate::fix::Fix;
 use crate::yaml::Span;
 
 mod args;
@@ -29,6 +30,10 @@ pub struct Finding {
     pub id: &'static str,
     pub message: String,
     pub span: Span,
+    /// A mechanical repair, when the rule can describe one that is
+    /// unambiguously correct. Most rules cannot: knowing a task should be
+    /// named says nothing about what to name it.
+    pub fix: Option<Fix>,
 }
 
 /// Collector passed to rules while checking one file.
@@ -50,6 +55,28 @@ impl<'a> Ctx<'a> {
             id,
             message: message.into(),
             span,
+            fix: None,
+        });
+    }
+
+    /// Report a finding together with a mechanical repair for it.
+    ///
+    /// `fix` is an `Option` because whether a repair is safe is often a
+    /// property of the individual finding rather than of the rule: `fqcn`
+    /// can rewrite `apt:` to `ansible.builtin.apt:`, but the same rule
+    /// firing on an `action:` mapping has no token to rewrite.
+    pub fn report_fix(
+        &mut self,
+        id: &'static str,
+        span: Span,
+        message: impl Into<String>,
+        fix: Option<Fix>,
+    ) {
+        self.findings.push(Finding {
+            id,
+            message: message.into(),
+            span,
+            fix,
         });
     }
 

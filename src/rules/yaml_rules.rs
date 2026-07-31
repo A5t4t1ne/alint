@@ -8,6 +8,7 @@
 //! `.yamllint` — see [`crate::config::YamllintConfig`].
 
 use crate::ansible::LintFile;
+use crate::fix::Fix;
 use crate::rules::{Ctx, Rule};
 use crate::yaml::{OctalKind, Pos, Span};
 
@@ -42,15 +43,25 @@ impl Rule for YamlRule {
         let mut line_no: u32 = 0;
         let mut saw_document_start = false;
         let mut saw_content = false;
+        let mut last_line_width: u32 = 0;
         for line in file.content.lines() {
             line_no += 1;
+            last_line_width = line.chars().count() as u32;
             if yamllint.trailing_spaces {
                 let trimmed_end = line.trim_end();
                 if trimmed_end.len() < line.len() {
-                    ctx.report(
+                    let start = trimmed_end.chars().count() as u32;
+                    ctx.report_fix(
                         "yaml[trailing-spaces]",
-                        line_span(line_no, trimmed_end.chars().count() as u32),
+                        line_span(line_no, start),
                         "Trailing spaces",
+                        Some(Fix::replace(
+                            "Remove trailing spaces",
+                            Pos { line: line_no, col: start },
+                            Pos { line: line_no, col: last_line_width },
+                            &line[trimmed_end.len()..],
+                            "",
+                        )),
                     );
                 }
             }
@@ -76,20 +87,36 @@ impl Rule for YamlRule {
         }
 
         if yamllint.document_start && saw_content && !saw_document_start {
-            ctx.report(
+            ctx.report_fix(
                 "yaml[document-start]",
                 line_span(1, 0),
                 "Missing document start \"---\"",
+                Some(Fix::insert(
+                    "Add document start",
+                    Pos { line: 1, col: 0 },
+                    "---\n",
+                )),
             );
         }
         if yamllint.new_line_at_end_of_file
             && !file.content.is_empty()
             && !file.content.ends_with('\n')
         {
-            ctx.report(
+            ctx.report_fix(
                 "yaml[new-line-at-end-of-file]",
                 line_span(line_no.max(1), 0),
                 "No new line character at the end of file",
+                // Appended past the last character rather than at the
+                // reported column, which points at the start of the line
+                // for readability.
+                Some(Fix::insert(
+                    "Add a final newline",
+                    Pos {
+                        line: line_no.max(1),
+                        col: last_line_width,
+                    },
+                    "\n",
+                )),
             );
         }
     }
