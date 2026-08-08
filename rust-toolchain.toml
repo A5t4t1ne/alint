@@ -1,0 +1,23 @@
+# The toolchain this project builds with.
+#
+# Pinned exactly rather than tracking `stable` so every machine — and any
+# future CI job — compiles with the same rustc and the same clippy. A new
+# stable can introduce lints that turn a clean build into a failing one,
+# and in a project shared across machines that should not happen on one
+# and not another.
+#
+# Bumping this is a deliberate act: run `cargo test` and
+# `cargo clippy --all-targets` before changing it.
+#
+# NOTE: this file is a rustup feature. If Rust is managed some other way
+# (asdf, a distro package, Nix), rustup never runs and this file is
+# ignored — the `.tool-versions` beside it pins the same version for asdf.
+#
+# This is *not* the same thing as `rust-version` in Cargo.toml. That
+# declares the oldest compiler the crate claims to support; this says
+# which compiler we actually build with. See the MSRV note in
+# todo_next.md — the claim is currently unverified.
+
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

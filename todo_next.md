@@ -18,8 +18,12 @@ jobs:
   pinned ansible-core and fail on a diff. Nothing currently notices when
   a new ansible-core adds modules or parameters, so `args` silently
   decays. This is the job that matters most.
-- MSRV check against the declared `rust-version = "1.75"`, which is
-  currently unverified.
+- **MSRV check** against the declared `rust-version = "1.75"`, which is
+  still unverified. The build toolchain is now pinned
+  (`rust-toolchain.toml` / `.tool-versions`, both at 1.95.0), but that
+  pins what we *build* with, not the oldest compiler we *claim*. Nobody
+  has ever compiled this on 1.75, so the claim is a guess. Either check
+  it in CI (`cargo +1.75.0 check`) or drop it to whatever CI proves.
 - Half a day, and it stops every other item on this list from rotting.
 
 ### ~~`LICENSE` file is missing~~ — DONE
