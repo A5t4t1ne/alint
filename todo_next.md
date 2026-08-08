@@ -196,8 +196,17 @@ page, `CHANGELOG.md`, and `CONTRIBUTING.md` describing the "one file in
   `htpasswd`, …) would misfire if some collection shipped an unrelated
   module with one of those names. If that ever surfaces, the fix is a
   small deny-list, not reinstating the old mapping.
-- **`argspecs.rs` staleness.** Generated from ansible-core 2.21.2. Until
-  the CI drift check exists, this decays silently.
+- **Generated table staleness.** `argspecs.rs` and `keyword_types.rs` are
+  both generated from ansible-core 2.21.2. Until the CI drift check
+  exists, they decay silently. Note there are now **two** generators
+  (`tools/gen-argspecs.py`, `tools/gen-keyword-types.py`); the drift job
+  must run both, and merging them into one entry point would make that
+  harder to get wrong.
+- **Block-level keywords are unchecked.** `keyword[type]` sees tasks and
+  plays, but `collect_tasks` flattens `block`/`rescue`/`always` without
+  ever emitting the block mapping itself, so `no_log: asdf` on a block
+  slips through. Fixing it means either emitting blocks as their own
+  view or giving the rule a `check_block` hook.
 - **`args` covers `ansible.builtin` only**, by design. Third-party
   modules produce no findings rather than guesses.
 
