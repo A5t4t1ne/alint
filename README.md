@@ -32,6 +32,24 @@ Failed: 26 error(s), 0 warning(s) in 3 file(s) scanned (300µs)
    memory is `O(threads × largest file)` — independent of repository
    size. Linting ~25,000 tasks peaks well under 20 MiB.
 
+## Building and installing
+
+```sh
+cargo build --release                                     # from a checkout
+cargo install --git https://codeberg.org/A5t4t1ne/alint   # from anywhere
+```
+
+`cargo install` puts `alint` in `~/.cargo/bin`, which is what the
+[editor integration](#editor-integration-lsp) expects on `PATH`. Add
+`--force` when reinstalling, since the version number alone will not tell
+cargo that anything changed.
+
+The toolchain is pinned to a single version so every machine builds with
+the same compiler and the same clippy — in `rust-toolchain.toml` for
+rustup, and in `.tool-versions` for asdf. Note that `rust-version` in
+`Cargo.toml` is a different claim (the oldest compiler supported) and is
+not currently verified by anything.
+
 ## Usage
 
 ```console
