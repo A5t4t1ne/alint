@@ -3,6 +3,7 @@
 
 pub mod argspecs;
 pub mod file;
+pub mod keyword_types;
 pub mod keywords;
 pub mod task;
 

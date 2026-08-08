@@ -31,10 +31,11 @@
 //!
 //! [validation]: https://github.com/ansible/ansible/blob/devel/lib/ansible/module_utils/common/validation.py
 
-use crate::ansible::argspecs::{self, ArgType, ModuleSpec};
+use crate::ansible::argspecs::{self, ModuleSpec};
 use crate::ansible::keywords::is_builtin_module;
 use crate::ansible::{Action, Task};
 use crate::config::Profile;
+use crate::rules::coerce::{is_templated, uncoercible};
 use crate::rules::{Ctx, Rule};
 use crate::yaml::{Node, Value};
 
@@ -188,68 +189,6 @@ fn check_required(
                 format!("`{module}` requires the `{}` parameter", param.name),
             );
         }
-    }
-}
-
-/// Whether a value contains Jinja, anywhere in a nested structure.
-fn is_templated(node: &Node) -> bool {
-    let mut found = false;
-    node.walk_strings(&mut |_, text| {
-        if text.contains("{{") || text.contains("{%") {
-            found = true;
-        }
-    });
-    found
-}
-
-/// The English name of the expected type when `value` genuinely cannot be
-/// converted to it, or `None` when Ansible would accept it.
-///
-/// Silence is the default: only the three types Ansible refuses to coerce
-/// arbitrary values into are considered, and even then a value is flagged
-/// only when conversion is impossible rather than merely untidy.
-fn uncoercible(ty: ArgType, value: &Node) -> Option<&'static str> {
-    match ty {
-        // Ansible converts freely into these, or does not convert at all.
-        ArgType::Str | ArgType::Path | ArgType::List | ArgType::Dict | ArgType::Raw => None,
-        ArgType::Bool => (!coerces_to_bool(value)).then_some("a boolean"),
-        ArgType::Int => (!coerces_to_number(value, true)).then_some("an integer"),
-        ArgType::Float => (!coerces_to_number(value, false)).then_some("a number"),
-    }
-}
-
-/// Ansible's boolean set (`module_utils.parsing.convert_bool`): the
-/// strings `y/yes/on/1/true/t` and their negatives, plus the integers 1
-/// and 0 and real booleans.
-fn coerces_to_bool(node: &Node) -> bool {
-    match &node.value {
-        Value::Bool(_) => true,
-        Value::Int(i) => *i == 0 || *i == 1,
-        Value::Str(text) => matches!(
-            text.trim().to_ascii_lowercase().as_str(),
-            "y" | "yes" | "on" | "1" | "true" | "t" | "n" | "no" | "off" | "0" | "false" | "f"
-        ),
-        // An empty value is "key present, value omitted", which is too
-        // ambiguous to call an error.
-        Value::Null => true,
-        Value::Float(_) | Value::Seq(_) | Value::Map(_) => false,
-    }
-}
-
-fn coerces_to_number(node: &Node, integral: bool) -> bool {
-    match &node.value {
-        // Python's `int` accepts a bool, and so does Ansible's check.
-        Value::Int(_) | Value::Bool(_) | Value::Null => true,
-        Value::Float(_) => !integral,
-        Value::Str(text) => {
-            let text = text.trim();
-            if integral {
-                text.parse::<i64>().is_ok()
-            } else {
-                text.parse::<f64>().is_ok()
-            }
-        }
-        Value::Seq(_) | Value::Map(_) => false,
     }
 }
 

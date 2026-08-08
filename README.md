@@ -287,6 +287,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `jinja` | `spacing` — `{{var}}` vs `{{ var }}` |
 | `var-naming` | `pattern`, `no-keyword` (Python keywords), `no-reserved` (Ansible magic vars) — vars files, play/task vars, `set_fact`, `register` |
 | `args` | `unknown`, `choice`, `type`, `missing` — checked against a vendored `ansible.builtin` argument-spec table |
+| `keyword` | `type` — play/task keywords (`no_log`, `check_mode`, `retries`…) against their declared types |
 | `only-builtins` | **opt-in** — restrict actions to `ansible.builtin`/`ansible.legacy` |
 
 Plus `load-failure` for unreadable/unparseable files.
@@ -339,6 +340,39 @@ working playbooks:
 
 Validated against every `EXAMPLES` block ansible-core ships (71 modules,
 author-written): zero `args[*]` findings.
+
+### Keyword type checking (`keyword`)
+
+`args` validates what is *inside* a module's argument mapping. Play and
+task keywords sit alongside the module rather than within it, so they are
+invisible to it — `no_log: asdf` is a hard runtime failure that `args`
+never sees. `keyword[type]` closes that gap:
+
+```console
+main.yml:4:11: keyword[type] `no_log` expects a boolean, which this value cannot convert to
+main.yml:7:12: keyword[type] `retries` expects an integer, which this value cannot convert to
+```
+
+Types come from `src/ansible/keyword_types.rs`, generated from
+ansible-core by `tools/gen-keyword-types.py` and committed, and the
+coercion rules are shared with `args` so both agree on what Ansible
+actually accepts. Of the 40 task-applicable keywords, 16 carry a checkable
+type (9 `bool`, 6 `int`, 1 `float`).
+
+The one trap worth naming: ansible-core types the conditionals (`when`,
+`changed_when`, `failed_when`, `until`) as **lists**, yet every real
+playbook passes a bare string or boolean. Checking them would flag almost
+everything, which is why `list` is never type-checked — the same reason
+it is not checked for module arguments.
+
+Keywords are also checked on plays, gated by ansible-core's own
+`applies_to`, so a task-only keyword on a play is left to a different
+rule rather than reported as a type error. Block-level keywords are not
+yet checked: the task extraction flattens blocks away, so the block
+mapping itself never reaches a rule.
+
+Validated on the same 71-module corpus: 24 checkable keyword occurrences
+evaluated, zero findings.
 
 ## Architecture
 

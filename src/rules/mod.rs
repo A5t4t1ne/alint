@@ -15,9 +15,11 @@ use crate::fix::Fix;
 use crate::yaml::Span;
 
 mod args;
+mod coerce;
 mod commands;
 mod fqcn;
 mod jinja;
+mod keyword;
 mod misc;
 mod name;
 mod permissions;
@@ -151,6 +153,7 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &jinja::JinjaSpacingRule,
     &vars::VarNamingRule,
     &args::ArgsRule,
+    &keyword::KeywordRule,
 ];
 
 /// Rules active under the given profile/enable_list selection.
