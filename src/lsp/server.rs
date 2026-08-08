@@ -27,6 +27,7 @@ use crate::config::{discover_config, discover_yamllint, load_config, load_yamlli
 use crate::discovery::display_path;
 use crate::fix::Fix;
 use crate::lsp::codec::{read_message, write_message, Incoming};
+use crate::lsp::completion;
 use crate::lsp::document::{Document, PositionEncoding};
 use crate::lsp::symbols::{self, Symbol};
 use crate::noqa::{self, Directive};
@@ -163,6 +164,7 @@ impl<W: Write> Server<W> {
                 Some(Value::Null)
             }
             "textDocument/codeAction" => Some(self.code_action(params)),
+            "textDocument/completion" => Some(self.completion(params)),
             "textDocument/hover" => Some(self.hover(params)),
             "textDocument/documentSymbol" => Some(self.document_symbol(params)),
             _ => None,
@@ -226,6 +228,12 @@ impl<W: Write> Server<W> {
                 "codeActionProvider": { "codeActionKinds": ["quickfix"] },
                 "hoverProvider": true,
                 "documentSymbolProvider": true,
+                "completionProvider": {
+                    // `.` so a partly typed FQCN re-queries mid-name, and
+                    // `:`/space so a value position offers its choices as
+                    // soon as the key is closed.
+                    "triggerCharacters": [".", ":", " "],
+                },
             },
             "serverInfo": { "name": "alint", "version": env!("CARGO_PKG_VERSION") },
         })
@@ -474,6 +482,68 @@ impl<W: Write> Server<W> {
             }
         }
         Value::Array(actions)
+    }
+
+    // ---- completion ----------------------------------------------------
+
+    fn completion(&self, params: &Value) -> Value {
+        let empty = json!({ "isIncomplete": false, "items": [] });
+        let Some(uri) = uri_of(params) else { return empty };
+        let Some(document) = self.documents.get(&uri) else {
+            return empty;
+        };
+        let Some((line, character)) = requested_position(params) else {
+            return empty;
+        };
+        // The completer counts in characters, like the rest of alint.
+        let column = document.decode_col(line, character, self.encoding);
+        let Some(completions) =
+            completion::complete(&self.rel_path(&uri), document.text(), line, column)
+        else {
+            return empty;
+        };
+
+        // One explicit range shared by every item. Without it the client
+        // derives its own from word boundaries, and `.` is not one — so
+        // accepting `ansible.builtin.apt` after typing `ansible.bu` would
+        // leave `ansible.ansible.builtin.apt` behind.
+        let range = range_json(
+            (line, document.encode_col(line, completions.replace_from, self.encoding)),
+            (line, character),
+        );
+
+        let items: Vec<Value> = completions
+            .items
+            .iter()
+            .map(|item| {
+                let mut value = json!({
+                    "label": item.label,
+                    "kind": item.kind,
+                    // Sorting is ours: the label alone would interleave
+                    // keywords with modules alphabetically, and a
+                    // substring hit would outrank an exact prefix.
+                    "sortText": format!(
+                        "{}{}{}",
+                        u8::from(!item.prefix_match),
+                        item.group,
+                        item.label
+                    ),
+                    // Filtering is ours too, for the same dotted-prefix
+                    // reason the range exists.
+                    "filterText": item.label,
+                    "textEdit": { "range": range, "newText": item.label },
+                });
+                if let Some(detail) = &item.detail {
+                    value["detail"] = json!(detail);
+                }
+                if let Some(documentation) = &item.documentation {
+                    value["documentation"] =
+                        json!({ "kind": "markdown", "value": documentation });
+                }
+                value
+            })
+            .collect();
+        json!({ "isIncomplete": false, "items": items })
     }
 
     // ---- hover ---------------------------------------------------------

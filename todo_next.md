@@ -45,25 +45,19 @@ pulling in criterion — a hand-rolled timing harness fits better.
 
 ## Tier 2 — high user value, and now cheap
 
-### LSP completion
-Deferred earlier because module-argument completion needed a spec table.
-**That table now exists** (`src/ansible/argspecs.rs`), so the whole
-feature is wiring rather than data engineering:
+### ~~LSP completion~~ — DONE
+`src/lsp/completion.rs`. Task keywords, fully qualified module names,
+module arguments with types and choices, `notify:` handlers, and rule ids
+after `# noqa:`.
 
-| Completion | Source | Cost |
-|---|---|---|
-| Task keywords (`when:`, `loop:`, …) | `TASK_KEYWORDS` | free |
-| FQCN-first module names | `BUILTIN_MODULES` | free |
-| Module arguments, with `choices` | `argspecs.rs` | free |
-| `notify:` → handler names | parsed buffer | free |
-| `when:` → `register:`/`vars:` names | parsed buffer | free |
-| Rule ids after `# noqa:` / in config | `REGISTRY` | free |
-
-The one real design problem: completion fires mid-keystroke, when the
-buffer usually does **not** parse. The context detector ("am I at a task
-key? inside `notify:`?") therefore has to be a line-and-indentation text
-scan, with the AST only as enrichment when it happens to parse. That is
-the same hand-rolled-scan style the text rules already use.
+Still open, deliberately deferred as lower value:
+- `when:`/Jinja → variables from `register:` and `vars:` earlier in the
+  document. Needs a scope model (which variables are in scope at this
+  point) that none of the other contexts required.
+- `include_role:`/`import_role:` → role names from the workspace, which
+  means walking `roles/` and caching it.
+- Rule ids inside `.ansible-lint` itself (hover already does this; the
+  completion context detector does not yet special-case config files).
 
 ### `source.fixAll` + `textDocument/formatting`
 `fix.rs` already produces verified edits and the LSP already offers them

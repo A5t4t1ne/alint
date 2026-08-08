@@ -23,21 +23,25 @@
 //! # Layout
 //!
 //! ```text
-//! codec     Content-Length framing and JSON-RPC read/write
-//! document  open buffers; alint <-> LSP coordinate translation
-//! symbols   the plays/tasks/handlers outline
-//! server    dispatch, diagnostics, code actions, hover
+//! codec       Content-Length framing and JSON-RPC read/write
+//! document    open buffers; alint <-> LSP coordinate translation
+//! symbols     the plays/tasks/handlers outline
+//! completion  context detection and candidates (a text scan, not an AST walk)
+//! server      dispatch, diagnostics, code actions, hover
 //! ```
 //!
 //! # What it provides
 //!
 //! * **Diagnostics** on open and on every keystroke, from the workspace's
 //!   own `.ansible-lint` and `.yamllint`.
+//! * **Completion** of task keywords, fully qualified module names,
+//!   module arguments and their choices, `notify:` handlers and rule ids.
 //! * **Quick fixes** that add or extend a `# noqa` comment.
 //! * **Hover** giving a rule's description, profile and tags.
 //! * **Document symbols** outlining plays, blocks, tasks and handlers.
 
 mod codec;
+mod completion;
 mod document;
 mod server;
 mod symbols;

@@ -157,8 +157,34 @@ so the editor and the command line never disagree about a file.
 |---|---|
 | Diagnostics | On open and on every keystroke, from the workspace's own `.ansible-lint` / `.yamllint` |
 | Quick fixes | The rule's own repair where it has one (see [Autofix](#autofix)), then "Suppress `<rule>` on this line" / "Suppress all …" inserting or extending a `# noqa` comment |
+| Completion | Task keywords, **fully qualified** module names, module arguments with their types and choices, `notify:` handlers, and rule ids after `# noqa:` |
 | Hover | A rule's description, profile and tags — over a finding, over an id in a `# noqa:` list, or over one in an `.ansible-lint` file |
 | Document symbols | Outline of plays, blocks, tasks and handlers, for breadcrumbs and jump-to-symbol |
+
+#### Completion details
+
+Module names are always offered fully qualified — typing `ansible.bu`,
+or just `apt`, gets you `ansible.builtin.apt:` — so accepting a
+completion can never produce a `fqcn[action-core]` finding from alint's
+own rule. The completer and the linter agree by construction.
+
+Two things this has to do itself rather than leave to the editor, both
+because `.` is not a word character:
+
+- **The replace range.** Items carry an explicit `textEdit` spanning the
+  whole dotted token. Without it a client replaces only the `bu` in
+  `ansible.bu` and you end up with `ansible.ansible.builtin.apt`.
+- **Filtering and ranking.** A client filtering on its own idea of the
+  typed word would discard every FQCN. Exact prefixes rank above
+  substring matches, so typing `st` offers `state:` before
+  `auto_install_module_deps:`, and a module matches on its last segment
+  so `apt` reaches `ansible.builtin.apt`.
+
+Context is detected by scanning indentation and surrounding lines, not by
+parsing — a half-typed key is never valid YAML, which is exactly when
+completion is wanted. Values are the exception: `notify: Rest` still
+parses, so handler names come from the real extraction. When the context
+is not recognized, nothing is offered.
 
 The server adds **no dependencies** — it is JSON-RPC over
 `Content-Length` frames built on the `serde_json` that was already there,
@@ -438,12 +464,11 @@ ansible-core adds modules or parameters. A `LICENSE` file is also missing
 despite `Cargo.toml` declaring MIT, and the performance claims above have
 no benchmark backing them.
 
-**Editor experience.** LSP completion is now mostly wiring rather than
-data work, since `argspecs.rs` supplies the module arguments that were
-the missing piece — task keywords, FQCN-first module names, `notify:`
-handlers and `when:` variables all come from tables that already exist.
-Advertising `source.fixAll` would give "fix all alint issues on save" in
-every editor for very little code.
+**Editor experience.** Advertising `source.fixAll` would give "fix all
+alint issues on save" in every editor for very little code, since
+`fix.rs` already produces verified edits. Completion covers task keys,
+modules, arguments, `notify:` and `# noqa:` ids; `when:` variables and
+`include_role:` names are the remaining gaps.
 
 **Output and input.** Source-context lines with a caret under the span
 (ruff/rustc style), stdin support, a `.pre-commit-hooks.yaml`, and GitHub
