@@ -80,7 +80,11 @@ fn min_profile_runs_no_stable_rules() {
     assert!(
         summary.violations.is_empty(),
         "min profile should be quiet on parseable files, got {:?}",
-        summary.violations.iter().map(|v| v.rule).collect::<Vec<_>>()
+        summary
+            .violations
+            .iter()
+            .map(|v| v.rule)
+            .collect::<Vec<_>>()
     );
 }
 

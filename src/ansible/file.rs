@@ -107,7 +107,10 @@ mod tests {
             kind_of("roles/web/handlers/main.yml", "[]"),
             FileKind::Handlers
         );
-        assert_eq!(kind_of("roles/web/defaults/main.yml", "x: 1"), FileKind::Vars);
+        assert_eq!(
+            kind_of("roles/web/defaults/main.yml", "x: 1"),
+            FileKind::Vars
+        );
         assert_eq!(kind_of("group_vars/all.yml", "x: 1"), FileKind::Vars);
         assert_eq!(kind_of("roles/web/meta/main.yml", "{}"), FileKind::Meta);
         assert_eq!(kind_of("requirements.yml", "[]"), FileKind::Requirements);

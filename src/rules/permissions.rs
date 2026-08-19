@@ -63,7 +63,10 @@ impl Rule for RiskyFilePermissionsRule {
             // recursively, no single `mode` could be uniformly correct
             // either.
             if short == "file" {
-                let state = action.arg("state").and_then(|n| n.as_str()).unwrap_or("file");
+                let state = action
+                    .arg("state")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("file");
                 let recurse = action.arg("recurse").is_some_and(|n| n.truthy());
                 !recurse && !matches!(state, "absent" | "link" | "hard" | "file")
             } else {
@@ -72,7 +75,10 @@ impl Rule for RiskyFilePermissionsRule {
         } else if let Some((_, default_create)) =
             CREATE_FLAG_MODULES.iter().find(|(m, _)| *m == short)
         {
-            action.arg("create").map(|n| n.truthy()).unwrap_or(*default_create)
+            action
+                .arg("create")
+                .map(|n| n.truthy())
+                .unwrap_or(*default_create)
         } else {
             false
         };
@@ -130,8 +136,12 @@ impl Rule for RiskyOctalRule {
         // A quoted `mode: "0644"` loads as a string and is always fine;
         // only a bare number (already decimal by the time it reaches us)
         // can be the footgun this rule targets.
-        let Some(mode_node) = action.arg("mode") else { return };
-        let Some(mode) = mode_node.as_int() else { return };
+        let Some(mode_node) = action.arg("mode") else {
+            return;
+        };
+        let Some(mode) = mode_node.as_int() else {
+            return;
+        };
         if is_invalid_permission(mode) {
             ctx.report(
                 "risky-octal",
@@ -185,13 +195,11 @@ mod tests {
 
     #[test]
     fn file_state_absent_or_link_is_exempt() {
-        let ok = lint_tasks(
-            "- name: T\n  ansible.builtin.file:\n    path: /b\n    state: absent\n",
-        );
+        let ok =
+            lint_tasks("- name: T\n  ansible.builtin.file:\n    path: /b\n    state: absent\n");
         assert!(!has_rule(&ok, "risky-file-permissions"));
-        let bad = lint_tasks(
-            "- name: T\n  ansible.builtin.file:\n    path: /b\n    state: touch\n",
-        );
+        let bad =
+            lint_tasks("- name: T\n  ansible.builtin.file:\n    path: /b\n    state: touch\n");
         assert!(has_rule(&bad, "risky-file-permissions"));
     }
 
@@ -248,9 +256,8 @@ mod tests {
 
     #[test]
     fn lineinfile_only_flagged_with_create() {
-        let ok = lint_tasks(
-            "- name: T\n  ansible.builtin.lineinfile:\n    path: /etc/x\n    line: y\n",
-        );
+        let ok =
+            lint_tasks("- name: T\n  ansible.builtin.lineinfile:\n    path: /etc/x\n    line: y\n");
         assert!(!has_rule(&ok, "risky-file-permissions"));
         let bad = lint_tasks(
             "- name: T\n  ansible.builtin.lineinfile:\n    path: /etc/x\n    line: y\n    create: true\n",
@@ -262,21 +269,15 @@ mod tests {
     fn bare_decimal_mode_is_risky_octal() {
         // `0644` typed without quotes is decimal 644 by the time YAML is
         // done with it; write-without-read etc. flags it as invalid.
-        let bad = lint_tasks(
-            "- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 644\n",
-        );
+        let bad = lint_tasks("- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 644\n");
         assert!(has_rule(&bad, "risky-octal"));
     }
 
     #[test]
     fn quoted_mode_string_is_never_risky_octal() {
-        let ok = lint_tasks(
-            "- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: '0644'\n",
-        );
+        let ok = lint_tasks("- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: '0644'\n");
         assert!(!has_rule(&ok, "risky-octal"));
-        let ok2 = lint_tasks(
-            "- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: u+rwx\n",
-        );
+        let ok2 = lint_tasks("- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: u+rwx\n");
         assert!(!has_rule(&ok2, "risky-octal"));
     }
 
@@ -285,13 +286,9 @@ mod tests {
         // Both spellings load to the same underlying integer (420); once
         // YAML has parsed the leading zero as octal, the value itself is
         // a sane permission bit pattern.
-        let ok = lint_tasks(
-            "- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0644\n",
-        );
+        let ok = lint_tasks("- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0644\n");
         assert!(!has_rule(&ok, "risky-octal"));
-        let ok2 = lint_tasks(
-            "- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0o644\n",
-        );
+        let ok2 = lint_tasks("- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0o644\n");
         assert!(!has_rule(&ok2, "risky-octal"));
     }
 

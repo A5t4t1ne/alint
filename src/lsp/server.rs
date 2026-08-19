@@ -135,7 +135,11 @@ impl<W: Write> Server<W> {
             // JSON-RPC batches are legal but LSP never uses them.
             return self.send_error(Value::Null, INVALID_REQUEST, "expected a JSON-RPC object");
         };
-        let Some(method) = object.get("method").and_then(Value::as_str).map(str::to_string) else {
+        let Some(method) = object
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
             // No method means this is a response. We only ever send
             // notifications, so there is nothing here to correlate.
             return Ok(());
@@ -171,7 +175,11 @@ impl<W: Write> Server<W> {
         };
         match result {
             Some(value) => self.send_result(id, value),
-            None => self.send_error(id, METHOD_NOT_FOUND, format!("unsupported request: {method}")),
+            None => self.send_error(
+                id,
+                METHOD_NOT_FOUND,
+                format!("unsupported request: {method}"),
+            ),
         }
     }
 
@@ -256,7 +264,10 @@ impl<W: Write> Server<W> {
                 }
             },
             None => {
-                notices.push((LOG_INFO, "no .ansible-lint found; using defaults".to_string()));
+                notices.push((
+                    LOG_INFO,
+                    "no .ansible-lint found; using defaults".to_string(),
+                ));
                 Config::default()
             }
         };
@@ -264,7 +275,10 @@ impl<W: Write> Server<W> {
             match load_yamllint(&path) {
                 Ok(yamllint) => {
                     config.yamllint = yamllint;
-                    notices.push((LOG_INFO, format!("using yamllint config {}", path.display())));
+                    notices.push((
+                        LOG_INFO,
+                        format!("using yamllint config {}", path.display()),
+                    ));
                 }
                 Err(e) => notices.push((LOG_WARNING, format!("{e}; ignoring it"))),
             }
@@ -273,7 +287,9 @@ impl<W: Write> Server<W> {
         // session and a command line agree on the default warn_list — and
         // therefore on which findings are warnings rather than errors.
         let config = config.merge_cli(None, &[], &[], &[]);
-        let rules = active_rules(config.profile, |id, tags| config.is_enabled_extra(id, id, tags));
+        let rules = active_rules(config.profile, |id, tags| {
+            config.is_enabled_extra(id, id, tags)
+        });
         self.config = config;
         self.rules = rules;
         notices
@@ -289,7 +305,9 @@ impl<W: Write> Server<W> {
     // ---- documents ----------------------------------------------------
 
     fn did_open(&mut self, params: &Value) -> io::Result<()> {
-        let Some(uri) = uri_of(params) else { return Ok(()) };
+        let Some(uri) = uri_of(params) else {
+            return Ok(());
+        };
         let text = params
             .pointer("/textDocument/text")
             .and_then(Value::as_str)
@@ -299,12 +317,15 @@ impl<W: Write> Server<W> {
             .pointer("/textDocument/version")
             .and_then(Value::as_i64)
             .unwrap_or(0);
-        self.documents.insert(uri.clone(), Document::new(text, version));
+        self.documents
+            .insert(uri.clone(), Document::new(text, version));
         self.publish(&uri)
     }
 
     fn did_change(&mut self, params: &Value) -> io::Result<()> {
-        let Some(uri) = uri_of(params) else { return Ok(()) };
+        let Some(uri) = uri_of(params) else {
+            return Ok(());
+        };
         // Full sync: the last change carries the whole buffer.
         let Some(text) = params
             .get("contentChanges")
@@ -332,7 +353,9 @@ impl<W: Write> Server<W> {
     }
 
     fn did_save(&mut self, params: &Value) -> io::Result<()> {
-        let Some(uri) = uri_of(params) else { return Ok(()) };
+        let Some(uri) = uri_of(params) else {
+            return Ok(());
+        };
         // Saving a config file changes the rules for every open buffer.
         if affects_config(&self.rel_path(&uri)) {
             return self.reload_config_and_relint();
@@ -347,7 +370,9 @@ impl<W: Write> Server<W> {
     }
 
     fn did_close(&mut self, params: &Value) -> io::Result<()> {
-        let Some(uri) = uri_of(params) else { return Ok(()) };
+        let Some(uri) = uri_of(params) else {
+            return Ok(());
+        };
         self.documents.remove(&uri);
         self.diagnostics.remove(&uri);
         // An empty list is what clears the editor's gutter; dropping the
@@ -394,7 +419,9 @@ impl<W: Write> Server<W> {
     /// Quick fixes that add a `# noqa` comment for findings on the
     /// selected lines.
     fn code_action(&self, params: &Value) -> Value {
-        let Some(uri) = uri_of(params) else { return json!([]) };
+        let Some(uri) = uri_of(params) else {
+            return json!([]);
+        };
         if !wants_quickfix(params) {
             return json!([]);
         }
@@ -466,8 +493,7 @@ impl<W: Write> Server<W> {
                 ));
             }
             if existing.is_none() {
-                let (range, new_text) =
-                    noqa_edit(document, line, None, None, self.encoding);
+                let (range, new_text) = noqa_edit(document, line, None, None, self.encoding);
                 actions.push(quick_fix(
                     "Suppress all alint findings on this line".to_string(),
                     &uri,
@@ -488,7 +514,9 @@ impl<W: Write> Server<W> {
 
     fn completion(&self, params: &Value) -> Value {
         let empty = json!({ "isIncomplete": false, "items": [] });
-        let Some(uri) = uri_of(params) else { return empty };
+        let Some(uri) = uri_of(params) else {
+            return empty;
+        };
         let Some(document) = self.documents.get(&uri) else {
             return empty;
         };
@@ -508,7 +536,10 @@ impl<W: Write> Server<W> {
         // accepting `ansible.builtin.apt` after typing `ansible.bu` would
         // leave `ansible.ansible.builtin.apt` behind.
         let range = range_json(
-            (line, document.encode_col(line, completions.replace_from, self.encoding)),
+            (
+                line,
+                document.encode_col(line, completions.replace_from, self.encoding),
+            ),
             (line, character),
         );
 
@@ -537,8 +568,7 @@ impl<W: Write> Server<W> {
                     value["detail"] = json!(detail);
                 }
                 if let Some(documentation) = &item.documentation {
-                    value["documentation"] =
-                        json!({ "kind": "markdown", "value": documentation });
+                    value["documentation"] = json!({ "kind": "markdown", "value": documentation });
                 }
                 value
             })
@@ -553,7 +583,9 @@ impl<W: Write> Server<W> {
     /// several rule ids (`name`, `key-order`) are also ordinary YAML keys,
     /// and popping a rule doc over `name:` in a playbook would be wrong.
     fn hover(&self, params: &Value) -> Value {
-        let Some(uri) = uri_of(params) else { return Value::Null };
+        let Some(uri) = uri_of(params) else {
+            return Value::Null;
+        };
         let Some(document) = self.documents.get(&uri) else {
             return Value::Null;
         };
@@ -600,7 +632,9 @@ impl<W: Write> Server<W> {
     // ---- document symbols ----------------------------------------------
 
     fn document_symbol(&self, params: &Value) -> Value {
-        let Some(uri) = uri_of(params) else { return json!([]) };
+        let Some(uri) = uri_of(params) else {
+            return json!([]);
+        };
         let Some(document) = self.documents.get(&uri) else {
             return json!([]);
         };
@@ -959,7 +993,11 @@ fn rule_doc(id: &str) -> Option<String> {
         .profile()
         .map(|profile| profile.to_string())
         .unwrap_or_else(|| "opt-in".to_string());
-    let mut out = format!("{}\n\n- rule: `{}`\n- profile: `{profile}`\n", rule.description(), rule.id());
+    let mut out = format!(
+        "{}\n\n- rule: `{}`\n- profile: `{profile}`\n",
+        rule.description(),
+        rule.id()
+    );
     if !rule.tags().is_empty() {
         let tags: Vec<String> = rule.tags().iter().map(|tag| format!("`{tag}`")).collect();
         out.push_str(&format!("- tags: {}\n", tags.join(", ")));
@@ -1135,7 +1173,10 @@ fn file_name_of(rel_path: &str) -> &str {
 fn is_config_path(rel_path: &str) -> bool {
     matches!(
         file_name_of(rel_path),
-        ".ansible-lint" | ".ansible-lint.yml" | ".ansible-lint.yaml" | "ansible-lint.yml"
+        ".ansible-lint"
+            | ".ansible-lint.yml"
+            | ".ansible-lint.yaml"
+            | "ansible-lint.yml"
             | "ansible-lint.yaml"
     )
 }

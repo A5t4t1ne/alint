@@ -253,7 +253,9 @@ fn collect_tasks<'a>(
 /// is not a task keyword, or the `action:`/`local_action:` forms.
 fn detect_action<'a>(map: &'a [(Node, Node)]) -> Option<Action<'a>> {
     for (key_node, value) in map {
-        let Some(key) = key_node.as_str() else { continue };
+        let Some(key) = key_node.as_str() else {
+            continue;
+        };
 
         if key == "action" || key == "local_action" {
             match &value.value {
@@ -412,11 +414,23 @@ mod tests {
         // No builtin claims these names, so the collection that ships
         // them does not matter — which is the point: the old explicit
         // list only knew about community.general.
-        assert_eq!(short_of("- community.general.pacman:\n    name: x\n"), "pacman");
+        assert_eq!(
+            short_of("- community.general.pacman:\n    name: x\n"),
+            "pacman"
+        );
         assert_eq!(short_of("- kewlfft.aur.pacman:\n    name: x\n"), "pacman");
-        assert_eq!(short_of("- community.general.htpasswd:\n    path: /a\n"), "htpasswd");
-        assert_eq!(short_of("- community.general.ini_file:\n    path: /a\n"), "ini_file");
-        assert_eq!(short_of("- some.vendor.archive:\n    path: /a\n"), "archive");
+        assert_eq!(
+            short_of("- community.general.htpasswd:\n    path: /a\n"),
+            "htpasswd"
+        );
+        assert_eq!(
+            short_of("- community.general.ini_file:\n    path: /a\n"),
+            "ini_file"
+        );
+        assert_eq!(
+            short_of("- some.vendor.archive:\n    path: /a\n"),
+            "archive"
+        );
     }
 
     #[test]
@@ -456,9 +470,6 @@ mod tests {
         // An FQCN is exactly namespace.collection.module; anything else
         // is not one and is not second-guessed.
         assert_eq!(short_of("- two.segments:\n    x: 1\n"), "two.segments");
-        assert_eq!(
-            short_of("- a.b.c.d:\n    x: 1\n"),
-            "a.b.c.d"
-        );
+        assert_eq!(short_of("- a.b.c.d:\n    x: 1\n"), "a.b.c.d");
     }
 }

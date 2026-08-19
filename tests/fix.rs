@@ -124,7 +124,10 @@ fn fqcn_leaves_the_action_form_alone() {
     // `action:` and destroy the task.
     let src = "---\n- name: Action form\n  action:\n    module: copy\n    dest: /b\n";
     let fixed = fix(src).unwrap_or_else(|| src.to_string());
-    assert!(fixed.contains("action:"), "the action keyword was rewritten: {fixed}");
+    assert!(
+        fixed.contains("action:"),
+        "the action keyword was rewritten: {fixed}"
+    );
     assert!(fixed.contains("module: copy"), "{fixed}");
 
     let src = "---\n- name: Local\n  local_action: command echo hi\n  changed_when: false\n";
@@ -181,8 +184,9 @@ fn multi_byte_text_does_not_shift_the_rewrite() {
 
 #[test]
 fn every_document_in_a_multi_document_file_is_fixed() {
-    let fixed = fix("---\n- name: One\n  apt:\n    name: a\n---\n- name: Two\n  yum:\n    name: b\n")
-        .unwrap();
+    let fixed =
+        fix("---\n- name: One\n  apt:\n    name: a\n---\n- name: Two\n  yum:\n    name: b\n")
+            .unwrap();
     assert!(fixed.contains("ansible.builtin.apt:"), "{fixed}");
     assert!(fixed.contains("ansible.builtin.yum:"), "{fixed}");
 }
@@ -209,7 +213,10 @@ fn scratch(name: &str, content: &str) -> std::path::PathBuf {
 
 #[test]
 fn the_binary_rewrites_files_with_fix() {
-    let dir = scratch("write", "---\n- name: Install   \n  apt:\n    name: nginx\n");
+    let dir = scratch(
+        "write",
+        "---\n- name: Install   \n  apt:\n    name: nginx\n",
+    );
     let out = Command::new(env!("CARGO_BIN_EXE_alint"))
         .arg("--fix")
         .arg(&dir)
@@ -252,14 +259,18 @@ fn the_binary_leaves_files_alone_with_diff() {
 
 #[test]
 fn a_clean_tree_needs_no_fixing() {
-    let clean = "---\n- name: Install nginx\n  ansible.builtin.apt:\n    name: nginx\n    state: present\n";
+    let clean =
+        "---\n- name: Install nginx\n  ansible.builtin.apt:\n    name: nginx\n    state: present\n";
     let dir = scratch("clean", clean);
     let out = Command::new(env!("CARGO_BIN_EXE_alint"))
         .args(["--diff", "-q"])
         .arg(&dir)
         .output()
         .expect("failed to run alint");
-    assert_eq!(std::fs::read_to_string(dir.join("roles/web/tasks/main.yml")).unwrap(), clean);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("roles/web/tasks/main.yml")).unwrap(),
+        clean
+    );
     assert!(String::from_utf8_lossy(&out.stdout).is_empty());
     assert_eq!(out.status.code(), Some(0));
     std::fs::remove_dir_all(&dir).ok();

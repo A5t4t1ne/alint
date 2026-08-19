@@ -57,8 +57,14 @@ impl Rule for YamlRule {
                         "Trailing spaces",
                         Some(Fix::replace(
                             "Remove trailing spaces",
-                            Pos { line: line_no, col: start },
-                            Pos { line: line_no, col: last_line_width },
+                            Pos {
+                                line: line_no,
+                                col: start,
+                            },
+                            Pos {
+                                line: line_no,
+                                col: last_line_width,
+                            },
                             &line[trimmed_end.len()..],
                             "",
                         )),
@@ -182,7 +188,8 @@ mod tests {
         let results = lint("roles/r/tasks/main.yml", src);
         assert!(has_rule(&results, "yaml[octal-values]"));
 
-        let src_explicit = "---\n- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0o755\n";
+        let src_explicit =
+            "---\n- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0o755\n";
         let results_explicit = lint("roles/r/tasks/main.yml", src_explicit);
         assert!(has_rule(&results_explicit, "yaml[octal-values]"));
 
@@ -202,7 +209,8 @@ mod tests {
 
         config.yamllint.forbid_implicit_octal = false;
         config.yamllint.forbid_explicit_octal = true;
-        let src_implicit = "---\n- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0755\n";
+        let src_implicit =
+            "---\n- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0755\n";
         let results_implicit = lint_with_config("roles/r/tasks/main.yml", src_implicit, &config);
         assert!(!has_rule(&results_implicit, "yaml[octal-values]"));
     }

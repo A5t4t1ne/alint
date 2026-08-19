@@ -16,8 +16,12 @@ fn is_command_like(short: &str) -> bool {
 /// Characters whose presence in a command line means shell processing is
 /// genuinely required (pipes, redirection, globbing, substitution, ...).
 fn needs_shell(text: &str) -> bool {
-    text.bytes()
-        .any(|b| matches!(b, b'|' | b';' | b'&' | b'<' | b'>' | b'`' | b'$' | b'*' | b'?'))
+    text.bytes().any(|b| {
+        matches!(
+            b,
+            b'|' | b';' | b'&' | b'<' | b'>' | b'`' | b'$' | b'*' | b'?'
+        )
+    })
 }
 
 /// Leading `VAR=value` environment assignments in a command line.
@@ -27,9 +31,7 @@ fn leading_env_assignment(text: &str) -> Option<&str> {
     let name = &first[..eq];
     let valid = !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_');
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     valid.then_some(first)
 }
 
@@ -96,7 +98,9 @@ impl Rule for NoFreeFormRule {
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
-        let Some(free_form) = action.free_form else { return };
+        let Some(free_form) = action.free_form else {
+            return;
+        };
         let short = action.short_module();
 
         if FREE_FORM_OK.contains(&short) {
@@ -156,7 +160,9 @@ impl Rule for CommandInsteadOfShellRule {
         if action.arg("executable").is_some() {
             return;
         }
-        let Some(text) = action.command_text() else { return };
+        let Some(text) = action.command_text() else {
+            return;
+        };
         if !needs_shell(text) {
             ctx.report(
                 "command-instead-of-shell",
@@ -191,7 +197,10 @@ const COMMAND_TO_MODULE: &[(&str, &str)] = &[
     ("pip", "ansible.builtin.pip"),
     ("rpm", "ansible.builtin.yum or ansible.builtin.rpm_key"),
     ("rsync", "ansible.posix.synchronize"),
-    ("sed", "ansible.builtin.template, ansible.builtin.replace or ansible.builtin.lineinfile"),
+    (
+        "sed",
+        "ansible.builtin.template, ansible.builtin.replace or ansible.builtin.lineinfile",
+    ),
     ("service", "ansible.builtin.service"),
     ("supervisorctl", "community.general.supervisorctl"),
     ("svn", "ansible.builtin.subversion"),
@@ -208,17 +217,36 @@ const COMMAND_TO_MODULE: &[(&str, &str)] = &[
 const READ_ONLY_SUBCOMMANDS: &[(&str, &[&str])] = &[
     (
         "git",
-        &["describe", "diff", "log", "ls-files", "ls-remote", "rev-parse", "show", "status"],
+        &[
+            "describe",
+            "diff",
+            "log",
+            "ls-files",
+            "ls-remote",
+            "rev-parse",
+            "show",
+            "status",
+        ],
     ),
     (
         "systemctl",
-        &["cat", "is-active", "is-enabled", "list-units", "show", "status"],
+        &[
+            "cat",
+            "is-active",
+            "is-enabled",
+            "list-units",
+            "show",
+            "status",
+        ],
     ),
     ("service", &["status"]),
     // `-L`/`--list`, `-S`/`--list-rules` and `-C`/`--check` only query
     // firewall state; only rule-changing flags (`-A`, `-I`, `-D`, ...)
     // are what the `ansible.builtin.iptables` module suggestion is for.
-    ("iptables", &["-L", "--list", "-S", "--list-rules", "-C", "--check"]),
+    (
+        "iptables",
+        &["-L", "--list", "-S", "--list-rules", "-C", "--check"],
+    ),
 ];
 
 impl Rule for CommandInsteadOfModuleRule {
@@ -243,8 +271,12 @@ impl Rule for CommandInsteadOfModuleRule {
         if !matches!(action.short_module(), "command" | "shell") {
             return;
         }
-        let Some(text) = action.command_text() else { return };
-        let Some(program) = first_program(text) else { return };
+        let Some(text) = action.command_text() else {
+            return;
+        };
+        let Some(program) = first_program(text) else {
+            return;
+        };
         let Some((_, suggestion)) = COMMAND_TO_MODULE.iter().find(|(cmd, _)| *cmd == program)
         else {
             return;
@@ -298,7 +330,9 @@ impl Rule for InlineEnvVarRule {
         if action.short_module() != "command" {
             return;
         }
-        let Some(text) = action.command_text() else { return };
+        let Some(text) = action.command_text() else {
+            return;
+        };
         if leading_env_assignment(text).is_some() {
             ctx.report(
                 "inline-env-var",
@@ -383,7 +417,9 @@ impl Rule for RiskyShellPipeRule {
         if action.short_module() != "shell" {
             return;
         }
-        let Some(text) = action.command_text() else { return };
+        let Some(text) = action.command_text() else {
+            return;
+        };
         if contains_single_pipe(text) && !has_pipefail_option(text) {
             ctx.report(
                 "risky-shell-pipe",
@@ -479,12 +515,12 @@ mod tests {
 
     #[test]
     fn known_command_suggests_module() {
-        let bad = lint_tasks("- name: T\n  ansible.builtin.command: /usr/bin/curl -o /tmp/x http://e\n");
+        let bad =
+            lint_tasks("- name: T\n  ansible.builtin.command: /usr/bin/curl -o /tmp/x http://e\n");
         assert!(has_rule(&bad, "command-instead-of-module"));
         // Read-only subcommands stay quiet.
-        let ok = lint_tasks(
-            "- name: T\n  ansible.builtin.command: git status\n  changed_when: false\n",
-        );
+        let ok =
+            lint_tasks("- name: T\n  ansible.builtin.command: git status\n  changed_when: false\n");
         assert!(!has_rule(&ok, "command-instead-of-module"));
     }
 
@@ -536,14 +572,18 @@ mod tests {
 
     #[test]
     fn pipe_without_pipefail_is_flagged() {
-        let bad = lint_tasks("- name: T\n  ansible.builtin.shell: cat x | grep y\n  changed_when: false\n");
+        let bad = lint_tasks(
+            "- name: T\n  ansible.builtin.shell: cat x | grep y\n  changed_when: false\n",
+        );
         assert!(has_rule(&bad, "risky-shell-pipe"));
         let ok = lint_tasks(
             "- name: T\n  ansible.builtin.shell: set -o pipefail && cat x | grep y\n  changed_when: false\n",
         );
         assert!(!has_rule(&ok, "risky-shell-pipe"));
         // `||` is not a pipe.
-        let ok2 = lint_tasks("- name: T\n  ansible.builtin.shell: run-thing || true\n  changed_when: false\n");
+        let ok2 = lint_tasks(
+            "- name: T\n  ansible.builtin.shell: run-thing || true\n  changed_when: false\n",
+        );
         assert!(!has_rule(&ok2, "risky-shell-pipe"));
     }
 

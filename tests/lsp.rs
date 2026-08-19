@@ -141,10 +141,7 @@ fn the_binary_serves_a_full_session_over_stdio() {
         .unwrap()
         .read_to_string(&mut stderr)
         .unwrap();
-    assert!(
-        !stderr.contains("panicked"),
-        "server panicked: {stderr}"
-    );
+    assert!(!stderr.contains("panicked"), "server panicked: {stderr}");
 }
 
 #[test]

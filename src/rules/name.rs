@@ -31,22 +31,14 @@ impl Rule for NameRule {
             return;
         }
         match play.get("name") {
-            None => ctx.report(
-                "name[play]",
-                play.node.span,
-                "All plays should be named",
-            ),
+            None => ctx.report("name[play]", play.node.span, "All plays should be named"),
             Some(name) => check_name_quality(name, ctx),
         }
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         match task.get("name") {
-            None => ctx.report(
-                "name[missing]",
-                task.span(),
-                "All tasks should be named",
-            ),
+            None => ctx.report("name[missing]", task.span(), "All tasks should be named"),
             Some(name) => check_name_quality(name, ctx),
         }
     }

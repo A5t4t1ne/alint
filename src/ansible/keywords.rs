@@ -144,10 +144,10 @@ pub fn is_builtin_module(name: &str) -> bool {
 /// variable named e.g. `class` or `import` breaks in ways that are
 /// surprising and hard to diagnose. Used by `var-naming[no-keyword]`.
 pub static PYTHON_KEYWORDS: &[&str] = &[
-    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class",
-    "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
-    "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try",
-    "while", "with", "yield",
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
 ];
 
 /// Ansible's own "magic" variables (facts and loop/inventory context).

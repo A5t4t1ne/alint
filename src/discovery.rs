@@ -29,7 +29,10 @@ pub fn discover(paths: &[PathBuf], excludes: &[String]) -> Vec<Candidate> {
             return;
         }
         if seen.insert(rel.clone()) {
-            out.push(Candidate { path, rel_path: rel });
+            out.push(Candidate {
+                path,
+                rel_path: rel,
+            });
         }
     };
 

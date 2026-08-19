@@ -181,8 +181,7 @@ fn write_json(w: &mut impl Write, violations: &[Violation]) -> io::Result<()> {
             })
         })
         .collect();
-    serde_json::to_writer_pretty(&mut *w, &items)
-        .map_err(io::Error::other)?;
+    serde_json::to_writer_pretty(&mut *w, &items).map_err(io::Error::other)?;
     writeln!(w)
 }
 
@@ -234,8 +233,7 @@ fn write_sarif(w: &mut impl Write, violations: &[Violation]) -> io::Result<()> {
             "results": results,
         }],
     });
-    serde_json::to_writer_pretty(&mut *w, &sarif)
-        .map_err(io::Error::other)?;
+    serde_json::to_writer_pretty(&mut *w, &sarif).map_err(io::Error::other)?;
     writeln!(w)
 }
 

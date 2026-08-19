@@ -40,6 +40,11 @@ pub struct Violation {
 impl Violation {
     /// Sort key giving deterministic output: by file, then position, then rule.
     pub fn sort_key(&self) -> (&str, u32, u32, &str) {
-        (&self.path, self.span.start.line, self.span.start.col, self.rule)
+        (
+            &self.path,
+            self.span.start.line,
+            self.span.start.col,
+            self.rule,
+        )
     }
 }

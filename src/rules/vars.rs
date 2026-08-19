@@ -126,8 +126,14 @@ mod tests {
 
     #[test]
     fn bad_names_in_vars_file() {
-        let bad = lint("group_vars/all.yml", "CamelCase: 1\nwith-dash: 2\nok_name: 3\n");
-        let count = bad.iter().filter(|(id, _)| id == "var-naming[pattern]").count();
+        let bad = lint(
+            "group_vars/all.yml",
+            "CamelCase: 1\nwith-dash: 2\nok_name: 3\n",
+        );
+        let count = bad
+            .iter()
+            .filter(|(id, _)| id == "var-naming[pattern]")
+            .count();
         assert_eq!(count, 2);
     }
 
@@ -141,9 +147,7 @@ mod tests {
             "- name: T\n  ansible.builtin.command: echo hi\n  changed_when: false\n  register: BadResult\n",
         );
         assert!(has_rule(&bad2, "var-naming[pattern]"));
-        let ok = lint_tasks(
-            "- name: T\n  ansible.builtin.set_fact:\n    good_name: 1\n",
-        );
+        let ok = lint_tasks("- name: T\n  ansible.builtin.set_fact:\n    good_name: 1\n");
         assert!(!has_rule(&ok, "var-naming[pattern]"));
     }
 
