@@ -141,7 +141,8 @@ pub fn id_matches(pattern: &str, full_id: &str, base_id: &str, tags: &[&str]) ->
 
 impl Config {
     fn list_matches(list: &[String], full_id: &str, base_id: &str, tags: &[&str]) -> bool {
-        list.iter().any(|pat| id_matches(pat, full_id, base_id, tags))
+        list.iter()
+            .any(|pat| id_matches(pat, full_id, base_id, tags))
     }
 
     pub fn is_skipped(&self, full_id: &str, base_id: &str, tags: &[&str]) -> bool {
@@ -229,8 +230,7 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| ConfigError::Io(path.to_path_buf(), e))?;
+    let text = std::fs::read_to_string(path).map_err(|e| ConfigError::Io(path.to_path_buf(), e))?;
     let parsed =
         parse_str(&text).map_err(|e| ConfigError::Parse(path.to_path_buf(), e.to_string()))?;
     let mut config = Config::default();
@@ -416,7 +416,10 @@ mod tests {
             &["only-builtins".to_string()],
         );
         assert_eq!(config.profile, Some(Profile::Production));
-        assert_eq!(config.skip_list, vec!["yaml".to_string(), "name".to_string()]);
+        assert_eq!(
+            config.skip_list,
+            vec!["yaml".to_string(), "name".to_string()]
+        );
         assert_eq!(config.enable_list, vec!["only-builtins".to_string()]);
     }
 

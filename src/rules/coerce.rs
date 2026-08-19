@@ -103,7 +103,9 @@ mod tests {
 
     #[test]
     fn ansible_boolean_spellings_are_accepted() {
-        for source in ["yes", "'yes'", "\"no\"", "true", "'1'", "0", "1", "on", "off", "N"] {
+        for source in [
+            "yes", "'yes'", "\"no\"", "true", "'1'", "0", "1", "on", "off", "N",
+        ] {
             assert!(
                 uncoercible(ArgType::Bool, &value(source)).is_none(),
                 "{source} should be accepted as a boolean"
@@ -138,7 +140,13 @@ mod tests {
 
     #[test]
     fn permissive_types_are_never_flagged() {
-        for ty in [ArgType::Str, ArgType::Path, ArgType::List, ArgType::Dict, ArgType::Raw] {
+        for ty in [
+            ArgType::Str,
+            ArgType::Path,
+            ArgType::List,
+            ArgType::Dict,
+            ArgType::Raw,
+        ] {
             for source in ["asdf", "3", "true", "[a, b]", "{a: 1}"] {
                 assert!(
                     uncoercible(ty, &value(source)).is_none(),

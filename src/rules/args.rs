@@ -170,10 +170,7 @@ fn check_required(
     // the module's own shorthand for its main parameter. In each case the
     // task text simply does not show what was provided, so requiring
     // anything here would be guessing.
-    if task.get("args").is_some()
-        || task.module_defaults_in_scope
-        || action.free_form.is_some()
-    {
+    if task.get("args").is_some() || task.module_defaults_in_scope || action.free_form.is_some() {
         return;
     }
     let supplied = action.args.and_then(Node::as_map).unwrap_or(&[]);
@@ -270,7 +267,8 @@ mod tests {
         let src = "- name: Upgrade\n  ansible.builtin.apt:\n    upgrade: yes\n";
         assert!(!has_rule(&lint_tasks(src), "args[choice]"));
 
-        let src = "- name: Fetch\n  ansible.builtin.uri:\n    url: http://x\n    follow_redirects: no\n";
+        let src =
+            "- name: Fetch\n  ansible.builtin.uri:\n    url: http://x\n    follow_redirects: no\n";
         assert!(!has_rule(&lint_tasks(src), "args[choice]"));
 
         // Same for numeric choices, which arrive as integers.
@@ -296,7 +294,8 @@ mod tests {
 
     #[test]
     fn an_uncoercible_boolean_is_flagged() {
-        let src = "- name: Install\n  ansible.builtin.apt:\n    name: nginx\n    update_cache: maybe\n";
+        let src =
+            "- name: Install\n  ansible.builtin.apt:\n    name: nginx\n    update_cache: maybe\n";
         assert!(has_rule(&lint_tasks(src), "args[type]"));
     }
 

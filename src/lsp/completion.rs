@@ -98,7 +98,10 @@ pub fn complete(rel_path: &str, content: &str, line: u32, column: u32) -> Option
         return None;
     }
 
-    let lines: Vec<&str> = content.split('\n').map(|l| l.trim_end_matches('\r')).collect();
+    let lines: Vec<&str> = content
+        .split('\n')
+        .map(|l| l.trim_end_matches('\r'))
+        .collect();
     let current = *lines.get(line as usize)?;
     let chars: Vec<char> = current.chars().collect();
     let cursor = (column as usize).min(chars.len());
@@ -594,9 +597,12 @@ mod tests {
     fn an_exact_prefix_outranks_a_substring_match() {
         // Typing `st` must not bury `state:` under
         // `auto_install_module_deps:`, which merely contains "st".
-        let completions =
-            at(TASKS, "---\n- name: T\n  ansible.builtin.apt:\n    st|\n").unwrap();
-        let state = completions.items.iter().find(|i| i.label == "state:").unwrap();
+        let completions = at(TASKS, "---\n- name: T\n  ansible.builtin.apt:\n    st|\n").unwrap();
+        let state = completions
+            .items
+            .iter()
+            .find(|i| i.label == "state:")
+            .unwrap();
         let other = completions
             .items
             .iter()
@@ -623,7 +629,10 @@ mod tests {
     fn a_parameters_choices_complete_as_its_value() {
         let labels = labels("---\n- name: T\n  ansible.builtin.apt:\n    state: pre|\n");
         assert!(labels.contains(&"present".to_string()));
-        assert!(!labels.contains(&"absent".to_string()), "filtered by prefix");
+        assert!(
+            !labels.contains(&"absent".to_string()),
+            "filtered by prefix"
+        );
     }
 
     #[test]

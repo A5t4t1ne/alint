@@ -80,10 +80,7 @@ impl std::fmt::Display for LoadError {
                 f,
                 "document expands to more than {MAX_NODES} nodes (possible alias bomb)"
             ),
-            LoadError::TooDeep => write!(
-                f,
-                "document nesting exceeds {MAX_DEPTH} levels"
-            ),
+            LoadError::TooDeep => write!(f, "document nesting exceeds {MAX_DEPTH} levels"),
         }
     }
 }
@@ -281,8 +278,22 @@ fn expand_merge_keys(entries: Vec<(Node, Node)>) -> Vec<(Node, Node)> {
 fn is_noncanonical_truthy(text: &str) -> bool {
     matches!(
         text,
-        "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON"
-            | "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF"
+        "True"
+            | "TRUE"
+            | "yes"
+            | "Yes"
+            | "YES"
+            | "on"
+            | "On"
+            | "ON"
+            | "False"
+            | "FALSE"
+            | "no"
+            | "No"
+            | "NO"
+            | "off"
+            | "Off"
+            | "OFF"
     )
 }
 
@@ -406,10 +417,7 @@ impl MarkedEventReceiver for Builder {
                     // The parser's MappingStart marker points past the first
                     // key; anchor the span at the first key itself so
                     // task-level diagnostics land where a human would look.
-                    let start = entries
-                        .first()
-                        .map(|(k, _)| k.span.start)
-                        .unwrap_or(start);
+                    let start = entries.first().map(|(k, _)| k.span.start).unwrap_or(start);
                     self.emit(
                         Node {
                             value: Value::Map(entries),
@@ -502,10 +510,7 @@ mod tests {
 
     #[test]
     fn implicit_and_explicit_octal_values_are_reported() {
-        let result = parse_str(
-            "a: 0755\nb: 0o755\nc: '0755'\nd: 8\ne: 018\nf: 010,021\n",
-        )
-        .unwrap();
+        let result = parse_str("a: 0755\nb: 0o755\nc: '0755'\nd: 8\ne: 018\nf: 010,021\n").unwrap();
         let octal: Vec<(&str, OctalKind)> = result
             .warnings
             .iter()
@@ -527,7 +532,10 @@ mod tests {
     #[test]
     fn anchors_and_aliases_resolve() {
         let root = parse_one("base: &b\n  x: 1\nother: *b\n");
-        assert_eq!(root.get("other").unwrap().get("x").unwrap().as_int(), Some(1));
+        assert_eq!(
+            root.get("other").unwrap().get("x").unwrap().as_int(),
+            Some(1)
+        );
     }
 
     #[test]

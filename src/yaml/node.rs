@@ -24,7 +24,10 @@ pub struct Span {
 
 impl Span {
     pub fn point(pos: Pos) -> Self {
-        Span { start: pos, end: pos }
+        Span {
+            start: pos,
+            end: pos,
+        }
     }
 }
 
@@ -110,10 +113,7 @@ impl Node {
     pub fn truthy(&self) -> bool {
         match &self.value {
             Value::Bool(b) => *b,
-            Value::Str(s) => matches!(
-                s.to_ascii_lowercase().as_str(),
-                "true" | "yes" | "on" | "1"
-            ),
+            Value::Str(s) => matches!(s.to_ascii_lowercase().as_str(), "true" | "yes" | "on" | "1"),
             Value::Int(i) => *i != 0,
             _ => false,
         }
@@ -180,7 +180,10 @@ fn parse_int(s: &str) -> Option<i64> {
         i64::from_str_radix(hex, 16).ok()?
     } else if let Some(oct) = body.strip_prefix("0o").or_else(|| body.strip_prefix("0O")) {
         i64::from_str_radix(oct, 8).ok()?
-    } else if body.len() > 1 && body.starts_with('0') && body.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+    } else if body.len() > 1
+        && body.starts_with('0')
+        && body.bytes().all(|b| (b'0'..=b'7').contains(&b))
+    {
         // YAML 1.1 octal, e.g. `mode: 0644`.
         i64::from_str_radix(body, 8).ok()?
     } else if body.bytes().all(|b| b.is_ascii_digit()) {
@@ -198,7 +201,10 @@ mod tests {
     #[test]
     fn plain_scalar_resolution() {
         assert!(matches!(Value::from_plain("yes".into()), Value::Bool(true)));
-        assert!(matches!(Value::from_plain("off".into()), Value::Bool(false)));
+        assert!(matches!(
+            Value::from_plain("off".into()),
+            Value::Bool(false)
+        ));
         assert!(matches!(Value::from_plain("~".into()), Value::Null));
         assert!(matches!(Value::from_plain("42".into()), Value::Int(42)));
         assert!(matches!(Value::from_plain("0644".into()), Value::Int(420)));
@@ -207,7 +213,10 @@ mod tests {
         assert!(matches!(Value::from_plain("1.5".into()), Value::Float(_)));
         // Things that must stay strings.
         assert!(matches!(Value::from_plain("1.2.3".into()), Value::Str(_)));
-        assert!(matches!(Value::from_plain("127.0.0.1".into()), Value::Str(_)));
+        assert!(matches!(
+            Value::from_plain("127.0.0.1".into()),
+            Value::Str(_)
+        ));
         assert!(matches!(Value::from_plain("0755x".into()), Value::Str(_)));
         assert!(matches!(Value::from_plain("yes!".into()), Value::Str(_)));
     }

@@ -56,7 +56,9 @@ impl Rule for IgnoreErrorsRule {
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        let Some(value) = task.get("ignore_errors") else { return };
+        let Some(value) = task.get("ignore_errors") else {
+            return;
+        };
         // Ignoring errors is acceptable when the result is registered and
         // presumably inspected later.
         if value.truthy() && task.get("register").is_none() {
@@ -141,7 +143,10 @@ impl Rule for LatestRule {
             _ => return,
         };
         let pinned = match action.arg(param) {
-            Some(node) => !matches!(node.as_str(), Some("HEAD") | Some("latest") | Some("default")),
+            Some(node) => !matches!(
+                node.as_str(),
+                Some("HEAD") | Some("latest") | Some("default")
+            ),
             None => action.has_param(param),
         };
         if !pinned {
@@ -176,7 +181,9 @@ impl Rule for PartialBecomeRule {
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        let Some((key, _)) = task.entry("become_user") else { return };
+        let Some((key, _)) = task.entry("become_user") else {
+            return;
+        };
         let has_become = task.get("become").is_some() || task.become_inherited;
         if !has_become {
             ctx.report(
@@ -512,7 +519,9 @@ impl Rule for RunOnceRule {
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        let Some((key, value)) = task.entry("run_once") else { return };
+        let Some((key, value)) = task.entry("run_once") else {
+            return;
+        };
         if value.truthy() && task.play_strategy_free {
             ctx.report(
                 "run-once",
@@ -573,7 +582,9 @@ mod tests {
 
     #[test]
     fn local_action_is_flagged() {
-        let bad = lint_tasks("- name: T\n  local_action: ansible.builtin.command echo hi\n  changed_when: false\n");
+        let bad = lint_tasks(
+            "- name: T\n  local_action: ansible.builtin.command echo hi\n  changed_when: false\n",
+        );
         assert!(has_rule(&bad, "deprecated-local-action"));
     }
 
@@ -591,13 +602,11 @@ mod tests {
 
     #[test]
     fn state_latest_is_flagged() {
-        let bad = lint_tasks(
-            "- name: T\n  ansible.builtin.apt:\n    name: nginx\n    state: latest\n",
-        );
+        let bad =
+            lint_tasks("- name: T\n  ansible.builtin.apt:\n    name: nginx\n    state: latest\n");
         assert!(has_rule(&bad, "package-latest"));
-        let ok = lint_tasks(
-            "- name: T\n  ansible.builtin.apt:\n    name: nginx\n    state: present\n",
-        );
+        let ok =
+            lint_tasks("- name: T\n  ansible.builtin.apt:\n    name: nginx\n    state: present\n");
         assert!(!has_rule(&ok, "package-latest"));
     }
 
@@ -625,8 +634,7 @@ mod tests {
     #[test]
     fn unpinned_hg_is_flagged() {
         // `hg` is a community.general module, unlike `git`.
-        let bad =
-            lint_tasks("- name: T\n  community.general.hg:\n    repo: r\n    dest: /d\n");
+        let bad = lint_tasks("- name: T\n  community.general.hg:\n    repo: r\n    dest: /d\n");
         assert!(has_rule(&bad, "latest[hg]"));
         let ok = lint_tasks(
             "- name: T\n  community.general.hg:\n    repo: r\n    dest: /d\n    revision: abc123\n",
@@ -724,8 +732,8 @@ mod tests {
     #[test]
     fn only_builtins_is_opt_in_and_flags_third_party_actions() {
         use crate::config::Config;
-        use crate::runner::lint_source;
         use crate::rules::REGISTRY;
+        use crate::runner::lint_source;
 
         let config = Config {
             enable_list: vec!["only-builtins".into()],

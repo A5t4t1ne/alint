@@ -362,11 +362,7 @@ fn hunks(before: &[&str], after: &[&str]) -> Vec<String> {
 fn edit_script<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<(Op, &'a str)> {
     // Trim the common prefix and suffix first: mechanical fixes touch a
     // handful of lines, so this alone usually reduces the LCS to nothing.
-    let prefix = before
-        .iter()
-        .zip(after)
-        .take_while(|(a, b)| a == b)
-        .count();
+    let prefix = before.iter().zip(after).take_while(|(a, b)| a == b).count();
     let suffix = before[prefix..]
         .iter()
         .rev()
@@ -385,7 +381,11 @@ fn edit_script<'a>(before: &[&'a str], after: &[&'a str]) -> Vec<(Op, &'a str)> 
     } else {
         script.extend(lcs_script(old_middle, new_middle));
     }
-    script.extend(before[before.len() - suffix..].iter().map(|l| (Op::Keep, *l)));
+    script.extend(
+        before[before.len() - suffix..]
+            .iter()
+            .map(|l| (Op::Keep, *l)),
+    );
     script
 }
 
@@ -450,7 +450,13 @@ mod tests {
     #[test]
     fn an_edit_whose_expectation_does_not_match_is_dropped() {
         let content = "- name: T\n";
-        let bad = violation(Some(Fix::replace("x", pos(1, 2), pos(1, 6), "nope", "ZZZZ")));
+        let bad = violation(Some(Fix::replace(
+            "x",
+            pos(1, 2),
+            pos(1, 6),
+            "nope",
+            "ZZZZ",
+        )));
         assert!(apply(content, &[bad]).is_none());
     }
 

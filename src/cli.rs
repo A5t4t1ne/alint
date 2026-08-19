@@ -32,11 +32,21 @@ pub struct Args {
     pub profile: Option<String>,
 
     /// Rules or tags to skip entirely (repeatable, comma-separated)
-    #[arg(short = 'x', long = "skip-list", value_delimiter = ',', value_name = "RULE")]
+    #[arg(
+        short = 'x',
+        long = "skip-list",
+        value_delimiter = ',',
+        value_name = "RULE"
+    )]
     pub skip_list: Vec<String>,
 
     /// Rules or tags to report as warnings instead of errors
-    #[arg(short = 'w', long = "warn-list", value_delimiter = ',', value_name = "RULE")]
+    #[arg(
+        short = 'w',
+        long = "warn-list",
+        value_delimiter = ',',
+        value_name = "RULE"
+    )]
     pub warn_list: Vec<String>,
 
     /// Opt-in rules to enable in addition to the profile

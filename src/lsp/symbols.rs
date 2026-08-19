@@ -42,7 +42,11 @@ impl Symbol {
         // A selection escaping its range makes some clients drop the whole
         // symbol tree, so contain it here once rather than trusting every
         // construction site.
-        let selection = if contains(span, selection) { selection } else { span };
+        let selection = if contains(span, selection) {
+            selection
+        } else {
+            span
+        };
         Symbol {
             name,
             detail: None,
@@ -163,7 +167,10 @@ fn play_name(play: &Node) -> (String, Span) {
     }
     if let Some((key, value)) = play.entry("import_playbook") {
         let target = value.as_str().unwrap_or("?");
-        return (format!("import_playbook: {target}"), merge(key.span, value.span));
+        return (
+            format!("import_playbook: {target}"),
+            merge(key.span, value.span),
+        );
     }
     if let Some((key, value)) = play.entry("hosts") {
         let hosts = scalar_text(Some(value)).unwrap_or_else(|| "?".to_string());
@@ -195,10 +202,12 @@ fn block_symbol(item: &Node, is_handler: bool, section: Option<&str>) -> Symbol 
         ),
         _ => ("block".to_string(), item.span),
     };
-    let mut symbol =
-        Symbol::new(name, kind::NAMESPACE, item.span, selection).with_detail(section.map(str::to_string));
+    let mut symbol = Symbol::new(name, kind::NAMESPACE, item.span, selection)
+        .with_detail(section.map(str::to_string));
     for part in ["block", "rescue", "always"] {
-        let Some(inner) = item.get(part) else { continue };
+        let Some(inner) = item.get(part) else {
+            continue;
+        };
         if part == "block" {
             // The happy path reads better inlined under the block itself.
             task_list(inner, is_handler, section, &mut symbol.children);
@@ -226,7 +235,11 @@ fn task_symbol(item: &Node, is_handler: bool, section: Option<&str>) -> Symbol {
             item.span,
         ),
     };
-    let kind = if is_handler { kind::EVENT } else { kind::FUNCTION };
+    let kind = if is_handler {
+        kind::EVENT
+    } else {
+        kind::FUNCTION
+    };
     let detail = match (module, section) {
         (Some(module), Some(section)) => Some(format!("{module} ({section})")),
         (Some(module), None) => Some(module),
@@ -299,7 +312,11 @@ fn scalar_text(node: Option<&Node>) -> Option<String> {
 
 fn merge(a: Span, b: Span) -> Span {
     Span {
-        start: if before(a.start, b.start) { a.start } else { b.start },
+        start: if before(a.start, b.start) {
+            a.start
+        } else {
+            b.start
+        },
         end: if before(a.end, b.end) { b.end } else { a.end },
     }
 }
@@ -388,7 +405,10 @@ mod tests {
 
     #[test]
     fn vars_files_outline_their_keys() {
-        let symbols = outline_of("group_vars/all.yml", "http_port: 80\nservers:\n  - a\n  - b\n");
+        let symbols = outline_of(
+            "group_vars/all.yml",
+            "http_port: 80\nservers:\n  - a\n  - b\n",
+        );
         assert_eq!(names(&symbols), ["http_port", "servers"]);
         assert_eq!(symbols[0].detail.as_deref(), Some("80"));
         assert_eq!(symbols[1].detail.as_deref(), Some("[2 items]"));
@@ -444,8 +464,14 @@ mod tests {
             );
         }
         // Each task still covers both of its own lines.
-        assert_eq!((symbols[0].span.start.line, symbols[0].span.end.line), (1, 2));
-        assert_eq!((symbols[1].span.start.line, symbols[1].span.end.line), (3, 4));
+        assert_eq!(
+            (symbols[0].span.start.line, symbols[0].span.end.line),
+            (1, 2)
+        );
+        assert_eq!(
+            (symbols[1].span.start.line, symbols[1].span.end.line),
+            (3, 4)
+        );
     }
 
     #[test]

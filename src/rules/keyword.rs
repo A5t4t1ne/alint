@@ -123,7 +123,10 @@ mod tests {
     fn values_ansible_accepts_are_not_flagged() {
         for value in ["true", "false", "yes", "'yes'", "\"no\"", "1", "0", "on"] {
             let src = format!("- name: T\n  ansible.builtin.ping:\n  no_log: {value}\n");
-            assert!(!hit(&src), "no_log: {value} is valid and must not be flagged");
+            assert!(
+                !hit(&src),
+                "no_log: {value} is valid and must not be flagged"
+            );
         }
         assert!(!hit("- name: T\n  ansible.builtin.ping:\n  retries: 3\n"));
         assert!(!hit("- name: T\n  ansible.builtin.ping:\n  retries: '3'\n"));
@@ -148,7 +151,9 @@ mod tests {
     #[test]
     fn string_keywords_are_never_flagged() {
         // `check_type_str` converts anything, so this is not a type error.
-        assert!(!hit("- name: T\n  ansible.builtin.ping:\n  become_user: 1234\n"));
+        assert!(!hit(
+            "- name: T\n  ansible.builtin.ping:\n  become_user: 1234\n"
+        ));
     }
 
     #[test]

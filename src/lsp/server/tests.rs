@@ -101,7 +101,10 @@ fn handshake_advertises_the_implemented_capabilities() {
 #[test]
 fn requests_before_initialize_are_refused() {
     let sent = session(&[request(1, "textDocument/hover", json!({}))]);
-    assert_eq!(reply_to(&sent, 1)["error"]["code"], json!(SERVER_NOT_INITIALIZED));
+    assert_eq!(
+        reply_to(&sent, 1)["error"]["code"],
+        json!(SERVER_NOT_INITIALIZED)
+    );
 }
 
 #[test]
@@ -124,12 +127,19 @@ fn unknown_requests_get_method_not_found_and_notifications_are_ignored() {
 #[test]
 fn shutdown_then_exit_is_a_clean_session() {
     let mut input = Vec::new();
-    for message in [initialize(), request(2, "shutdown", Value::Null), notification("exit", Value::Null)] {
+    for message in [
+        initialize(),
+        request(2, "shutdown", Value::Null),
+        notification("exit", Value::Null),
+    ] {
         write_message(&mut input, &message).unwrap();
     }
     let mut output = Vec::new();
     let mut server = Server::new(&mut output);
-    assert_eq!(server.serve(&mut io::BufReader::new(&input[..])).unwrap(), 0);
+    assert_eq!(
+        server.serve(&mut io::BufReader::new(&input[..])).unwrap(),
+        0
+    );
 }
 
 #[test]
@@ -138,7 +148,10 @@ fn stream_ending_without_shutdown_reports_a_failure_code() {
     write_message(&mut input, &initialize()).unwrap();
     let mut output = Vec::new();
     let mut server = Server::new(&mut output);
-    assert_eq!(server.serve(&mut io::BufReader::new(&input[..])).unwrap(), 1);
+    assert_eq!(
+        server.serve(&mut io::BufReader::new(&input[..])).unwrap(),
+        1
+    );
 }
 
 #[test]
@@ -168,7 +181,10 @@ fn a_malformed_message_does_not_end_the_session() {
 
 #[test]
 fn opening_a_buffer_publishes_diagnostics() {
-    let sent = session(&[initialize(), did_open(URI, "---\n- ansible.builtin.ping:\n")]);
+    let sent = session(&[
+        initialize(),
+        did_open(URI, "---\n- ansible.builtin.ping:\n"),
+    ]);
     let diagnostics = diagnostics_for(&sent, URI);
     assert!(rules_in(&diagnostics).contains(&"name[missing]".to_string()));
     assert_eq!(diagnostics[0]["source"], json!("alint"));
@@ -272,7 +288,10 @@ fn columns_account_for_multi_unit_characters() {
     let line: &str = "- name: Deploy 🎉  ";
     let chars_before_spaces = line.trim_end().chars().count() as u64;
     let utf16_before_spaces = line.trim_end().encode_utf16().count() as u64;
-    assert_ne!(chars_before_spaces, utf16_before_spaces, "test needs a multi-unit char");
+    assert_ne!(
+        chars_before_spaces, utf16_before_spaces,
+        "test needs a multi-unit char"
+    );
     assert_eq!(
         trailing["range"]["start"]["character"].as_u64().unwrap(),
         utf16_before_spaces
@@ -324,7 +343,10 @@ fn code_action(uri: &str, line: u32) -> Value {
 }
 
 fn actions_of(sent: &[Value]) -> Vec<Value> {
-    reply_to(sent, 9)["result"].as_array().cloned().unwrap_or_default()
+    reply_to(sent, 9)["result"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn edit_of(action: &Value, uri: &str) -> (Value, String) {
@@ -364,7 +386,10 @@ fn quick_fixes_suppress_a_rule_and_the_result_is_clean() {
     assert_eq!(specific["kind"], json!("quickfix"));
 
     let fixed = apply(text, specific, URI);
-    assert_eq!(fixed, "---\n- ansible.builtin.ping:  # noqa: name[missing]\n");
+    assert_eq!(
+        fixed,
+        "---\n- ansible.builtin.ping:  # noqa: name[missing]\n"
+    );
 
     // The real proof: re-linting the edited buffer no longer reports it.
     let after = session(&[initialize(), did_open(URI, &fixed)]);
@@ -418,9 +443,9 @@ fn a_repair_is_withheld_when_it_cannot_be_verified() {
     let text = "---\n- name: T\n  action:\n    module: copy\n    dest: /b\n";
     let sent = session(&[initialize(), did_open(URI, text), code_action(URI, 2)]);
     assert!(
-        actions_of(&sent)
-            .iter()
-            .all(|a| a["title"].as_str().is_some_and(|t| t.starts_with("Suppress"))),
+        actions_of(&sent).iter().all(|a| a["title"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("Suppress"))),
         "a rewrite was offered for the action form"
     );
 }
@@ -492,7 +517,10 @@ fn suppression_absorbs_trailing_whitespace_rather_than_adding_to_it() {
         .find(|a| a["title"] == json!("Suppress name[missing] on this line"))
         .unwrap();
     let fixed = apply(text, &action, URI);
-    assert_eq!(fixed, "---\n- ansible.builtin.ping:  # noqa: name[missing]\n");
+    assert_eq!(
+        fixed,
+        "---\n- ansible.builtin.ping:  # noqa: name[missing]\n"
+    );
     // ...and the fix therefore does not introduce a new finding.
     let after = session(&[initialize(), did_open(URI, &fixed)]);
     assert!(!rules_in(&diagnostics_for(&after, URI)).contains(&"yaml[trailing-spaces]".to_string()));
@@ -565,7 +593,10 @@ fn hovering_a_finding_explains_its_rule() {
 fn hovering_a_noqa_rule_id_explains_it() {
     let sent = session(&[
         initialize(),
-        did_open(URI, "---\n- name: T\n  ansible.builtin.ping:  # noqa: fqcn\n"),
+        did_open(
+            URI,
+            "---\n- name: T\n  ansible.builtin.ping:  # noqa: fqcn\n",
+        ),
         hover(URI, 2, 33),
     ]);
     let text = hover_text(&sent).expect("expected hover content");
@@ -591,7 +622,11 @@ fn hovering_an_ordinary_yaml_key_offers_nothing() {
 fn hovering_a_rule_id_in_a_config_file_explains_it() {
     let config_uri = "file:///work/.ansible-lint";
     let sent = session(&[
-        request(1, "initialize", json!({ "rootUri": "file:///work", "capabilities": {} })),
+        request(
+            1,
+            "initialize",
+            json!({ "rootUri": "file:///work", "capabilities": {} }),
+        ),
         did_open(config_uri, "skip_list:\n  - no-changed-when\n"),
         hover(config_uri, 1, 6),
     ]);
@@ -752,7 +787,8 @@ fn encoding_negotiation_prefers_the_cheapest_offered() {
     let utf16_only = json!({ "capabilities": {} });
     assert_eq!(negotiate_encoding(&utf16_only), PositionEncoding::Utf16);
 
-    let offers = |list: Value| json!({ "capabilities": { "general": { "positionEncodings": list } } });
+    let offers =
+        |list: Value| json!({ "capabilities": { "general": { "positionEncodings": list } } });
     assert_eq!(
         negotiate_encoding(&offers(json!(["utf-16"]))),
         PositionEncoding::Utf16
