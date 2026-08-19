@@ -1,17 +1,24 @@
 # The toolchain this project builds with.
 #
-# Pinned exactly rather than tracking `stable` so every machine — and any
-# future CI job — compiles with the same rustc and the same clippy. A new
-# stable can introduce lints that turn a clean build into a failing one,
-# and in a project shared across machines that should not happen on one
-# and not another.
+# `stable` rather than an exact version: there are no nightly features
+# here and no reason to freeze a compiler, so tracking stable keeps clippy
+# current and avoids forcing some specific release onto every machine.
 #
-# Bumping this is a deliberate act: run `cargo test` and
-# `cargo clippy --all-targets` before changing it.
+# The trade is that two machines can be on different stables, so a newly
+# added lint can fail the build on one before the other. If that becomes
+# annoying, name an exact version here — and change `.tool-versions` to
+# match, or the two will disagree.
 #
-# NOTE: this file is a rustup feature. If Rust is managed some other way
-# (asdf, a distro package, Nix), rustup never runs and this file is
-# ignored — the `.tool-versions` beside it pins the same version for asdf.
+# The `components` line is what makes `cargo fmt` and `cargo clippy`
+# available everywhere, which matters because the generated spec tables
+# are formatted by rustfmt (see tools/gen-argspecs.py) and would otherwise
+# drift from what `cargo fmt` produces.
+#
+# NOTE: this file is a rustup feature. Where Rust comes from asdf, a
+# distro package or Nix, rustup never runs and this file is ignored. The
+# `.tool-versions` beside it is the asdf equivalent — but asdf has no way
+# to express "stable", so it names a concrete known-good version instead.
+# It is a floor, not a match for whatever rustup resolves `stable` to.
 #
 # This is *not* the same thing as `rust-version` in Cargo.toml. That
 # declares the oldest compiler the crate claims to support; this says
