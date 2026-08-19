@@ -13,11 +13,20 @@ No workflow at all. With 237 tests and a *generated* source file, this is
 the biggest structural hole in the project. A first workflow wants four
 jobs:
 
-- `cargo test` + `cargo clippy -- -D warnings` + `cargo fmt --check`
-- **argspecs drift check**: re-run `tools/gen-argspecs.py` against a
-  pinned ansible-core and fail on a diff. Nothing currently notices when
-  a new ansible-core adds modules or parameters, so `args` silently
-  decays. This is the job that matters most.
+- `cargo test` + `cargo clippy --all-targets -- -D warnings` +
+  `cargo fmt --check`. All three pass as of the formatting pass, so this
+  job starts green rather than needing a cleanup first.
+- **Spec drift check**: re-run `tools/gen-argspecs.py` and
+  `tools/gen-keyword-types.py` against a pinned ansible-core and fail on
+  a diff. Nothing currently notices when a new ansible-core adds modules,
+  parameters or keywords, so `args` and `keyword` silently decay. This is
+  the job that matters most.
+
+  Both generators pipe their output through `rustfmt --edition 2021` so
+  the committed tables match what `cargo fmt` produces. That coupling is
+  deliberate and load-bearing: without it, `cargo fmt` would reformat the
+  generated files and this drift check would then fail against a file
+  nobody edited. Keep it if either generator is ever rewritten.
 - **MSRV check** against the declared `rust-version = "1.75"`, which is
   still unverified. The build toolchain is now pinned
   (`rust-toolchain.toml` / `.tool-versions`, both at 1.95.0), but that

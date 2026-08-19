@@ -44,11 +44,14 @@ cargo install --git https://codeberg.org/A5t4t1ne/alint   # from anywhere
 `--force` when reinstalling, since the version number alone will not tell
 cargo that anything changed.
 
-The toolchain is pinned to a single version so every machine builds with
-the same compiler and the same clippy — in `rust-toolchain.toml` for
-rustup, and in `.tool-versions` for asdf. Note that `rust-version` in
-`Cargo.toml` is a different claim (the oldest compiler supported) and is
-not currently verified by anything.
+`rust-toolchain.toml` tracks `stable` and pulls in `rustfmt` and
+`clippy`, so a fresh checkout has the tooling the project expects.
+`.tool-versions` is the asdf equivalent, naming a concrete version
+because asdf cannot express "stable" — treat it as a known-good floor
+rather than a match for whatever rustup resolves.
+
+Note that `rust-version` in `Cargo.toml` is a third, different claim (the
+oldest compiler supported) and is not currently verified by anything.
 
 ## Usage
 
