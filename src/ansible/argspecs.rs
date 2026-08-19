@@ -1078,7 +1078,9 @@ pub static MODULES: &[ModuleSpec] = &[
                 ty: ArgType::Str,
                 required: false,
                 aliases: &[],
-                choices: &["annually", "daily", "hourly", "monthly", "reboot", "weekly", "yearly"],
+                choices: &[
+                    "annually", "daily", "hourly", "monthly", "reboot", "weekly", "yearly",
+                ],
             },
             Param {
                 name: "state",
@@ -1321,7 +1323,18 @@ pub static MODULES: &[ModuleSpec] = &[
                 ty: ArgType::Str,
                 required: false,
                 aliases: &[],
-                choices: &["boolean", "error", "multiselect", "note", "password", "seen", "select", "string", "text", "title"],
+                choices: &[
+                    "boolean",
+                    "error",
+                    "multiselect",
+                    "note",
+                    "password",
+                    "seen",
+                    "select",
+                    "string",
+                    "text",
+                    "title",
+                ],
             },
         ],
     },
@@ -1876,15 +1889,13 @@ pub static MODULES: &[ModuleSpec] = &[
     ModuleSpec {
         name: "fail",
         arbitrary_params: false,
-        params: &[
-            Param {
-                name: "msg",
-                ty: ArgType::Str,
-                required: false,
-                aliases: &[],
-                choices: &[],
-            },
-        ],
+        params: &[Param {
+            name: "msg",
+            ty: ArgType::Str,
+            required: false,
+            aliases: &[],
+            choices: &[],
+        }],
     },
     ModuleSpec {
         name: "fetch",
@@ -2215,15 +2226,13 @@ pub static MODULES: &[ModuleSpec] = &[
     ModuleSpec {
         name: "gather_facts",
         arbitrary_params: false,
-        params: &[
-            Param {
-                name: "parallel",
-                ty: ArgType::Bool,
-                required: false,
-                aliases: &[],
-                choices: &[],
-            },
-        ],
+        params: &[Param {
+            name: "parallel",
+            ty: ArgType::Bool,
+            required: false,
+            aliases: &[],
+            choices: &[],
+        }],
     },
     ModuleSpec {
         name: "get_url",
@@ -2768,7 +2777,10 @@ pub static MODULES: &[ModuleSpec] = &[
                 ty: ArgType::Str,
                 required: false,
                 aliases: &[],
-                choices: &["alpine", "debian", "freebsd", "generic", "macos", "macosx", "darwin", "openbsd", "openrc", "redhat", "sles", "solaris", "systemd"],
+                choices: &[
+                    "alpine", "debian", "freebsd", "generic", "macos", "macosx", "darwin",
+                    "openbsd", "openrc", "redhat", "sles", "solaris", "systemd",
+                ],
             },
         ],
     },
@@ -2842,15 +2854,13 @@ pub static MODULES: &[ModuleSpec] = &[
     ModuleSpec {
         name: "import_tasks",
         arbitrary_params: false,
-        params: &[
-            Param {
-                name: "file",
-                ty: ArgType::Str,
-                required: false,
-                aliases: &[],
-                choices: &[],
-            },
-        ],
+        params: &[Param {
+            name: "file",
+            ty: ArgType::Str,
+            required: false,
+            aliases: &[],
+            choices: &[],
+        }],
     },
     ModuleSpec {
         name: "include_role",
@@ -3166,7 +3176,10 @@ pub static MODULES: &[ModuleSpec] = &[
                 ty: ArgType::Str,
                 required: false,
                 aliases: &[],
-                choices: &["0", "1", "2", "3", "4", "5", "6", "7", "emerg", "alert", "crit", "error", "warning", "notice", "info", "debug"],
+                choices: &[
+                    "0", "1", "2", "3", "4", "5", "6", "7", "emerg", "alert", "crit", "error",
+                    "warning", "notice", "info", "debug",
+                ],
             },
             Param {
                 name: "log_prefix",
@@ -3642,7 +3655,23 @@ pub static MODULES: &[ModuleSpec] = &[
                 ty: ArgType::List,
                 required: false,
                 aliases: &[],
-                choices: &["apk", "apt", "auto", "dnf", "dnf5", "openbsd_pkg", "pacman", "pkg", "pkg5", "pkg_info", "pkgng", "portage", "rpm", "yum", "zypper"],
+                choices: &[
+                    "apk",
+                    "apt",
+                    "auto",
+                    "dnf",
+                    "dnf5",
+                    "openbsd_pkg",
+                    "pacman",
+                    "pkg",
+                    "pkg5",
+                    "pkg_info",
+                    "pkgng",
+                    "portage",
+                    "rpm",
+                    "yum",
+                    "zypper",
+                ],
             },
             Param {
                 name: "strategy",
@@ -3690,15 +3719,13 @@ pub static MODULES: &[ModuleSpec] = &[
     ModuleSpec {
         name: "ping",
         arbitrary_params: false,
-        params: &[
-            Param {
-                name: "data",
-                ty: ArgType::Str,
-                required: false,
-                aliases: &[],
-                choices: &[],
-            },
-        ],
+        params: &[Param {
+            name: "data",
+            ty: ArgType::Str,
+            required: false,
+            aliases: &[],
+            choices: &[],
+        }],
     },
     ModuleSpec {
         name: "pip",
@@ -3807,15 +3834,13 @@ pub static MODULES: &[ModuleSpec] = &[
     ModuleSpec {
         name: "raw",
         arbitrary_params: false,
-        params: &[
-            Param {
-                name: "executable",
-                ty: ArgType::Raw,
-                required: false,
-                aliases: &[],
-                choices: &[],
-            },
-        ],
+        params: &[Param {
+            name: "executable",
+            ty: ArgType::Raw,
+            required: false,
+            aliases: &[],
+            choices: &[],
+        }],
     },
     ModuleSpec {
         name: "reboot",
@@ -4156,15 +4181,13 @@ pub static MODULES: &[ModuleSpec] = &[
     ModuleSpec {
         name: "set_fact",
         arbitrary_params: true,
-        params: &[
-            Param {
-                name: "cacheable",
-                ty: ArgType::Bool,
-                required: false,
-                aliases: &[],
-                choices: &[],
-            },
-        ],
+        params: &[Param {
+            name: "cacheable",
+            ty: ArgType::Bool,
+            required: false,
+            aliases: &[],
+            choices: &[],
+        }],
     },
     ModuleSpec {
         name: "set_stats",
@@ -5915,7 +5938,12 @@ pub static MODULES: &[ModuleSpec] = &[
                 ty: ArgType::Str,
                 required: false,
                 aliases: &[],
-                choices: &["never", "read-only:past", "read-only:present", "read-only:future"],
+                choices: &[
+                    "never",
+                    "read-only:past",
+                    "read-only:present",
+                    "read-only:future",
+                ],
             },
             Param {
                 name: "metalink",

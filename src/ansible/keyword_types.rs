@@ -398,7 +398,10 @@ mod tests {
     fn the_checkable_keywords_carry_their_types() {
         assert_eq!(keyword("no_log").expect("no_log").ty, ArgType::Bool);
         assert_eq!(keyword("check_mode").expect("check_mode").ty, ArgType::Bool);
-        assert_eq!(keyword("ignore_errors").expect("ignore_errors").ty, ArgType::Bool);
+        assert_eq!(
+            keyword("ignore_errors").expect("ignore_errors").ty,
+            ArgType::Bool
+        );
         assert_eq!(keyword("retries").expect("retries").ty, ArgType::Int);
         assert_eq!(keyword("delay").expect("delay").ty, ArgType::Float);
     }

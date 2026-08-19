@@ -76,7 +76,8 @@ def main():
 
 
 def emit(keywords, version):
-    out = sys.stdout.write
+    buf = []
+    out = buf.append
     checkable = sum(1 for k in keywords if k["ty"] in ("Bool", "Int", "Float"))
 
     out(f'''//! Types of the play and task keywords.
@@ -178,6 +179,32 @@ mod tests {
     }
 }
 ''')
+
+    sys.stdout.write(rustfmt("".join(buf)))
+
+
+def rustfmt(source):
+    """Format generated Rust exactly as `cargo fmt` would.
+
+    Without this the committed file is unformatted, so `cargo fmt` would
+    rewrite it and the regenerate-and-diff drift check would then fail
+    against a file nobody edited. The edition must match Cargo.toml's or
+    rustfmt makes different choices.
+    """
+    result = subprocess.run(
+        ["rustfmt", "--edition", "2021", "--emit", "stdout"],
+        input=source,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        sys.exit(
+            "rustfmt failed; the generated file would not match `cargo fmt`:\n"
+            + result.stderr
+        )
+    # `--emit stdout` prefixes a `stdin:` banner line.
+    body = result.stdout
+    return body.split("\n", 1)[1] if body.startswith("stdin:") else body
 
 
 if __name__ == "__main__":

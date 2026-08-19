@@ -104,7 +104,8 @@ def main():
 
 def emit(modules, version):
     param_count = sum(len(m["params"]) for m in modules)
-    out = sys.stdout.write
+    buf = []
+    out = buf.append
 
     out(f'''//! Argument specifications for the `ansible.builtin` modules.
 //!
@@ -257,6 +258,32 @@ mod tests {
     }
 }
 ''')
+
+    sys.stdout.write(rustfmt("".join(buf)))
+
+
+def rustfmt(source):
+    """Format generated Rust exactly as `cargo fmt` would.
+
+    Without this the committed file is unformatted, so `cargo fmt` would
+    rewrite it and the regenerate-and-diff drift check would then fail
+    against a file nobody edited. The edition must match Cargo.toml's or
+    rustfmt makes different choices.
+    """
+    result = subprocess.run(
+        ["rustfmt", "--edition", "2021", "--emit", "stdout"],
+        input=source,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        sys.exit(
+            "rustfmt failed; the generated file would not match `cargo fmt`:\n"
+            + result.stderr
+        )
+    # `--emit stdout` prefixes a `stdin:` banner line.
+    body = result.stdout
+    return body.split("\n", 1)[1] if body.startswith("stdin:") else body
 
 
 if __name__ == "__main__":
