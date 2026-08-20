@@ -44,6 +44,11 @@ const DIRTY: &[&str] = &[
     "---\n- name: One\n  apt:\n    name: a\n---\n- name: Two\n  yum:\n    name: b\n",
     // Unicode, so column arithmetic is exercised against multi-byte text.
     "---\n- name: Café 🎉\n  apt:\n    name: nginx\n",
+    // Blank lines at the end, at the start, and a file that is nothing
+    // else — the last one has no line to anchor a deletion against.
+    "---\n- name: Blank tail\n  ansible.builtin.ping:\n\n\n",
+    "\n\n---\n- name: Blank head\n  ansible.builtin.ping:\n",
+    "\n\n\n",
     // Not valid YAML: must be left completely alone.
     "---\n- name: Broken\n  foo: [unclosed\n",
     "",
@@ -139,6 +144,20 @@ fn fqcn_leaves_the_action_form_alone() {
 fn trailing_spaces_are_removed_without_touching_content() {
     let fixed = fix("---\n- name: T   \n  ansible.builtin.ping:  \n").unwrap();
     assert_eq!(fixed, "---\n- name: T\n  ansible.builtin.ping:\n");
+}
+
+#[test]
+fn surplus_blank_lines_are_removed() {
+    let fixed = fix("---\n- name: T\n  ansible.builtin.ping:\n\n\n").unwrap();
+    assert_eq!(fixed, "---\n- name: T\n  ansible.builtin.ping:\n");
+}
+
+#[test]
+fn blank_lines_within_the_limit_are_left_alone() {
+    // Two blank lines in the body are allowed, so this file has nothing
+    // to fix and must come back untouched.
+    let src = "---\na: 1\n\n\nb: 2\n";
+    assert!(fix(src).is_none(), "something was rewritten unbidden");
 }
 
 #[test]

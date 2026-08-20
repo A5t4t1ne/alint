@@ -100,6 +100,7 @@ when something would change).
 | `yaml[trailing-spaces]` | delete the trailing whitespace |
 | `yaml[new-line-at-end-of-file]` | append the missing newline |
 | `yaml[document-start]` | insert `---` |
+| `yaml[empty-lines]` | delete the surplus blank lines |
 
 Everything else is left alone on purpose. Knowing a task should be named
 says nothing about what to name it, and `risky-file-permissions` cannot
@@ -150,6 +151,8 @@ skip_list:
 warn_list:
   - no-changed-when
 enable_list: []
+supported_ansible_also:  # extra ansible-core branches meta-runtime accepts
+  - "2.20."
 ```
 
 Unknown keys are ignored, so a config shared with ansible-lint keeps
@@ -265,7 +268,7 @@ LSP settings, so there is nothing to configure client-side; saving
 
 | Rule | Variants / notes |
 |---|---|
-| `yaml` | `key-duplicates`, `truthy` (non-canonical `yes`/`On`/`False`/...), `alias-unresolved`, `trailing-spaces`, `document-start`, `new-line-at-end-of-file`, `line-length` |
+| `yaml` | `key-duplicates`, `truthy` (non-canonical `yes`/`On`/`False`/...), `alias-unresolved`, `trailing-spaces`, `document-start`, `new-line-at-end-of-file`, `line-length`, `empty-lines` |
 | `name` | `play`, `missing`, `casing`, `template` |
 | `fqcn` | `action-core` (builtin + `ansible.legacy.`), `action` |
 | `no-free-form` | flags k=v smuggled into free-form; non-command modules always |
@@ -288,9 +291,11 @@ LSP settings, so there is nothing to configure client-side; saving
 | `no-handler` | `when:` on `.changed`/`is changed` outside a handlers file |
 | `run-once` | `run_once` combined with `strategy: free` |
 | `jinja` | `spacing` — `{{var}}` vs `{{ var }}` |
-| `var-naming` | `pattern`, `no-keyword` (Python keywords), `no-reserved` (Ansible magic vars) — vars files, play/task vars, `set_fact`, `register` |
+| `var-naming` | `pattern`, `no-keyword` (Python keywords), `no-reserved` (Ansible magic vars), `no-role-prefix` — vars files, play/task vars, `roles:` entries, `set_fact`, `register` |
 | `args` | `unknown`, `choice`, `type`, `missing` — checked against a vendored `ansible.builtin` argument-spec table |
 | `keyword` | `type` — play/task keywords (`no_log`, `check_mode`, `retries`…) against their declared types |
+| `galaxy` | `tags`, `tags-format`, `tags-length`, `tags-count`, `no-changelog`, `version-missing`, `no-runtime`, `no-repository`, `no-license`, `invalid-dependency-version` — a collection's `galaxy.yml` |
+| `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
 | `only-builtins` | **opt-in** — restrict actions to `ansible.builtin`/`ansible.legacy` |
 
 Plus `load-failure` for unreadable/unparseable files.
@@ -466,8 +471,26 @@ four guards.
 
 ## Deliberate divergences from ansible-lint
 
-- Rules that require executing Python at lint time (`syntax-check` via
-  ansible-core, galaxy/collection metadata) are out of scope.
+- Rules that require executing Python at lint time are out of scope:
+  `syntax-check` (which runs ansible-core) and `schema[*]` (which
+  validates against upstream's bundled JSON schemas). `galaxy` and
+  `meta-runtime` *are* implemented — those read the metadata directly and
+  need nothing installed.
+- `galaxy[no-changelog]` and `galaxy[no-runtime]` are statements about a
+  collection's layout rather than its text, so they need a directory to
+  look at. On the command line they always have one. In the language
+  server they have one whenever the buffer is a saved file; for anything
+  else they stay silent rather than report a missing file that may exist.
+- `meta-runtime[unsupported-version]` matches `requires_ansible` against
+  a hard-coded list of ansible-core branches, exactly as upstream does —
+  including upstream's substring match on `"2.19."` *with* the trailing
+  dot, so `>=2.19` is reported and `>=2.19.0` is not. Add branches with
+  `supported_ansible_also` in `.ansible-lint` rather than waiting for a
+  release.
+- `var-naming[no-role-prefix]` reads the role name from the path
+  (`roles/<name>/...`). Upstream additionally checks that the directory
+  really holds a role; alint does not stat the filesystem for this, so a
+  non-role directory called `roles/something/` would be treated as one.
 - `args` covers upstream's `args[module]` for `ansible.builtin` only, and
   splits it into four variants (`unknown`, `choice`, `type`, `missing`)
   so each can be skipped independently. Upstream validates against every
@@ -481,8 +504,8 @@ four guards.
 - Vault-encrypted files are skipped silently (upstream needs a vault
   password to do better; we never will at lint time).
 - Most yamllint checks beyond the ones listed above (indentation,
-  comment-spacing, octal-values, ...) are not implemented; run yamllint
-  alongside if you need full parity.
+  comment-spacing, brackets/braces spacing, ...) are not implemented; run
+  yamllint alongside if you need full parity.
 - `run-once` is our own approximation of upstream's rule: it flags
   `run_once` specifically combined with `strategy: free`, rather than
   upstream's broader heuristic.
@@ -501,6 +524,10 @@ Worth knowing before you rely on it:
 - **`args` covers `ansible.builtin` only**, from a table generated at
   ansible-core 2.21.2. Other collections are never checked, and nothing
   currently detects that the table has gone stale.
+- **`meta-runtime`'s supported-version list ages.** It names
+  ansible-core branches literally, so it goes stale the moment upstream
+  retires one. `supported_ansible_also` is the escape hatch until the
+  list is updated.
 - **No stdin input**, so `pre-commit` and editor pipelines have to go
   through real files.
 - **`.yamllint`'s `extends:` is not resolved**; the bundled ansible-lint
@@ -514,10 +541,10 @@ Worth knowing before you rely on it:
 short version, in order of leverage:
 
 **Infrastructure.** There is no CI yet, which matters most for
-`argspecs.rs`: it is generated, and nothing detects drift when a new
-ansible-core adds modules or parameters. A `LICENSE` file is also missing
-despite `Cargo.toml` declaring MIT, and the performance claims above have
-no benchmark backing them.
+`argspecs.rs` and `keyword_types.rs`: both are generated, and nothing
+detects drift when a new ansible-core adds modules, parameters or
+keywords. The performance claims above also have no benchmark backing
+them.
 
 **Editor experience.** Advertising `source.fixAll` would give "fix all
 alint issues on save" in every editor for very little code, since

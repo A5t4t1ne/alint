@@ -7,5 +7,5 @@ pub mod keyword_types;
 pub mod keywords;
 pub mod task;
 
-pub use file::{classify, FileKind, LintFile};
+pub use file::{classify, role_of, FileKind, LintFile, Workspace};
 pub use task::{plays, tasks, Action, Play, Task};

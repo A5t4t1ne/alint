@@ -130,6 +130,25 @@ impl Document {
         decode_col(self.line(line0), column, encoding)
     }
 
+    /// Byte offset of a char column on a line, for checking an edit's
+    /// range against the buffer before it is offered. `None` when the
+    /// position does not exist; a column exactly at the end of a line is
+    /// a valid insertion point and does. Mirrors the applier's own
+    /// resolution in [`crate::fix`] so the server and `--fix` agree on
+    /// which edits are applicable.
+    pub fn offset(&self, line0: u32, char_col: u32) -> Option<usize> {
+        let &start = self.line_starts.get(line0 as usize)?;
+        let text = self.line(line0);
+        let mut offset = start;
+        for (column, c) in text.chars().enumerate() {
+            if column == char_col as usize {
+                return Some(offset);
+            }
+            offset += c.len_utf8();
+        }
+        (char_col as usize == text.chars().count()).then_some(offset)
+    }
+
     /// LSP column just past the end of a line — the insertion point for an
     /// appended `# noqa` comment.
     pub fn line_end_col(&self, line0: u32, encoding: PositionEncoding) -> u32 {

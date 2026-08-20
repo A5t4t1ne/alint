@@ -18,8 +18,10 @@ mod args;
 mod coerce;
 mod commands;
 mod fqcn;
+mod galaxy;
 mod jinja;
 mod keyword;
+mod meta;
 mod misc;
 mod name;
 mod permissions;
@@ -154,6 +156,8 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &vars::VarNamingRule,
     &args::ArgsRule,
     &keyword::KeywordRule,
+    &galaxy::GalaxyRule,
+    &meta::MetaRuntimeRule,
 ];
 
 /// Rules active under the given profile/enable_list selection.

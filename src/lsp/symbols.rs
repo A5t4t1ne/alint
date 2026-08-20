@@ -83,7 +83,11 @@ pub fn outline(rel_path: &str, docs: &[Node]) -> Vec<Symbol> {
             FileKind::Tasks => task_list(root, false, None, &mut out),
             FileKind::Handlers => task_list(root, true, None, &mut out),
             FileKind::Vars => out.extend(variables(root)),
-            FileKind::Meta | FileKind::Requirements | FileKind::Unknown => {}
+            FileKind::Meta
+            | FileKind::MetaRuntime
+            | FileKind::Galaxy
+            | FileKind::Requirements
+            | FileKind::Unknown => {}
         }
     }
     tighten(&mut out, None);

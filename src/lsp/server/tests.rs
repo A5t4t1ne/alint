@@ -359,18 +359,25 @@ fn edit_of(action: &Value, uri: &str) -> (Value, String) {
 
 /// Apply an action's edit to `text` so the result can be asserted on
 /// directly — the only way to be sure a quick fix produces valid YAML.
+/// Ranges may span lines: removing surplus blank lines does.
 fn apply(text: &str, action: &Value, uri: &str) -> String {
     let (range, new_text) = edit_of(action, uri);
-    let line_index = range["start"]["line"].as_u64().unwrap() as usize;
-    let start = range["start"]["character"].as_u64().unwrap() as usize;
-    let end = range["end"]["character"].as_u64().unwrap() as usize;
-    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-    let line = &lines[line_index];
-    let chars: Vec<char> = line.chars().collect();
-    let head: String = chars[..start.min(chars.len())].iter().collect();
-    let tail: String = chars[end.min(chars.len())..].iter().collect();
-    lines[line_index] = format!("{head}{new_text}{tail}");
-    lines.join("\n")
+    let position = |end: &str| {
+        (
+            range[end]["line"].as_u64().unwrap() as usize,
+            range[end]["character"].as_u64().unwrap() as usize,
+        )
+    };
+    let (start_line, start_col) = position("start");
+    let (end_line, end_col) = position("end");
+    let lines: Vec<&str> = text.split('\n').collect();
+    let head: String = lines[start_line].chars().take(start_col).collect();
+    let tail: String = lines[end_line].chars().skip(end_col).collect();
+
+    let mut out: Vec<String> = lines[..start_line].iter().map(|l| l.to_string()).collect();
+    out.push(format!("{head}{new_text}{tail}"));
+    out.extend(lines[end_line + 1..].iter().map(|l| l.to_string()));
+    out.join("\n")
 }
 
 #[test]
@@ -394,6 +401,53 @@ fn quick_fixes_suppress_a_rule_and_the_result_is_clean() {
     // The real proof: re-linting the edited buffer no longer reports it.
     let after = session(&[initialize(), did_open(URI, &fixed)]);
     assert!(!rules_in(&diagnostics_for(&after, URI)).contains(&"name[missing]".to_string()));
+}
+
+#[test]
+fn a_repair_spanning_lines_survives_the_round_trip() {
+    // Removing surplus blank lines is the first fix whose range covers
+    // more than one line. The server used to drop any such edit rather
+    // than approximate it, so this is the case that proves the
+    // verification path actually handles them.
+    let text = "---\n- name: Ping\n  ansible.builtin.ping:\n\n\n";
+    let sent = session(&[initialize(), did_open(URI, text), code_action(URI, 4)]);
+    let actions = actions_of(&sent);
+
+    let repair = actions
+        .iter()
+        .find(|a| a["title"] == json!("Remove the extra blank lines"))
+        .unwrap_or_else(|| panic!("expected the blank-line repair, got {actions:?}"));
+    let range = &repair["edit"]["changes"][URI][0]["range"];
+    assert_ne!(
+        range["start"]["line"], range["end"]["line"],
+        "this fix is only interesting because it spans lines"
+    );
+
+    let fixed = apply(text, repair, URI);
+    assert_eq!(fixed, "---\n- name: Ping\n  ansible.builtin.ping:\n");
+    // ...and byte-identical to what `--fix` would have written.
+    let cli = crate::fix::fix_source(
+        &rel_for(URI),
+        text,
+        &Config::default(),
+        crate::rules::REGISTRY,
+    )
+    .expect("--fix should also rewrite this");
+    assert_eq!(cli.content, fixed);
+}
+
+#[test]
+fn a_blank_line_gets_a_repair_but_no_suppression() {
+    // `# noqa` on a blank line makes it non-blank, which changes what
+    // the finding measured — the squiggle would move rather than go
+    // away. Only the real repair is worth offering.
+    let text = "---\n- name: Ping\n  ansible.builtin.ping:\n\n\n";
+    let sent = session(&[initialize(), did_open(URI, text), code_action(URI, 4)]);
+    let titles: Vec<String> = actions_of(&sent)
+        .iter()
+        .map(|a| a["title"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(titles, vec!["Remove the extra blank lines"], "{titles:?}");
 }
 
 #[test]

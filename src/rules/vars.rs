@@ -1,15 +1,22 @@
 //! `var-naming` — variable names should be lowercase snake_case
-//! (`[pattern]`), and not collide with a Python keyword (`[no-keyword]`)
-//! or one of Ansible's own magic variables (`[no-reserved]`). Ansible
-//! variables end up as Python/Jinja identifiers underneath, so all three
-//! problems cause real (if confusing) breakage, not just style
-//! complaints.
+//! (`[pattern]`), not collide with a Python keyword (`[no-keyword]`) or
+//! one of Ansible's own magic variables (`[no-reserved]`), and inside a
+//! role carry that role's name as a prefix (`[no-role-prefix]`). Ansible
+//! variables end up as Python/Jinja identifiers underneath, so the first
+//! three cause real (if confusing) breakage, not just style complaints.
+//!
+//! `[no-role-prefix]` is the odd one out: it is about collisions rather
+//! than about syntax. Ansible has no namespacing for variables — every
+//! role's defaults land in the same flat scope — so two roles that both
+//! define `port` silently overwrite one another, with whichever ran last
+//! winning. The role-name prefix is the convention that stands in for
+//! the namespace Ansible does not have.
 //!
 //! Checked locations: vars files (`vars/`, `defaults/`, `group_vars/`,
-//! `host_vars/`), play `vars:`, task `vars:`, `set_fact:` arguments and
-//! `register:` names.
+//! `host_vars/`), play `vars:` and `roles:` entries, task `vars:`,
+//! `set_fact:` arguments and `register:` names.
 
-use crate::ansible::keywords::{is_python_keyword, is_reserved_var_name};
+use crate::ansible::keywords::{is_python_keyword, is_reserved_var_name, is_task_keyword};
 use crate::ansible::{FileKind, LintFile, Play, Task};
 use crate::rules::{Ctx, Rule};
 use crate::yaml::Node;
@@ -36,51 +43,121 @@ impl Rule for VarNamingRule {
             return;
         }
         if let Some(root) = file.root {
-            check_map_keys(root, ctx);
+            let prefix = file.role;
+            check_map_keys(root, prefix, ctx);
         }
     }
 
     fn check_play(&self, play: &Play, ctx: &mut Ctx) {
+        // A play's own `vars:` belong to the play, not to any role, so
+        // nothing here imposes a prefix.
         if let Some(vars) = play.get("vars") {
-            check_map_keys(vars, ctx);
+            check_map_keys(vars, None, ctx);
+        }
+        for entry in play.get("roles").and_then(Node::as_seq).unwrap_or(&[]) {
+            // `roles: [common]` — a bare name, with no variables to check.
+            let Some(pairs) = entry.as_map() else {
+                continue;
+            };
+            let name = entry
+                .get("role")
+                .or_else(|| entry.get("name"))
+                .and_then(Node::as_str)
+                .unwrap_or_default();
+            let prefix = prefix_from_role_name(name);
+            // Variables can be passed either inline beside the role name
+            // or under `vars:`; both are the role's variables.
+            for (key, _) in pairs {
+                let Some(key_name) = key.as_str() else {
+                    continue;
+                };
+                if is_role_entry_keyword(key_name) {
+                    continue;
+                }
+                report_if_invalid(key_name, key, prefix, ctx);
+            }
+            if let Some(vars) = entry.get("vars") {
+                check_map_keys(vars, prefix, ctx);
+            }
         }
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        let role = ctx.file.role;
         if let Some(vars) = task.get("vars") {
-            check_map_keys(vars, ctx);
+            // A task's `vars:` are scoped to that task and need no
+            // prefix — unless the task is handing them to a role, which
+            // is exactly the case `include_role:` covers.
+            check_map_keys(vars, included_role_prefix(task), ctx);
         }
         if let Some(action) = &task.action {
             if action.short_module() == "set_fact" {
                 if let Some(args) = action.args {
-                    check_map_keys_except(args, &["cacheable"], ctx);
+                    check_map_keys_except(args, &["cacheable"], role, ctx);
                 }
             }
         }
         if let Some(register) = task.get("register") {
             if let Some(name) = register.as_str() {
-                report_if_invalid(name, register, ctx);
+                report_if_invalid(name, register, role, ctx);
             }
         }
     }
 }
 
-fn check_map_keys(node: &Node, ctx: &mut Ctx) {
-    check_map_keys_except(node, &[], ctx);
+/// The prefix a task's `vars:` must carry, which is only ever set when
+/// the task passes them into a role.
+fn included_role_prefix<'a>(task: &Task<'a>) -> Option<&'a str> {
+    let action = task.action.as_ref()?;
+    if !matches!(action.short_module(), "include_role" | "import_role") {
+        return None;
+    }
+    prefix_from_role_name(
+        action
+            .arg("name")
+            .and_then(Node::as_str)
+            .unwrap_or_default(),
+    )
 }
 
-fn check_map_keys_except(node: &Node, except: &[&str], ctx: &mut Ctx) {
+/// The prefix a role reference imposes on the variables handed to it.
+///
+/// A collection-qualified name yields none: whether the prefix should
+/// then be the collection, the role, or both is genuinely ambiguous, and
+/// ansible-lint declines to guess. So do we.
+fn prefix_from_role_name(name: &str) -> Option<&str> {
+    if name.contains('.') {
+        return None;
+    }
+    // `roles/../common` and `common` name the same role.
+    name.rsplit('/').next().filter(|part| !part.is_empty())
+}
+
+/// Keys of a `roles:` entry that configure how the role runs rather than
+/// naming a variable to pass into it. Task keywords cover all but two of
+/// ansible-lint's list, and treating the few extra task-only keywords as
+/// reserved here costs nothing: none of them is a plausible variable
+/// name, so the only effect of the wider list is fewer false positives.
+fn is_role_entry_keyword(key: &str) -> bool {
+    is_task_keyword(key) || matches!(key, "role" | "port")
+}
+
+fn check_map_keys(node: &Node, prefix: Option<&str>, ctx: &mut Ctx) {
+    check_map_keys_except(node, &[], prefix, ctx);
+}
+
+fn check_map_keys_except(node: &Node, except: &[&str], prefix: Option<&str>, ctx: &mut Ctx) {
     let Some(entries) = node.as_map() else { return };
     for (key, _) in entries {
         let Some(name) = key.as_str() else { continue };
         if except.contains(&name) {
             continue;
         }
-        report_if_invalid(name, key, ctx);
+        report_if_invalid(name, key, prefix, ctx);
     }
 }
 
-fn report_if_invalid(name: &str, node: &Node, ctx: &mut Ctx) {
+fn report_if_invalid(name: &str, node: &Node, prefix: Option<&str>, ctx: &mut Ctx) {
     // Templated names cannot be judged statically.
     if name.contains("{{") {
         return;
@@ -95,12 +172,14 @@ fn report_if_invalid(name: &str, node: &Node, ctx: &mut Ctx) {
         // don't pile on a second finding for the same name.
         return;
     }
+    let mut reported = false;
     if is_python_keyword(name) {
         ctx.report(
             "var-naming[no-keyword]",
             node.span,
             format!("Variable names must not be Python keywords (found `{name}`)"),
         );
+        reported = true;
     }
     if is_reserved_var_name(name) {
         ctx.report(
@@ -108,7 +187,55 @@ fn report_if_invalid(name: &str, node: &Node, ctx: &mut Ctx) {
             node.span,
             format!("Variable names must not shadow Ansible's own variables (found `{name}`)"),
         );
+        reported = true;
     }
+    // A name that has to be changed anyway gets one finding, not two:
+    // telling someone their Python keyword also needs a role prefix is
+    // advice about a name they cannot keep.
+    if reported {
+        return;
+    }
+    if let Some(prefix) = prefix.filter(|p| is_role_name(p)) {
+        if needs_role_prefix(name, prefix) {
+            ctx.report(
+                "var-naming[no-role-prefix]",
+                node.span,
+                format!(
+                    "Variable names within a role should start with `{prefix}_` (found `{name}`)"
+                ),
+            );
+        }
+    }
+}
+
+/// Whether `name` still owes `prefix` a prefix.
+///
+/// Variables in the `ansible_` namespace are Ansible's own — connection
+/// settings, `ansible_python_interpreter` and the like — and renaming
+/// them changes what they mean, so they are exempt however deep inside a
+/// role they are set. A leading underscore marks a variable as private
+/// but says nothing about what it should be called, so it is stripped
+/// before either comparison.
+fn needs_role_prefix(name: &str, prefix: &str) -> bool {
+    let bare = name.trim_start_matches('_');
+    !bare.starts_with("ansible_")
+        && !bare
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('_'))
+}
+
+/// Whether a string looks like something that could name a role: a bare
+/// word, or a dotted name of at least three segments (a collection FQCN).
+/// Anything else — an empty string, a template, a path fragment — is not
+/// a role name, and a prefix requirement derived from it would be noise.
+fn is_role_name(value: &str) -> bool {
+    let segments: Vec<&str> = value.split('.').collect();
+    if segments.len() == 2 || segments.len() > 100 {
+        return false;
+    }
+    segments
+        .iter()
+        .all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_'))
 }
 
 fn is_valid_var_name(name: &str) -> bool {
@@ -123,6 +250,110 @@ fn is_valid_var_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::rules::testutil::{has_rule, lint, lint_tasks};
+
+    #[test]
+    fn role_variables_need_the_role_name_as_a_prefix() {
+        let bad = lint(
+            "roles/user_management/defaults/main.yml",
+            "default_shell: /bin/bash\nuser_management_home: /home\n",
+        );
+        assert_eq!(
+            bad.iter()
+                .filter(|(id, _)| id == "var-naming[no-role-prefix]")
+                .count(),
+            1,
+            "only the unprefixed name should be reported: {bad:?}"
+        );
+    }
+
+    #[test]
+    fn variables_outside_a_role_need_no_prefix() {
+        // The same file name, but nothing names a role to prefix with.
+        let results = lint("group_vars/all.yml", "default_shell: /bin/bash\n");
+        assert!(!has_rule(&results, "var-naming[no-role-prefix]"));
+        let inventory = lint("host_vars/web01.yml", "default_shell: /bin/bash\n");
+        assert!(!has_rule(&inventory, "var-naming[no-role-prefix]"));
+    }
+
+    #[test]
+    fn ansible_owned_and_private_names_are_exempt() {
+        let results = lint(
+            "roles/web/defaults/main.yml",
+            // Renaming a connection variable would change what it means.
+            "ansible_python_interpreter: /usr/bin/python3\n_web_internal: 1\n_ansible_thing: 2\n",
+        );
+        assert!(
+            !has_rule(&results, "var-naming[no-role-prefix]"),
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn set_fact_and_register_inside_a_role_are_checked() {
+        let results = lint(
+            "roles/web/tasks/main.yml",
+            "- name: Fact\n  ansible.builtin.set_fact:\n    port: 80\n- name: Run\n  ansible.builtin.command: true\n  register: result\n",
+        );
+        assert_eq!(
+            results
+                .iter()
+                .filter(|(id, _)| id == "var-naming[no-role-prefix]")
+                .count(),
+            2,
+            "{results:?}"
+        );
+    }
+
+    #[test]
+    fn only_role_bound_task_vars_carry_a_prefix() {
+        // A task's own `vars:` are scoped to that task.
+        let plain = lint_tasks("- name: T\n  ansible.builtin.ping:\n  vars:\n    port: 80\n");
+        assert!(!has_rule(&plain, "var-naming[no-role-prefix]"));
+
+        // Passing them into a role is a different matter.
+        let included = lint(
+            "playbooks/site.yml",
+            "- name: Include\n  ansible.builtin.include_role:\n    name: web\n  vars:\n    port: 80\n",
+        );
+        assert!(has_rule(&included, "var-naming[no-role-prefix]"));
+    }
+
+    #[test]
+    fn a_collection_qualified_role_imposes_no_prefix() {
+        // Whether the prefix would be the collection, the role or both is
+        // genuinely ambiguous, so nothing is asserted.
+        let results = lint(
+            "playbooks/site.yml",
+            "- name: Include\n  ansible.builtin.include_role:\n    name: acme.infra.web\n  vars:\n    port: 80\n",
+        );
+        assert!(!has_rule(&results, "var-naming[no-role-prefix]"));
+    }
+
+    #[test]
+    fn play_role_entries_prefix_their_variables() {
+        let results = lint(
+            "site.yml",
+            "- hosts: all\n  roles:\n    - role: web\n      document_root: /srv\n      tags: [web]\n      vars:\n        port: 80\n",
+        );
+        let found: Vec<u32> = results
+            .iter()
+            .filter(|(id, _)| id == "var-naming[no-role-prefix]")
+            .map(|(_, line)| *line)
+            .collect();
+        // `document_root` (inline) and `port` (under `vars:`), but not
+        // `tags`, which configures the role rather than naming a
+        // variable to pass into it.
+        assert_eq!(found, vec![4, 7], "{results:?}");
+    }
+
+    #[test]
+    fn a_name_that_must_change_anyway_gets_one_finding() {
+        // `lambda` is a Python keyword; telling someone it also wants a
+        // role prefix is advice about a name they cannot keep.
+        let results = lint("roles/web/defaults/main.yml", "lambda: 1\n");
+        assert!(has_rule(&results, "var-naming[no-keyword]"));
+        assert!(!has_rule(&results, "var-naming[no-role-prefix]"));
+    }
 
     #[test]
     fn bad_names_in_vars_file() {

@@ -132,7 +132,8 @@ The spec table already carries more than the rule consumes:
 
 ### Config coverage
 Supported today: `profile`, `exclude_paths`, `skip_list`, `warn_list`,
-`enable_list`, plus a `.yamllint` subset. Missing and worth adding:
+`enable_list`, `supported_ansible_also`, plus a `.yamllint` subset.
+Missing and worth adding:
 
 - `var_naming_pattern` — `src/rules/vars.rs` hardcodes
   `^[a-z_][a-z0-9_]*$` as *both* a display string (`PATTERN_DESC`) and a
@@ -157,10 +158,25 @@ noticed. Fixing means registering `workspace/didChangeWatchedFiles` via
 ids. Small but not zero.
 
 ### Rules not yet implemented
-`schema` (JSON-schema validation of `meta/`, `requirements.yml`,
-galaxy metadata), `loop-var-prefix`, `no-log-password`, and the
-`avoid-implicit` family. All additive, all low risk — one file each plus
-a `REGISTRY` line.
+`schema` (JSON-schema validation of `meta/`, `requirements.yml` and
+galaxy metadata — the one genuinely large item here, since it means
+either vendoring upstream's schemas or hand-writing the checks),
+`loop-var-prefix`, `no-log-password`, `meta-incorrect`, `meta-no-tags`,
+`meta-video-links`, and the `avoid-implicit` family. All but `schema` are
+additive and low risk — one file each plus a `REGISTRY` line.
+
+`loop-var-prefix` is the natural follow-on to `var-naming[no-role-prefix]`:
+same idea (a role's names should not collide with anyone else's), same
+role-detection machinery, applied to `loop_control.loop_var`.
+
+### `meta-runtime`'s supported list will go stale
+`SUPPORTED_ANSIBLE` in `src/rules/meta.rs` names ansible-core branches
+literally, exactly as upstream does. When 2.15 leaves support and 2.20
+arrives, the rule starts recommending versions nobody should target.
+`supported_ansible_also` lets a project work around it, but the list
+itself needs a maintainer or a generator — the same problem the spec
+tables have, and worth solving the same way (a drift check in CI that
+notices when the constant no longer matches upstream's).
 
 ---
 
@@ -234,6 +250,48 @@ page, `CHANGELOG.md`, and `CONTRIBUTING.md` describing the "one file in
 ---
 
 # Shipped
+
+## Collection metadata and role-prefix rules
+Four gaps closed at once, all reported by running upstream ansible-lint
+on a real project and finding alint silent:
+
+- **`galaxy[*]`** (`src/rules/galaxy.rs`) — ten variants over a
+  collection's `galaxy.yml`. Two of them (`no-changelog`, `no-runtime`)
+  are statements about the *directory*, not the buffer, which is why
+  `LintFile` gained a `Workspace`: an optional filesystem context that
+  the CLI and the language server both supply, and that tests and
+  buffer-only callers do not. Those two checks stay silent without one
+  rather than reporting a missing file that may well exist —
+  `lint_source` stays a pure buffer-in, findings-out function, which is
+  what made the LSP cheap in the first place.
+- **`meta-runtime[*]`** (`src/rules/meta.rs`) — `requires_ansible` must
+  name a supported ansible-core branch and parse as a PEP 440 specifier.
+  The specifier check is deliberately lenient: a false
+  `[invalid-version]` on a file that installs fine is worse than missing
+  an exotic one, and the mistakes that actually occur (a bare `2.15`,
+  two clauses separated by a space) are all caught by requiring an
+  operator followed by something version-shaped.
+- **`var-naming[no-role-prefix]`** — the one rule here that is about
+  collisions rather than syntax. Verified against upstream across the
+  whole `ovirt.ovirt` collection: 654 findings, identical file-for-file
+  and name-for-name, plus one extra in a `roles/*/examples/` playbook
+  that ansible-lint does not lint at all.
+- **`yaml[empty-lines]`** — yamllint's `max`/`max-start`/`max-end`,
+  configurable through `.yamllint` like the other `yaml[*]` checks, and
+  autofixable.
+
+Two things fell out of this. The blank-line fix is the first repair
+whose range spans lines, so the language server's `fix_edits` stopped
+refusing multi-line edits and started verifying them against real bytes
+instead of characters — which also means a CRLF buffer now drops an
+inapplicable edit rather than being handed one. And `FileKind` gained
+`Galaxy` and `MetaRuntime`, split out from `Meta` because
+`meta/runtime.yml` describes a collection while `meta/main.yml`
+describes a role.
+
+Whole-corpus check against the installed community bundle (5,071 files):
+no finding that existed before disappeared, and every new one came from
+one of the four new checks.
 
 ## LSP server
 `src/lsp/`, run with `alint --lsp`. Hand-rolled JSON-RPC over
