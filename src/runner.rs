@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use crate::ansible::{classify, plays, tasks, LintFile, Play, Task};
+use crate::ansible::{classify, plays, role_of, tasks, LintFile, Play, Task, Workspace};
 use crate::config::Config;
 use crate::discovery::Candidate;
 use crate::noqa;
@@ -70,7 +70,14 @@ fn lint_candidate(
 
     match read_lintable(&candidate.path) {
         ReadOutcome::Content(content) => {
-            let mut violations = lint_source(&candidate.rel_path, &content, config, rules);
+            // Rules that ask about sibling files (see [`Workspace`]) get a
+            // real answer here; the buffer-only callers do not.
+            let workspace = candidate
+                .path
+                .parent()
+                .map_or_else(Workspace::default, Workspace::at);
+            let mut violations =
+                lint_source_in(&candidate.rel_path, &content, config, rules, workspace);
             // lint_source built its own Arc per call; unify to one.
             for violation in &mut violations {
                 violation.path = path.clone();
@@ -143,7 +150,22 @@ pub fn lint_source(
     config: &Config,
     rules: &[&'static dyn Rule],
 ) -> Vec<Violation> {
+    lint_source_in(rel_path, content, config, rules, Workspace::default())
+}
+
+/// [`lint_source`] with a filesystem context, for the few checks that are
+/// statements about a directory rather than about a buffer. Callers that
+/// know where the content lives on disk should use this; everything else
+/// gets the same results minus those checks.
+pub fn lint_source_in(
+    rel_path: &str,
+    content: &str,
+    config: &Config,
+    rules: &[&'static dyn Rule],
+    workspace: Workspace<'_>,
+) -> Vec<Violation> {
     let path: Arc<str> = Arc::from(rel_path);
+    let role = role_of(rel_path);
     let mut out: Vec<Violation> = Vec::new();
 
     let parsed = match parse_str(content) {
@@ -180,6 +202,9 @@ pub fn lint_source(
                 root: Some(root),
                 load_warnings: &warnings,
                 yamllint: &config.yamllint,
+                supported_ansible_also: &config.supported_ansible_also,
+                role,
+                workspace,
             };
             let plays = plays(&file);
             let tasks = tasks(&file);
@@ -200,6 +225,9 @@ pub fn lint_source(
         root: docs.first(),
         load_warnings: &warnings,
         yamllint: &config.yamllint,
+        supported_ansible_also: &config.supported_ansible_also,
+        role,
+        workspace,
     };
 
     let noqa_map = noqa::parse(content);

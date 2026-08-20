@@ -140,3 +140,57 @@ fn severity_mapping_respects_warn_list_end_to_end() {
         .filter(|v| v.rule.starts_with("fqcn"))
         .all(|v| v.severity == alint::violation::Severity::Warning));
 }
+
+// ---- checks that need a real directory ---------------------------------
+
+/// `galaxy[no-changelog]` and `galaxy[no-runtime]` are statements about a
+/// collection's *layout*, so they are the only findings in alint that
+/// depend on files other than the one being linted. That makes them the
+/// only ones worth driving through a real directory.
+#[test]
+fn collection_layout_checks_read_the_directory() {
+    let dir = std::env::temp_dir().join(format!("alint-galaxy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = "---\nnamespace: acme\nname: infra\nversion: 1.0.0\nrepository: https://example.com/acme/infra\nlicense: MIT\ntags:\n  - linux\n";
+    std::fs::write(dir.join("galaxy.yml"), manifest).unwrap();
+
+    let config = Config::default();
+    let rules = active_rules(None, |_, _| false);
+    let hit = |summary: &alint::runner::Summary, id: &str| {
+        summary.violations.iter().any(|v| v.rule == id)
+    };
+
+    let candidates = discover(std::slice::from_ref(&dir), &[]);
+    let bare = lint_files(candidates, &config, &rules);
+    assert!(hit(&bare, "galaxy[no-changelog]"), "{:?}", rules_of(&bare));
+    assert!(hit(&bare, "galaxy[no-runtime]"), "{:?}", rules_of(&bare));
+
+    // Same manifest, complete collection: both findings go away.
+    std::fs::create_dir_all(dir.join("meta")).unwrap();
+    std::fs::write(
+        dir.join("meta/runtime.yml"),
+        "---\nrequires_ansible: \">=2.19.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("CHANGELOG.md"), "# Changelog\n").unwrap();
+    let complete = lint_files(discover(std::slice::from_ref(&dir), &[]), &config, &rules);
+    assert!(
+        !complete
+            .violations
+            .iter()
+            .any(|v| v.rule.starts_with("galaxy")),
+        "{:?}",
+        rules_of(&complete)
+    );
+
+    // And without a directory to consult, they stay silent rather than
+    // claiming a file is missing that may well be there.
+    let buffer = lint_source("galaxy.yml", manifest, &config, REGISTRY);
+    assert!(!buffer.iter().any(|v| v.rule.starts_with("galaxy")));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn rules_of(summary: &alint::runner::Summary) -> Vec<&str> {
+    summary.violations.iter().map(|v| v.rule).collect()
+}

@@ -2,12 +2,14 @@
 //! ansible-lint delegates to yamllint: key duplicates, non-canonical
 //! truthy spellings, implicit/explicit octal values and unresolved
 //! aliases (all caught during parsing — see [`crate::yaml::loader`]),
-//! trailing spaces, missing document start, missing final newline and
-//! overlong lines. Each of these (besides key-duplicates/truthy, which
-//! are always on) is individually configurable via a project's
-//! `.yamllint` — see [`crate::config::YamllintConfig`].
+//! trailing spaces, missing document start, missing final newline,
+//! overlong lines and runs of blank lines. Each of these (besides
+//! key-duplicates/truthy, which are always on) is individually
+//! configurable via a project's `.yamllint` — see
+//! [`crate::config::YamllintConfig`].
 
 use crate::ansible::LintFile;
+use crate::config::EmptyLines;
 use crate::fix::Fix;
 use crate::rules::{Ctx, Rule};
 use crate::yaml::{OctalKind, Pos, Span};
@@ -44,9 +46,31 @@ impl Rule for YamlRule {
         let mut saw_document_start = false;
         let mut saw_content = false;
         let mut last_line_width: u32 = 0;
+        // A run of blank lines is only judged once it ends, because
+        // whether the limit is `max`, `max_start` or `max_end` depends on
+        // where the run stops.
+        let mut blank_run: Option<BlankRun> = None;
+        let mut width_before_run: u32 = 0;
         for line in file.content.lines() {
             line_no += 1;
+            let previous_width = last_line_width;
             last_line_width = line.chars().count() as u32;
+            if let Some(limits) = yamllint.empty_lines {
+                if line.is_empty() {
+                    match &mut blank_run {
+                        Some(run) => run.end = line_no,
+                        None => {
+                            width_before_run = previous_width;
+                            blank_run = Some(BlankRun {
+                                start: line_no,
+                                end: line_no,
+                            });
+                        }
+                    }
+                } else if let Some(run) = blank_run.take() {
+                    report_blank_run(&run, limits, width_before_run, false, ctx);
+                }
+            }
             if yamllint.trailing_spaces {
                 let trimmed_end = line.trim_end();
                 if trimmed_end.len() < line.len() {
@@ -92,6 +116,17 @@ impl Rule for YamlRule {
             }
         }
 
+        // A run still open at this point reaches the end of the file.
+        if let (Some(limits), Some(run)) = (yamllint.empty_lines, blank_run) {
+            report_blank_run(
+                &run,
+                limits,
+                width_before_run,
+                file.content.ends_with('\n'),
+                ctx,
+            );
+        }
+
         if yamllint.document_start && saw_content && !saw_document_start {
             ctx.report_fix(
                 "yaml[document-start]",
@@ -128,6 +163,98 @@ impl Rule for YamlRule {
     }
 }
 
+/// A maximal run of consecutive blank lines, both bounds inclusive and
+/// 1-based.
+struct BlankRun {
+    start: u32,
+    end: u32,
+}
+
+/// Judge one finished run of blank lines against the configured limits.
+///
+/// Mirrors yamllint's `empty-lines`: the run is reported at its *last*
+/// line, and a run touching the top or the bottom of the file is measured
+/// against `max_start`/`max_end` instead of `max` — with the bottom
+/// winning when a file is nothing but blank lines. `at_end_of_file` says
+/// the run reaches the final line *and* that line is newline-terminated,
+/// which is what makes those blank lines trailing rather than the file's
+/// last (unterminated) line.
+fn report_blank_run(
+    run: &BlankRun,
+    limits: EmptyLines,
+    width_before_run: u32,
+    at_end_of_file: bool,
+    ctx: &mut Ctx,
+) {
+    let count = (run.end - run.start + 1) as usize;
+    let mut max = limits.max;
+    if run.start == 1 {
+        // A file that is a single newline is not "a blank line at the
+        // top"; yamllint exempts it and so do we.
+        if at_end_of_file && run.end == 1 {
+            return;
+        }
+        max = limits.max_start;
+    }
+    if at_end_of_file {
+        max = limits.max_end;
+    }
+    if count <= max {
+        return;
+    }
+
+    ctx.report_fix(
+        "yaml[empty-lines]",
+        line_span(run.end, 0),
+        format!("Too many blank lines ({count} > {max})"),
+        blank_run_fix(run, count - max, width_before_run),
+    );
+}
+
+/// Delete `surplus` of the run's blank lines.
+///
+/// The edit is expressed as the newlines between the end of the last line
+/// *before* the run and the start of a line still inside it, so the range
+/// always names lines that exist — deleting "from the start of the run"
+/// would need the line after a trailing run, which by definition is not
+/// there. A run starting at line 1 has no preceding line and falls back
+/// to deleting from the top.
+fn blank_run_fix(run: &BlankRun, surplus: usize, width_before_run: u32) -> Option<Fix> {
+    let surplus = u32::try_from(surplus).ok()?;
+    let (start, end) = if run.start >= 2 {
+        (
+            Pos {
+                line: run.start - 1,
+                col: width_before_run,
+            },
+            Pos {
+                line: run.start - 1 + surplus,
+                col: 0,
+            },
+        )
+    } else {
+        // Deleting from the very top needs a line to stop at, which only
+        // exists while at least one blank line survives.
+        if surplus > run.end - run.start {
+            return None;
+        }
+        (
+            Pos { line: 1, col: 0 },
+            Pos {
+                line: 1 + surplus,
+                col: 0,
+            },
+        )
+    };
+    Some(Fix::replace(
+        "Remove the extra blank lines",
+        start,
+        end,
+        "\n".repeat(surplus as usize),
+        "",
+    ))
+}
+
 fn line_span(line: u32, col: u32) -> Span {
     Span::point(Pos { line, col })
 }
@@ -159,6 +286,66 @@ mod tests {
         let src_with_marker = "---\n- name: T\n  ansible.builtin.ping:\n";
         let clean = lint_with_config("roles/r/tasks/main.yml", src_with_marker, &config);
         assert!(!has_rule(&clean, "yaml[document-start]"));
+    }
+
+    #[test]
+    fn blank_lines_are_measured_where_the_run_ends() {
+        // yamllint reports a run of blank lines once, at its last line,
+        // and against the limit for where the run sits: none at either
+        // end of the file, two in the body.
+        let trailing = lint("roles/r/tasks/main.yml", "---\na: 1\n\n\n");
+        assert_eq!(
+            trailing
+                .iter()
+                .filter(|(id, _)| id == "yaml[empty-lines]")
+                .map(|(_, line)| *line)
+                .collect::<Vec<_>>(),
+            vec![4],
+        );
+
+        let leading = lint("roles/r/tasks/main.yml", "\n\n---\na: 1\n");
+        assert!(has_rule(&leading, "yaml[empty-lines]"));
+
+        // Two blank lines in the body are allowed; three are not.
+        let two = lint("roles/r/tasks/main.yml", "---\na: 1\n\n\nb: 2\n");
+        assert!(!has_rule(&two, "yaml[empty-lines]"));
+        let three = lint("roles/r/tasks/main.yml", "---\na: 1\n\n\n\nb: 2\n");
+        assert!(has_rule(&three, "yaml[empty-lines]"));
+    }
+
+    #[test]
+    fn a_file_that_is_one_newline_is_not_a_blank_line() {
+        // yamllint exempts it explicitly: the newline is the terminator
+        // of an empty file, not a blank line in one.
+        assert!(!has_rule(
+            &lint("roles/r/tasks/main.yml", "\n"),
+            "yaml[empty-lines]"
+        ));
+        assert!(!has_rule(
+            &lint("roles/r/tasks/main.yml", ""),
+            "yaml[empty-lines]"
+        ));
+    }
+
+    #[test]
+    fn blank_lines_can_be_reconfigured_and_disabled() {
+        let mut config = Config::default();
+        config.yamllint.empty_lines = None;
+        let src = "---\na: 1\n\n\n\n\nb: 2\n";
+        assert!(!has_rule(
+            &lint_with_config("roles/r/tasks/main.yml", src, &config),
+            "yaml[empty-lines]"
+        ));
+
+        config.yamllint.empty_lines = Some(crate::config::EmptyLines {
+            max: 4,
+            max_start: 0,
+            max_end: 0,
+        });
+        assert!(!has_rule(
+            &lint_with_config("roles/r/tasks/main.yml", src, &config),
+            "yaml[empty-lines]"
+        ));
     }
 
     #[test]

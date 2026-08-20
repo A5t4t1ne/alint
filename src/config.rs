@@ -1,8 +1,8 @@
 //! Configuration: `.ansible-lint` file loading and CLI merging.
 //!
 //! The subset of ansible-lint's configuration that affects linting is
-//! supported: `profile`, `exclude_paths`, `skip_list`, `warn_list` and
-//! `enable_list`. The file is parsed with our own YAML loader, so no
+//! supported: `profile`, `exclude_paths`, `skip_list`, `warn_list`,
+//! `enable_list` and `supported_ansible_also`. The file is parsed with our own YAML loader, so no
 //! extra deserialization dependency is needed. Unknown keys are ignored,
 //! which keeps existing ansible-lint configs usable as-is.
 
@@ -72,6 +72,11 @@ pub struct Config {
     pub skip_list: Vec<String>,
     pub warn_list: Vec<String>,
     pub enable_list: Vec<String>,
+    /// Extra ansible-core branch prefixes (`"2.20."`) that
+    /// `meta-runtime[unsupported-version]` should accept, from
+    /// `supported_ansible_also`. The built-in list ages; this is how a
+    /// project stays ahead of it.
+    pub supported_ansible_also: Vec<String>,
     pub yamllint: YamllintConfig,
 }
 
@@ -110,6 +115,30 @@ pub struct YamllintConfig {
     pub forbid_implicit_octal: bool,
     /// Flag an explicit `0o`-prefixed number (`mode: 0o755`) as forbidden.
     pub forbid_explicit_octal: bool,
+    /// Consecutive blank line limits. `None` means the rule is disabled.
+    pub empty_lines: Option<EmptyLines>,
+}
+
+/// yamllint's `empty-lines` limits. `max_start`/`max_end` take precedence
+/// over `max` for a run of blank lines that touches the top or the bottom
+/// of the file, which is why they are separate numbers rather than one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmptyLines {
+    pub max: usize,
+    pub max_start: usize,
+    pub max_end: usize,
+}
+
+impl Default for EmptyLines {
+    /// yamllint's own defaults, which ansible-lint's overlay leaves alone:
+    /// two blank lines in the body, none at either end.
+    fn default() -> Self {
+        EmptyLines {
+            max: 2,
+            max_start: 0,
+            max_end: 0,
+        }
+    }
 }
 
 impl Default for YamllintConfig {
@@ -121,6 +150,7 @@ impl Default for YamllintConfig {
             line_length: Some(160),
             forbid_implicit_octal: true,
             forbid_explicit_octal: true,
+            empty_lines: Some(EmptyLines::default()),
         }
     }
 }
@@ -249,6 +279,7 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     config.skip_list = string_list(root.get("skip_list"));
     config.warn_list = string_list(root.get("warn_list"));
     config.enable_list = string_list(root.get("enable_list"));
+    config.supported_ansible_also = string_list(root.get("supported_ansible_also"));
     Ok(config)
 }
 
@@ -278,6 +309,7 @@ pub fn load_yamllint(path: &Path) -> Result<YamllintConfig, ConfigError> {
                 apply_toggle(value, &mut config.new_line_at_end_of_file)
             }
             Some("line-length") => apply_line_length(value, &mut config.line_length),
+            Some("empty-lines") => apply_empty_lines(value, &mut config.empty_lines),
             Some("octal-values") => apply_octal_values(
                 value,
                 &mut config.forbid_implicit_octal,
@@ -327,6 +359,34 @@ fn apply_octal_values(value: &Node, implicit: &mut bool, explicit: &mut bool) {
                     _ => {}
                 }
             }
+        }
+        _ => {}
+    }
+}
+
+/// `empty-lines:` takes `enable`/`disable`/a bool, or a settings map with
+/// any of `max`, `max-start` and `max-end`. Keys the map leaves out keep
+/// the current value, matching yamllint's own partial-override semantics.
+fn apply_empty_lines(value: &Node, limits: &mut Option<EmptyLines>) {
+    match &value.value {
+        Value::Bool(false) => *limits = None,
+        Value::Str(s) if s == "disable" => *limits = None,
+        Value::Bool(true) => *limits = Some(limits.unwrap_or_default()),
+        Value::Str(s) if s == "enable" => *limits = Some(limits.unwrap_or_default()),
+        Value::Map(entries) => {
+            let mut current = limits.unwrap_or_default();
+            for (key, val) in entries {
+                let Some(count) = val.as_int().and_then(|n| usize::try_from(n).ok()) else {
+                    continue;
+                };
+                match key.as_str() {
+                    Some("max") => current.max = count,
+                    Some("max-start") => current.max_start = count,
+                    Some("max-end") => current.max_end = count,
+                    _ => {}
+                }
+            }
+            *limits = Some(current);
         }
         _ => {}
     }

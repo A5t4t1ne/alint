@@ -313,7 +313,7 @@ fn detect_action<'a>(map: &'a [(Node, Node)]) -> Option<Action<'a>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ansible::file::classify;
+    use crate::ansible::file::{classify, role_of, Workspace};
     use crate::config::YamllintConfig;
     use crate::yaml::parse_str;
 
@@ -328,6 +328,9 @@ mod tests {
             root,
             load_warnings: &parsed.warnings,
             yamllint: &yamllint,
+            supported_ansible_also: &[],
+            role: role_of(path),
+            workspace: Workspace::default(),
         };
         f(&file)
     }

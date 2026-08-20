@@ -23,6 +23,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
+use crate::ansible::Workspace;
 use crate::config::{discover_config, discover_yamllint, load_config, load_yamllint, Config};
 use crate::discovery::display_path;
 use crate::fix::Fix;
@@ -32,7 +33,7 @@ use crate::lsp::document::{Document, PositionEncoding};
 use crate::lsp::symbols::{self, Symbol};
 use crate::noqa::{self, Directive};
 use crate::rules::{active_rules, Rule, REGISTRY};
-use crate::runner::lint_source;
+use crate::runner::lint_source_in;
 use crate::violation::Severity;
 use crate::yaml::{parse_str, Span};
 
@@ -387,6 +388,11 @@ impl<W: Write> Server<W> {
 
     fn publish(&mut self, uri: &str) -> io::Result<()> {
         let rel_path = self.rel_path(uri);
+        // The buffer's directory on disk, so the checks that ask about
+        // sibling files (`galaxy[no-changelog]`) answer the same in the
+        // editor as they do on the command line. An unsaved or non-file
+        // buffer has no directory and simply skips them.
+        let directory = uri_to_path(uri).and_then(|path| path.parent().map(PathBuf::from));
         let Some(document) = self.documents.get(uri) else {
             return Ok(());
         };
@@ -397,6 +403,9 @@ impl<W: Write> Server<W> {
             &self.config,
             &self.rules,
             self.encoding,
+            directory
+                .as_deref()
+                .map_or_else(Workspace::default, Workspace::at),
         );
         let rendered: Vec<Value> = diagnostics.iter().map(render_diagnostic).collect();
         self.diagnostics.insert(uri.to_string(), diagnostics);
@@ -458,6 +467,15 @@ impl<W: Write> Server<W> {
                     edits,
                     std::slice::from_ref(diagnostic),
                 ));
+            }
+
+            // A comment cannot be added to a blank line without making
+            // it non-blank, which changes the very thing a finding
+            // anchored there is measuring (`yaml[empty-lines]`). Offering
+            // a suppression that moves the squiggle instead of silencing
+            // it is worse than offering nothing.
+            if document.line(line).trim().is_empty() {
+                continue;
             }
 
             let existing = noqa::find_directive(document.line(line));
@@ -760,13 +778,14 @@ fn compute_diagnostics(
     config: &Config,
     rules: &[&'static dyn Rule],
     encoding: PositionEncoding,
+    workspace: Workspace<'_>,
 ) -> Vec<Diagnostic> {
     // The pipeline is built not to panic, and a CLI run that did would
     // simply abort. Here it would take down a long-lived server and leave
     // the editor showing stale diagnostics with no explanation, so the
     // unwind is caught and turned into something visible instead.
     let linted = catch_unwind(AssertUnwindSafe(|| {
-        lint_source(rel_path, document.text(), config, rules)
+        lint_source_in(rel_path, document.text(), config, rules, workspace)
     }));
     let violations = match linted {
         Ok(violations) => violations,
@@ -946,31 +965,25 @@ fn quick_fix_edits(
 fn fix_edits(document: &Document, fix: &Fix, encoding: PositionEncoding) -> Option<Vec<Value>> {
     let mut out = Vec::with_capacity(fix.edits.len());
     for edit in &fix.edits {
-        if edit.start.line != edit.end.line {
-            // Every fix alint produces today is single-line; a
-            // multi-line one would need its own verification path rather
-            // than being approximated here.
+        let start_line = edit.start.line.checked_sub(1)?;
+        let end_line = edit.end.line.checked_sub(1)?;
+        if start_line >= document.line_count() || end_line >= document.line_count() {
             return None;
         }
-        let line = edit.start.line.checked_sub(1)?;
-        if line >= document.line_count() {
-            return None;
-        }
-        let text = document.line(line);
-        let start_char = edit.start.col as usize;
-        let end_char = edit.end.col as usize;
-        let actual: String = text
-            .chars()
-            .skip(start_char)
-            .take(end_char.checked_sub(start_char)?)
-            .collect();
-        if actual != edit.expected {
+        let start = document.offset(start_line, edit.start.col)?;
+        let end = document.offset(end_line, edit.end.col)?;
+        // The same check the applier makes (guard 1 in [`crate::fix`]):
+        // the range must hold exactly what the rule believes it holds.
+        // Comparing bytes rather than characters is what makes a CRLF
+        // buffer drop the edit instead of being handed a rewrite that
+        // silently eats a carriage return.
+        if start > end || document.text().get(start..end) != Some(edit.expected.as_str()) {
             return None;
         }
         out.push(json!({
             "range": range_json(
-                (line, document.encode_col(line, edit.start.col, encoding)),
-                (line, document.encode_col(line, edit.end.col, encoding)),
+                (start_line, document.encode_col(start_line, edit.start.col, encoding)),
+                (end_line, document.encode_col(end_line, edit.end.col, encoding)),
             ),
             "newText": edit.replacement,
         }));

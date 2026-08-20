@@ -35,7 +35,7 @@ use std::collections::HashSet;
 
 use crate::ansible::argspecs::{self, ArgType, ModuleSpec, Param};
 use crate::ansible::keywords::{is_builtin_module, BUILTIN_MODULES, TASK_KEYWORDS};
-use crate::ansible::{classify, tasks, FileKind, LintFile};
+use crate::ansible::{classify, role_of, tasks, FileKind, LintFile, Workspace};
 use crate::config::YamllintConfig;
 use crate::noqa;
 use crate::rules::REGISTRY;
@@ -89,11 +89,15 @@ const TASK_SECTIONS: &[&str] = &[
 /// Compute completions for a cursor at `line` (0-based) / `column`
 /// (0-based character offset).
 pub fn complete(rel_path: &str, content: &str, line: u32, column: u32) -> Option<Completions> {
-    // Vars, meta and requirements files hold no tasks; offering task
+    // Vars, metadata and requirements files hold no tasks; offering task
     // vocabulary there would be noise.
     if matches!(
         classify(rel_path, None),
-        FileKind::Vars | FileKind::Meta | FileKind::Requirements
+        FileKind::Vars
+            | FileKind::Meta
+            | FileKind::MetaRuntime
+            | FileKind::Galaxy
+            | FileKind::Requirements
     ) {
         return None;
     }
@@ -444,6 +448,9 @@ fn handler_items(rel_path: &str, content: &str) -> Vec<Item> {
             root: Some(root),
             load_warnings: &parsed.warnings,
             yamllint: &yamllint,
+            supported_ansible_also: &[],
+            role: role_of(rel_path),
+            workspace: Workspace::default(),
         };
         for task in tasks(&file) {
             if !task.is_handler {
