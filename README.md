@@ -71,6 +71,18 @@ alint -L                     # list rules
 Exit codes match ansible-lint: `0` clean, `2` violations, `1` internal
 error.
 
+A directory argument already contains everything under it, roles
+included. A single playbook (or tasks file) does not, so alint traces
+its Ansible-level references — `roles:`, `include_role`/`import_role`,
+`import_playbook`, `include_tasks`/`import_tasks`, `include_vars`,
+`vars_files` — and lints what they point to as well: `alint site.yml`
+also lints the roles `site.yml` uses, not just `site.yml` itself. A role
+is found the way Ansible itself resolves a bare name — `roles/<name>` in
+the referencing file's own directory, then successive parent
+directories — so this works whether `roles/` sits next to the playbook
+or one level up next to a `playbooks/` directory. `exclude_paths` still
+applies to anything pulled in this way.
+
 ### Inline suppression
 
 A trailing `# noqa` comment suppresses every finding on that line;
@@ -393,7 +405,8 @@ src/
 │                  action detection incl. action:/local_action: forms)
 │                  + argspecs.rs — generated ansible.builtin argument specs
 ├── rules/         static registry of stateless Rule impls + per-rule tests
-├── discovery.rs   gitignore-aware file walking (`ignore` crate)
+├── discovery.rs   gitignore-aware file walking (`ignore` crate); traces
+│                  an explicit file argument's role/include references
 ├── runner.rs      rayon pipeline; per-document extraction, noqa/skip/warn
 │                  filtering, severity mapping
 ├── noqa.rs        `# noqa` inline suppression comment parsing
@@ -516,6 +529,12 @@ Worth knowing before you rely on it:
 
 - **`exclude_paths` is prefix matching, not globbing.** `vendor/` works;
   `roles/*/molecule` does not.
+- **Role/include tracing from a single file is best-effort.** It resolves
+  a role name the way Ansible does without a custom `roles_path` (walking
+  up from the referencing file), but does not read `ansible.cfg`'s
+  `roles_path`, does not follow a role's own `meta/main.yml`
+  `dependencies:`, and skips any target whose name is templated
+  (`{{ ... }}`) since that can't be resolved without running Ansible.
 - **`var-naming`'s pattern is fixed** at `^[a-z_][a-z0-9_]*$`. Upstream's
   `var_naming_pattern` config key is not read, so a project with a
   different house style has to skip the rule outright. (Supporting it
