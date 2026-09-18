@@ -178,23 +178,25 @@ impl Rule for CommandInsteadOfShellRule {
 /// `command-instead-of-module` — a dedicated module exists for this command.
 pub struct CommandInsteadOfModuleRule;
 
-/// Command basename -> module suggestion. Kept to commands where the
-/// module is an unambiguous replacement.
+/// Command basename -> module suggestion.
+///
+/// This mirrors ansible-lint's table entry for entry, deliberately — it
+/// is the whole compatibility surface of this rule, and a linter that
+/// flags a command the reference implementation does not is a linter
+/// whose output cannot be diffed against it. That cuts both ways: the
+/// obvious additions (`apt`, `dnf`, `pip`, `firewall-cmd`, ...) are
+/// absent because upstream does not have them, and `letsencrypt` and
+/// `mktemp` are present because upstream does.
 const COMMAND_TO_MODULE: &[(&str, &str)] = &[
-    ("apt", "ansible.builtin.apt"),
     ("apt-get", "ansible.builtin.apt"),
     ("chkconfig", "ansible.builtin.service"),
-    ("crontab", "ansible.builtin.cron"),
     ("curl", "ansible.builtin.get_url or ansible.builtin.uri"),
-    ("dnf", "ansible.builtin.dnf"),
-    ("easy_install", "ansible.builtin.pip"),
-    ("firewall-cmd", "ansible.posix.firewalld"),
     ("git", "ansible.builtin.git"),
     ("hg", "community.general.hg"),
-    ("hostname", "ansible.builtin.hostname"),
-    ("iptables", "ansible.builtin.iptables"),
+    ("letsencrypt", "community.crypto.acme_certificate"),
+    ("mktemp", "ansible.builtin.tempfile"),
     ("mount", "ansible.posix.mount"),
-    ("pip", "ansible.builtin.pip"),
+    ("patch", "ansible.posix.patch"),
     ("rpm", "ansible.builtin.yum or ansible.builtin.rpm_key"),
     ("rsync", "ansible.posix.synchronize"),
     (
@@ -204,7 +206,6 @@ const COMMAND_TO_MODULE: &[(&str, &str)] = &[
     ("service", "ansible.builtin.service"),
     ("supervisorctl", "community.general.supervisorctl"),
     ("svn", "ansible.builtin.subversion"),
-    ("sysctl", "ansible.posix.sysctl"),
     ("systemctl", "ansible.builtin.systemd_service"),
     ("tar", "ansible.builtin.unarchive"),
     ("unzip", "ansible.builtin.unarchive"),
@@ -212,41 +213,30 @@ const COMMAND_TO_MODULE: &[(&str, &str)] = &[
     ("yum", "ansible.builtin.yum"),
 ];
 
-/// Read-only subcommands that no module replaces; flagging them would be
-/// pure noise (`git log`, `systemctl status`, ...).
+/// Subcommands that only query state, which no module replaces; flagging
+/// them would be pure noise (`git log`, `systemctl status`, ...).
+///
+/// Upstream's list, again entry for entry. It only ever inspects the
+/// *second* word, so `yum clean all` is exempt via `clean` alone.
 const READ_ONLY_SUBCOMMANDS: &[(&str, &[&str])] = &[
-    (
-        "git",
-        &[
-            "describe",
-            "diff",
-            "log",
-            "ls-files",
-            "ls-remote",
-            "rev-parse",
-            "show",
-            "status",
-        ],
-    ),
+    ("git", &["branch", "clean", "lfs", "log", "rev-parse"]),
     (
         "systemctl",
         &[
-            "cat",
-            "is-active",
-            "is-enabled",
-            "list-units",
-            "show",
+            "--version",
+            "get-default",
+            "kill",
+            "reset-failed",
+            "set-default",
+            "set-environment",
+            "set-property",
+            "show-environment",
             "status",
+            "unset-environment",
         ],
     ),
-    ("service", &["status"]),
-    // `-L`/`--list`, `-S`/`--list-rules` and `-C`/`--check` only query
-    // firewall state; only rule-changing flags (`-A`, `-I`, `-D`, ...)
-    // are what the `ansible.builtin.iptables` module suggestion is for.
-    (
-        "iptables",
-        &["-L", "--list", "-S", "--list-rules", "-C", "--check"],
-    ),
+    ("yum", &["clean", "history", "info"]),
+    ("rpm", &["--nodeps"]),
 ];
 
 impl Rule for CommandInsteadOfModuleRule {
@@ -520,23 +510,31 @@ mod tests {
         assert!(has_rule(&bad, "command-instead-of-module"));
         // Read-only subcommands stay quiet.
         let ok =
-            lint_tasks("- name: T\n  ansible.builtin.command: git status\n  changed_when: false\n");
+            lint_tasks("- name: T\n  ansible.builtin.command: git log -1\n  changed_when: false\n");
         assert!(!has_rule(&ok, "command-instead-of-module"));
     }
 
+    /// The table is ansible-lint's, not a superset of it — verified
+    /// against the real thing, which reports `git status` and `mktemp`
+    /// here and stays silent on the other three.
     #[test]
-    fn iptables_listing_is_exempt_but_rule_changes_are_flagged() {
-        // `-L` only queries the current rules; the iptables module has no
-        // equivalent listing mode, so there's nothing to suggest instead.
-        let ok = lint_tasks(
-            "- name: T\n  ansible.builtin.command: iptables -L INPUT -v -n\n  changed_when: false\n",
-        );
-        assert!(!has_rule(&ok, "command-instead-of-module"));
-        // An actual rule change should still prefer the declarative module.
-        let bad = lint_tasks(
-            "- name: T\n  ansible.builtin.command: iptables -A INPUT -p tcp -j ACCEPT\n  changed_when: false\n",
-        );
-        assert!(has_rule(&bad, "command-instead-of-module"));
+    fn the_command_table_tracks_upstream_exactly() {
+        let flagged = |cmd: &str| {
+            let src =
+                format!("- name: T\n  ansible.builtin.command: {cmd}\n  changed_when: false\n");
+            has_rule(&lint_tasks(&src), "command-instead-of-module")
+        };
+        // `status` is not among upstream's git exemptions; `log` is.
+        assert!(flagged("git status"));
+        assert!(flagged("mktemp -d"));
+        assert!(!flagged("git log -1"));
+        // Commands upstream's table simply does not carry.
+        assert!(!flagged("iptables -A INPUT -p tcp -j ACCEPT"));
+        assert!(!flagged("apt install -y htop"));
+        assert!(!flagged("firewall-cmd --reload"));
+        // ...and the exemptions upstream does carry.
+        assert!(!flagged("yum clean all"));
+        assert!(flagged("yum install -y htop"));
     }
 
     #[test]

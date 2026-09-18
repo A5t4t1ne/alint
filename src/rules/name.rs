@@ -63,15 +63,36 @@ fn check_name_quality(name: &Node, ctx: &mut Ctx) {
 
     // Templates are only allowed at the end of the name, so that the
     // static part is always the prefix people can grep for.
-    if let Some(close) = text.rfind("}}") {
-        if text.contains("{{") && !text[close + 2..].trim().is_empty() {
-            ctx.report(
-                "name[template]",
-                name.span,
-                "Jinja templates should only be at the end of 'name'",
-            );
-        }
+    if template_followed_by_a_word(text) {
+        ctx.report(
+            "name[template]",
+            name.span,
+            "Jinja templates should only be at the end of 'name'",
+        );
     }
+}
+
+/// Whether a name has real text *after* a template, mirroring
+/// ansible-lint's `.*\{\{.*\}\}.*\w.*$`.
+///
+/// Two details of that regex carry their weight, and getting either
+/// wrong changes which names are reported:
+///
+/// * what follows must contain a **word character**. Trailing
+///   punctuation — `Deploy {{ app }}'`, or a name ending in `}}.` — is
+///   not text the template got in the way of, so it is not a finding.
+/// * the anchor is the **first** `}}`, not the last. `Deploy {{ a }} and
+///   {{ b }}` ends in a template yet still buries `and` in the middle,
+///   which is exactly what the rule is about.
+fn template_followed_by_a_word(text: &str) -> bool {
+    let Some(open) = text.find("{{") else {
+        return false;
+    };
+    let Some(close) = text[open + 2..].find("}}") else {
+        return false;
+    };
+    let after = &text[open + 2 + close + 2..];
+    after.chars().any(|c| c.is_alphanumeric() || c == '_')
 }
 
 #[cfg(test)]
@@ -102,6 +123,33 @@ mod tests {
         assert!(has_rule(&bad, "name[template]"));
         let ok = lint_tasks("- name: Deploy {{ app }}\n  ansible.builtin.ping:\n");
         assert!(!has_rule(&ok, "name[template]"));
+    }
+
+    /// Only a *word* after the template counts. Trailing punctuation and
+    /// whitespace are not text the template got in the way of.
+    #[test]
+    fn trailing_punctuation_after_a_template_is_not_a_finding() {
+        for name in [
+            "Deploy {{ app }}'",
+            "Deploy {{ app }} ",
+            "Deploy {{ app }}.",
+            "Deploy {{ app }}\"",
+        ] {
+            let results = lint_tasks(&format!("- name: \"{name}\"\n  ansible.builtin.ping:\n"));
+            assert!(
+                !has_rule(&results, "name[template]"),
+                "`{name}` should not be a finding"
+            );
+        }
+    }
+
+    /// Ending in a template is not enough — the first one still has to
+    /// be last, or there is static text buried in the middle.
+    #[test]
+    fn a_template_buried_between_two_others_is_flagged() {
+        let results =
+            lint_tasks("- name: Deploy {{ app }} and {{ other }}\n  ansible.builtin.ping:\n");
+        assert!(has_rule(&results, "name[template]"));
     }
 
     #[test]
