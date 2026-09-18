@@ -171,6 +171,12 @@ Unknown keys are ignored, so a config shared with ansible-lint keeps
 working. CLI list options are appended to the file's lists; `--profile`
 overrides the file.
 
+`exclude_paths` entries are **gitignore patterns**, the same way
+ansible-lint reads them. A pattern with no internal slash matches at any
+depth (`Docs/` also excludes `roles/web/Docs/`), a leading slash anchors
+to the project root (`/build`), and globs and negation work
+(`roles/*/molecule`, `!keep.yml`).
+
 ### Severity
 
 Findings are `error` unless the rule's full id, base id, or a tag it
@@ -285,7 +291,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `fqcn` | `action-core` (builtin + `ansible.legacy.`), `action` |
 | `no-free-form` | flags k=v smuggled into free-form; non-command modules always |
 | `command-instead-of-shell` | shell metacharacter aware |
-| `command-instead-of-module` | curl/git/systemctl/... table; read-only subcommands exempt |
+| `command-instead-of-module` | upstream's curl/git/systemctl/... table, with its read-only-subcommand exemptions |
 | `inline-env-var` | `command: FOO=bar prog` |
 | `no-changed-when` | handlers and `creates`/`removes` exempt |
 | `risky-shell-pipe` | `\|` without pipefail (`\|\|` is not a pipe) |
@@ -300,10 +306,10 @@ LSP settings, so there is nothing to configure client-side; saving
 | `empty-string-compare` | `when: x == ""` |
 | `no-jinja-when` | `{{ }}` inside `when` |
 | `key-order` | `task`, `play` — `name` first |
-| `no-handler` | `when:` on `.changed`/`is changed` outside a handlers file |
+| `no-handler` | `when:` testing only a change (`.changed`, `is changed`, `\|changed`, `['changed']`) outside a handlers file |
 | `run-once` | `run_once` combined with `strategy: free` |
 | `jinja` | `spacing` — `{{var}}` vs `{{ var }}` |
-| `var-naming` | `pattern`, `no-keyword` (Python keywords), `no-reserved` (Ansible magic vars), `no-role-prefix` — vars files, play/task vars, `roles:` entries, `set_fact`, `register` |
+| `var-naming` | `pattern`, `no-keyword` (Python keywords), `no-reserved` (play/task keywords and Jinja globals), `read-only` (inventory/loop/play context), `no-role-prefix` — vars files, play/task vars, `roles:` entries, `set_fact`, `register` |
 | `args` | `unknown`, `choice`, `type`, `missing` — checked against a vendored `ansible.builtin` argument-spec table |
 | `keyword` | `type` — play/task keywords (`no_log`, `check_mode`, `retries`…) against their declared types |
 | `galaxy` | `tags`, `tags-format`, `tags-length`, `tags-count`, `no-changelog`, `version-missing`, `no-runtime`, `no-repository`, `no-license`, `invalid-dependency-version` — a collection's `galaxy.yml` |
@@ -511,9 +517,11 @@ four guards.
   committed table and stays silent on modules it does not have.
 - Profile assignments approximate upstream's; a handful of rules sit in
   slightly different profiles.
-- `command-instead-of-module` uses a curated command table with a
-  read-only-subcommand exemption list, trading a few upstream findings
-  for fewer false positives.
+- `args` additionally skips the modules implemented as action plugins
+  (`package`, `template`, `set_fact`, the `include_*` family, ...), the
+  same way upstream does — their documented spec is not the one that
+  runs, so `package: name=htop` is complete despite the docs marking
+  `state` required.
 - Vault-encrypted files are skipped silently (upstream needs a vault
   password to do better; we never will at lint time).
 - Most yamllint checks beyond the ones listed above (indentation,
@@ -527,8 +535,10 @@ four guards.
 
 Worth knowing before you rely on it:
 
-- **`exclude_paths` is prefix matching, not globbing.** `vendor/` works;
-  `roles/*/molecule` does not.
+- **`roles_path` is not read.** A bare role name resolves by walking up
+  from the referencing file looking for `roles/<name>` (and an FQCN
+  resolves against the local `galaxy.yml`), which covers the standard
+  layouts but not a custom `roles_path` in `ansible.cfg`.
 - **Role/include tracing from a single file is best-effort.** It resolves
   a role name the way Ansible does without a custom `roles_path` (walking
   up from the referencing file), but does not read `ansible.cfg`'s

@@ -144,9 +144,6 @@ Missing and worth adding:
   either taking a regex dependency — a real departure from the design —
   or accepting a restricted character-class subset that covers the
   patterns people actually write. Decide which before starting.
-- **Glob `exclude_paths`** — matching is plain prefix comparison
-  (`discovery.rs::is_excluded`), so `roles/*/molecule` does not work.
-  Likely the most-hit limitation of the three.
 - `.yamllint` `extends:` is not resolved (assumed to be `default`).
 - `mock_modules` / `mock_roles` / `kinds` for projects that lean on them.
 

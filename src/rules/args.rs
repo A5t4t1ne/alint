@@ -63,6 +63,9 @@ impl Rule for ArgsRule {
         let Some(module) = builtin_module(action) else {
             return;
         };
+        if is_action_plugin(module) {
+            return;
+        }
         let Some(spec) = argspecs::spec(module) else {
             return;
         };
@@ -156,6 +159,50 @@ fn check_supplied(
     }
 }
 
+/// Modules implemented as an action plugin rather than as a module with
+/// a `main()` — `package` dispatching to `apt`/`dnf`, `template`
+/// rendering locally before it copies, the `include_*` family.
+///
+/// Their documented argument spec is not the one that runs: the action
+/// plugin fills in, renames and consumes parameters before anything is
+/// validated, so `package: name=htop` is complete even though the docs
+/// mark `state` required. ansible-lint skips every one of these for the
+/// same reason (it detects them by importing the module and finding no
+/// `main()`), and checking them here would report arguments that are in
+/// fact supplied.
+fn is_action_plugin(module: &str) -> bool {
+    ACTION_PLUGIN_MODULES.binary_search(&module).is_ok()
+}
+
+/// Kept sorted for `binary_search`; a unit test enforces it.
+static ACTION_PLUGIN_MODULES: &[&str] = &[
+    "add_host",
+    "assert",
+    "debug",
+    "fail",
+    "fetch",
+    "gather_facts",
+    "group_by",
+    "import_playbook",
+    "import_role",
+    "import_tasks",
+    "include_role",
+    "include_tasks",
+    "include_vars",
+    "meta",
+    "package",
+    "pause",
+    "raw",
+    "reboot",
+    "script",
+    "set_fact",
+    "set_stats",
+    "shell",
+    "template",
+    "validate_argument_spec",
+    "wait_for_connection",
+];
+
 /// `args[missing]`, guarded by everything that could supply a parameter
 /// from outside the task's own mapping.
 fn check_required(
@@ -195,6 +242,28 @@ mod tests {
 
     fn ids(src: &str) -> Vec<String> {
         lint_tasks(src).into_iter().map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn the_action_plugin_table_is_sorted_for_binary_search() {
+        assert!(super::ACTION_PLUGIN_MODULES.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    /// `package` documents `state` as required, but the action plugin
+    /// hands the call to `apt`/`dnf`/... which supply their own default.
+    /// ansible-lint skips these modules wholesale; so do we.
+    #[test]
+    fn modules_implemented_as_action_plugins_are_not_checked() {
+        let src = "- name: Install\n  ansible.builtin.package:\n    name: htop\n";
+        assert!(
+            !ids(src).iter().any(|id| id.starts_with("args")),
+            "{:?}",
+            ids(src)
+        );
+
+        // A real module with a real argument spec still is.
+        let git = "- name: Clone\n  ansible.builtin.git:\n    dest: /opt/x\n    version: v1\n";
+        assert!(has_rule(&lint_tasks(git), "args[missing]"));
     }
 
     // ---- args[unknown] -------------------------------------------------

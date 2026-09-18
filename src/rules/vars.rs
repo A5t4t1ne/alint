@@ -1,9 +1,17 @@
 //! `var-naming` — variable names should be lowercase snake_case
-//! (`[pattern]`), not collide with a Python keyword (`[no-keyword]`) or
-//! one of Ansible's own magic variables (`[no-reserved]`), and inside a
-//! role carry that role's name as a prefix (`[no-role-prefix]`). Ansible
-//! variables end up as Python/Jinja identifiers underneath, so the first
-//! three cause real (if confusing) breakage, not just style complaints.
+//! (`[pattern]`), not collide with a Python keyword (`[no-keyword]`), a
+//! play/task keyword or Jinja global (`[no-reserved]`), or a variable
+//! Ansible populates for you to read (`[read-only]`), and inside a role
+//! carry that role's name as a prefix (`[no-role-prefix]`). Ansible
+//! variables end up as Python/Jinja identifiers underneath, so all but
+//! the last cause real (if confusing) breakage, not style complaints.
+//!
+//! The `ansible_` namespace is three different things and only two are a
+//! complaint: `ansible_play_name` is context you can only read,
+//! `ansible_facts` is one Ansible expects you to set, and
+//! `ansible_ssh_common_args` is a connection knob that is nobody's
+//! business but the inventory's. Treating the whole prefix as reserved —
+//! which this rule used to do — condemns ordinary host configuration.
 //!
 //! `[no-role-prefix]` is the odd one out: it is about collisions rather
 //! than about syntax. Ansible has no namespacing for variables — every
@@ -16,7 +24,10 @@
 //! `host_vars/`), play `vars:` and `roles:` entries, task `vars:`,
 //! `set_fact:` arguments and `register:` names.
 
-use crate::ansible::keywords::{is_python_keyword, is_reserved_var_name, is_task_keyword};
+use crate::ansible::keywords::{
+    is_allowed_special_var_name, is_python_keyword, is_read_only_var_name, is_reserved_var_name,
+    is_task_keyword,
+};
 use crate::ansible::{FileKind, LintFile, Play, Task};
 use crate::rules::{Ctx, Rule};
 use crate::yaml::Node;
@@ -157,7 +168,39 @@ fn check_map_keys_except(node: &Node, except: &[&str], prefix: Option<&str>, ctx
     }
 }
 
+/// One name, at most one finding — in the order ansible-lint checks
+/// them. The order is what decides *which* complaint a name that breaks
+/// several rules gets, and telling someone their reserved name also
+/// wants a role prefix is advice about a name they cannot keep anyway.
 fn report_if_invalid(name: &str, node: &Node, prefix: Option<&str>, ctx: &mut Ctx) {
+    // Variables Ansible expects people to set, whatever they are named.
+    if is_allowed_special_var_name(name) {
+        return;
+    }
+    if is_python_keyword(name) {
+        ctx.report(
+            "var-naming[no-keyword]",
+            node.span,
+            format!("Variable names must not be Python keywords (found `{name}`)"),
+        );
+        return;
+    }
+    if is_reserved_var_name(name) {
+        ctx.report(
+            "var-naming[no-reserved]",
+            node.span,
+            format!("Variable names must not be Ansible reserved names (found `{name}`)"),
+        );
+        return;
+    }
+    if is_read_only_var_name(name) {
+        ctx.report(
+            "var-naming[read-only]",
+            node.span,
+            format!("This special variable is read-only (found `{name}`)"),
+        );
+        return;
+    }
     // Templated names cannot be judged statically.
     if name.contains("{{") {
         return;
@@ -168,31 +211,6 @@ fn report_if_invalid(name: &str, node: &Node, prefix: Option<&str>, ctx: &mut Ct
             node.span,
             format!("Variable names should match {PATTERN_DESC} (found `{name}`)"),
         );
-        // A malformed name is unlikely to also collide with a keyword;
-        // don't pile on a second finding for the same name.
-        return;
-    }
-    let mut reported = false;
-    if is_python_keyword(name) {
-        ctx.report(
-            "var-naming[no-keyword]",
-            node.span,
-            format!("Variable names must not be Python keywords (found `{name}`)"),
-        );
-        reported = true;
-    }
-    if is_reserved_var_name(name) {
-        ctx.report(
-            "var-naming[no-reserved]",
-            node.span,
-            format!("Variable names must not shadow Ansible's own variables (found `{name}`)"),
-        );
-        reported = true;
-    }
-    // A name that has to be changed anyway gets one finding, not two:
-    // telling someone their Python keyword also needs a role prefix is
-    // advice about a name they cannot keep.
-    if reported {
         return;
     }
     if let Some(prefix) = prefix.filter(|p| is_role_name(p)) {
@@ -292,7 +310,7 @@ mod tests {
     fn set_fact_and_register_inside_a_role_are_checked() {
         let results = lint(
             "roles/web/tasks/main.yml",
-            "- name: Fact\n  ansible.builtin.set_fact:\n    port: 80\n- name: Run\n  ansible.builtin.command: true\n  register: result\n",
+            "- name: Fact\n  ansible.builtin.set_fact:\n    listen_port: 80\n- name: Run\n  ansible.builtin.command: true\n  register: result\n",
         );
         assert_eq!(
             results
@@ -307,13 +325,14 @@ mod tests {
     #[test]
     fn only_role_bound_task_vars_carry_a_prefix() {
         // A task's own `vars:` are scoped to that task.
-        let plain = lint_tasks("- name: T\n  ansible.builtin.ping:\n  vars:\n    port: 80\n");
+        let plain =
+            lint_tasks("- name: T\n  ansible.builtin.ping:\n  vars:\n    listen_port: 80\n");
         assert!(!has_rule(&plain, "var-naming[no-role-prefix]"));
 
         // Passing them into a role is a different matter.
         let included = lint(
             "playbooks/site.yml",
-            "- name: Include\n  ansible.builtin.include_role:\n    name: web\n  vars:\n    port: 80\n",
+            "- name: Include\n  ansible.builtin.include_role:\n    name: web\n  vars:\n    listen_port: 80\n",
         );
         assert!(has_rule(&included, "var-naming[no-role-prefix]"));
     }
@@ -324,7 +343,7 @@ mod tests {
         // genuinely ambiguous, so nothing is asserted.
         let results = lint(
             "playbooks/site.yml",
-            "- name: Include\n  ansible.builtin.include_role:\n    name: acme.infra.web\n  vars:\n    port: 80\n",
+            "- name: Include\n  ansible.builtin.include_role:\n    name: acme.infra.web\n  vars:\n    listen_port: 80\n",
         );
         assert!(!has_rule(&results, "var-naming[no-role-prefix]"));
     }
@@ -333,7 +352,7 @@ mod tests {
     fn play_role_entries_prefix_their_variables() {
         let results = lint(
             "site.yml",
-            "- hosts: all\n  roles:\n    - role: web\n      document_root: /srv\n      tags: [web]\n      vars:\n        port: 80\n",
+            "- hosts: all\n  roles:\n    - role: web\n      document_root: /srv\n      tags: [web]\n      vars:\n        listen_port: 80\n",
         );
         let found: Vec<u32> = results
             .iter()
@@ -388,15 +407,49 @@ mod tests {
         assert!(has_rule(&keyword, "var-naming[no-keyword]"));
         assert!(!has_rule(&keyword, "var-naming[pattern]"));
 
-        let reserved = lint_tasks("- name: T\n  ansible.builtin.set_fact:\n    groups: []\n");
-        assert!(has_rule(&reserved, "var-naming[no-reserved]"));
+        // A play/task keyword or Jinja global: Ansible resolves the
+        // keyword and the variable is simply never seen.
+        for name in ["hosts", "port", "lookup", "environment"] {
+            let reserved = lint_tasks(&format!(
+                "- name: T\n  ansible.builtin.set_fact:\n    {name}: 1\n"
+            ));
+            assert!(
+                has_rule(&reserved, "var-naming[no-reserved]"),
+                "expected `{name}` to be reserved"
+            );
+        }
 
-        let ansible_prefixed =
-            lint_tasks("- name: T\n  ansible.builtin.set_fact:\n    ansible_custom: 1\n");
-        assert!(has_rule(&ansible_prefixed, "var-naming[no-reserved]"));
+        // Context Ansible populates and a playbook only reads.
+        let read_only = lint_tasks("- name: T\n  ansible.builtin.set_fact:\n    groups: []\n");
+        assert!(has_rule(&read_only, "var-naming[read-only]"));
+        assert!(!has_rule(&read_only, "var-naming[no-reserved]"));
 
         let ok = lint_tasks("- name: T\n  ansible.builtin.set_fact:\n    good_name: 1\n");
         assert!(!has_rule(&ok, "var-naming[no-keyword]"));
         assert!(!has_rule(&ok, "var-naming[no-reserved]"));
+    }
+
+    /// The `ansible_` namespace is three different things, and only two
+    /// of them are a complaint. Connection variables are how a host is
+    /// configured, so they are nobody's finding.
+    #[test]
+    fn the_ansible_namespace_is_not_flagged_wholesale() {
+        for tunable in [
+            "ansible_ssh_common_args",
+            "ansible_pipelining",
+            "ansible_port",
+            "ansible_facts",
+            "ansible_user",
+        ] {
+            let results = lint("roles/web/defaults/main.yml", &format!("{tunable}: true\n"));
+            assert!(
+                !results.iter().any(|(id, _)| id.starts_with("var-naming")),
+                "`{tunable}` should be nobody's finding, got {results:?}"
+            );
+        }
+
+        // ...but the read-only context variables still are.
+        let results = lint("roles/web/defaults/main.yml", "ansible_play_name: x\n");
+        assert!(has_rule(&results, "var-naming[read-only]"));
     }
 }

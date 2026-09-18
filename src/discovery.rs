@@ -16,6 +16,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::WalkBuilder;
 
 use crate::ansible::{classify, plays, tasks, Action, FileKind, LintFile, Workspace};
@@ -32,7 +33,15 @@ pub struct Candidate {
 /// Expand CLI paths into the list of files to lint. `excludes` are
 /// path prefixes from `exclude_paths` config.
 pub fn discover(paths: &[PathBuf], excludes: &[String]) -> Vec<Candidate> {
-    let mut collector = Collector::new(excludes);
+    let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    discover_in(&root, paths, excludes)
+}
+
+/// [`discover`] with the directory `exclude_paths` patterns are resolved
+/// against stated explicitly, which is what makes the matcher testable
+/// without changing the process's working directory.
+pub fn discover_in(root: &Path, paths: &[PathBuf], excludes: &[String]) -> Vec<Candidate> {
+    let mut collector = Collector::new(Excluder::new(root, excludes));
     let mut explicit_files: Vec<PathBuf> = Vec::new();
 
     for path in paths {
@@ -59,19 +68,57 @@ pub fn discover(paths: &[PathBuf], excludes: &[String]) -> Vec<Candidate> {
     out
 }
 
+/// Matches `exclude_paths` patterns, with the same semantics
+/// ansible-lint gives them: it feeds the list to a `GitIgnoreSpec`, so
+/// each entry is a **gitignore pattern**, not a path prefix.
+///
+/// The difference is not academic — it is what a config saying `Docs/`
+/// means. Under gitignore rules a pattern with no internal slash matches
+/// at any depth, so `Docs/` excludes `roles/web/Docs/` too; a prefix
+/// match would only ever catch one at the root and quietly lint the
+/// rest. Globs (`roles/*/molecule`), anchoring (`/build`) and negation
+/// (`!keep.yml`) all come along with it.
+struct Excluder {
+    matcher: Gitignore,
+}
+
+impl Excluder {
+    fn new(root: &Path, patterns: &[String]) -> Self {
+        let mut builder = GitignoreBuilder::new(root);
+        for pattern in patterns {
+            // An unparseable pattern excludes nothing rather than
+            // failing the run: linting a file the config meant to skip
+            // is recoverable, refusing to lint at all is not.
+            let _ = builder.add_line(None, pattern);
+        }
+        Excluder {
+            matcher: builder.build().unwrap_or_else(|_| Gitignore::empty()),
+        }
+    }
+
+    /// Whether `path` is excluded, consulting parent directories too —
+    /// a directory pattern excludes what is inside it, which is how git
+    /// itself reads `Docs/`.
+    fn matches(&self, path: &Path) -> bool {
+        self.matcher
+            .matched_path_or_any_parents(path, false)
+            .is_ignore()
+    }
+}
+
 /// Accumulates discovered files, deduplicating by display path and
 /// applying `exclude_paths` to everything but explicit CLI arguments.
-struct Collector<'a> {
+struct Collector {
     seen: HashSet<String>,
     /// Directories already walked in full, so a role referenced from
     /// several places is not re-walked once per reference.
     walked_dirs: HashSet<PathBuf>,
     out: Vec<Candidate>,
-    excludes: &'a [String],
+    excludes: Excluder,
 }
 
-impl<'a> Collector<'a> {
-    fn new(excludes: &'a [String]) -> Self {
+impl Collector {
+    fn new(excludes: Excluder) -> Self {
         Collector {
             seen: HashSet::new(),
             walked_dirs: HashSet::new(),
@@ -85,7 +132,7 @@ impl<'a> Collector<'a> {
     /// set for paths given directly on the command line).
     fn push(&mut self, path: PathBuf, force: bool) -> bool {
         let rel = display_path(&path);
-        if !force && is_excluded(&rel, self.excludes) {
+        if !force && self.excludes.matches(&path) {
             return false;
         }
         if self.seen.insert(rel.clone()) {
@@ -133,13 +180,6 @@ pub fn display_path(path: &Path) -> String {
     } else {
         s.replace(std::path::MAIN_SEPARATOR, "/")
     }
-}
-
-fn is_excluded(rel_path: &str, excludes: &[String]) -> bool {
-    excludes.iter().any(|ex| {
-        let ex = ex.trim_end_matches('/');
-        rel_path == ex || rel_path.starts_with(&format!("{ex}/"))
-    })
 }
 
 // ---- reference tracing ---------------------------------------------------
@@ -263,17 +303,62 @@ fn is_templated(target: &str) -> bool {
 /// explicit `roles_path` is configured — `roles/<name>` in the
 /// referencing file's own directory, then successive parents — and, if
 /// found, add every YAML file under it.
-///
-/// A dotted name is a collection-qualified role (`namespace.collection.role`),
-/// which lives in an installed collection rather than this checkout; there
-/// is nothing local to walk, so it is left alone.
 fn expand_role(name: &str, dir: &Path, collector: &mut Collector) {
-    if name.is_empty() || name.contains('.') || is_templated(name) {
+    if name.is_empty() || is_templated(name) {
         return;
     }
-    if let Some(role_dir) = find_role_dir(dir, name) {
+    let local_name = match local_collection_role(name, dir) {
+        Some(short) => short,
+        // Some other collection's role: it lives in an installed
+        // collection rather than in this checkout, so there is nothing
+        // here to walk.
+        None if name.contains('.') => return,
+        None => name,
+    };
+    if let Some(role_dir) = find_role_dir(dir, local_name) {
         collector.walk_dir(&role_dir);
     }
+}
+
+/// The bare role name behind a fully qualified one, when the FQCN names
+/// *this* collection.
+///
+/// Inside a collection, a playbook refers to its own roles the long way
+/// round — `mycorp.infra.web`, not `web` — so treating every dotted name
+/// as foreign would skip exactly the roles a collection's own playbook
+/// drives. The namespace and name are checked against the `galaxy.yml`
+/// beside them, so this only claims a role the manifest agrees is ours.
+fn local_collection_role<'a>(name: &'a str, dir: &Path) -> Option<&'a str> {
+    let mut segments = name.split('.');
+    let (namespace, collection, role) = (segments.next()?, segments.next()?, segments.next()?);
+    if segments.next().is_some() {
+        return None;
+    }
+    let manifest = find_up(dir, "galaxy.yml").or_else(|| find_up(dir, "galaxy.yaml"))?;
+    let content = std::fs::read_to_string(&manifest).ok()?;
+    let parsed = parse_str(&content).ok()?;
+    let root = parsed.docs.first()?;
+    let declared = |key: &str| root.get(key).and_then(Node::as_str);
+    (declared("namespace") == Some(namespace) && declared("name") == Some(collection))
+        .then_some(role)
+}
+
+/// The nearest `file_name` at or above `start`, within the same bounded
+/// climb [`find_role_dir`] uses.
+fn find_up(start: &Path, file_name: &str) -> Option<PathBuf> {
+    let mut dir = Some(start);
+    for _ in 0..ROLE_SEARCH_DEPTH {
+        let d = dir?;
+        let candidate = d.join(file_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        dir = Some(d.parent().unwrap_or(Path::new("")));
+        if dir == Some(d) {
+            break;
+        }
+    }
+    None
 }
 
 fn find_role_dir(start: &Path, name: &str) -> Option<PathBuf> {
@@ -303,8 +388,9 @@ fn follow_file(dir: &Path, target: &str, collector: &mut Collector, traced: &mut
     if !path.is_file() {
         return;
     }
-    let rel = display_path(&path);
-    if is_excluded(&rel, collector.excludes) {
+    // An excluded file is not traced either: whatever it references is
+    // reached through a file the config asked to stay out of.
+    if collector.excludes.matches(&path) {
         return;
     }
     collector.push(path.clone(), false);
@@ -315,13 +401,38 @@ fn follow_file(dir: &Path, target: &str, collector: &mut Collector, traced: &mut
 mod tests {
     use super::*;
 
+    /// `exclude_paths` entries are gitignore patterns, the way
+    /// ansible-lint reads them — verified against the real thing, which
+    /// drops `sub/Docs/b.yml` for a config saying just `Docs/`.
     #[test]
-    fn exclusion_is_prefix_based() {
-        let excludes = vec!["vendor".to_string(), "roles/legacy/".to_string()];
-        assert!(is_excluded("vendor/x.yml", &excludes));
-        assert!(is_excluded("roles/legacy/tasks/main.yml", &excludes));
-        assert!(!is_excluded("vendored/x.yml", &excludes));
-        assert!(!is_excluded("roles/new/tasks/main.yml", &excludes));
+    fn exclusion_follows_gitignore_semantics() {
+        let root = Path::new("/project");
+        let excluder = Excluder::new(
+            root,
+            &[
+                "Docs/".to_string(),
+                "roles/legacy/".to_string(),
+                "/build".to_string(),
+                "*.bak.yml".to_string(),
+            ],
+        );
+        let excluded = |rel: &str| excluder.matches(&root.join(rel));
+
+        // No internal slash: matches at any depth, not just the root.
+        assert!(excluded("Docs/a.yml"));
+        assert!(excluded("roles/web/Docs/deep/a.yml"));
+
+        // An internal slash anchors to the root, as git has it.
+        assert!(excluded("roles/legacy/tasks/main.yml"));
+        assert!(!excluded("vendor/roles/legacy/tasks/main.yml"));
+
+        // A leading slash anchors too, and globs work.
+        assert!(excluded("build/x.yml"));
+        assert!(!excluded("sub/build/x.yml"));
+        assert!(excluded("roles/web/vars/old.bak.yml"));
+
+        assert!(!excluded("roles/new/tasks/main.yml"));
+        assert!(!excluded("Documentation/a.yml"));
     }
 
     // ---- reference expansion, over a real temp directory -----------------
@@ -503,18 +614,61 @@ mod tests {
             .write("site.yml", "---\n- hosts: all\n  roles:\n    - legacy\n")
             .write("roles/legacy/tasks/main.yml", "---\n- debug: msg=hi\n");
 
-        // `exclude_paths` patterns are matched against whatever form the
-        // candidate's path takes; a real CLI invocation keeps both
-        // relative, so the exclude here is built the same way the
-        // candidate paths under `project.dir` are.
-        let exclude = format!("{}/roles/legacy", display_path(&project.dir));
-        let candidates = discover(
+        // Patterns resolve against the project root, so the temp
+        // directory stands in for the working directory here.
+        let candidates = discover_in(
+            &project.dir,
             std::slice::from_ref(&project.dir.join("site.yml")),
-            &[exclude],
+            &["roles/legacy/".to_string()],
         );
         assert!(candidates
             .iter()
             .all(|c| !c.rel_path.contains("roles/legacy")));
+    }
+
+    /// A collection's own playbook refers to its roles by FQCN, so
+    /// treating every dotted name as foreign would skip precisely the
+    /// roles that playbook drives.
+    #[test]
+    fn an_fqcn_role_in_this_collection_is_followed() {
+        let project = Project::new("fqcn-local");
+        project
+            .write(
+                "galaxy.yml",
+                "---\nnamespace: mycorp\nname: infra\nversion: 1.0.0\n",
+            )
+            .write(
+                "pb_main.yml",
+                "---\n- hosts: all\n  roles:\n    - mycorp.infra.web\n",
+            )
+            .write("roles/web/tasks/main.yml", "---\n- debug: msg=hi\n");
+
+        assert_eq!(
+            project.discover_rel_paths("pb_main.yml"),
+            vec!["pb_main.yml", "roles/web/tasks/main.yml"]
+        );
+    }
+
+    /// ...but another collection's role still lives elsewhere, and a
+    /// same-named local directory must not be mistaken for it.
+    #[test]
+    fn an_fqcn_role_from_another_collection_is_left_alone() {
+        let project = Project::new("fqcn-foreign");
+        project
+            .write(
+                "galaxy.yml",
+                "---\nnamespace: mycorp\nname: infra\nversion: 1.0.0\n",
+            )
+            .write(
+                "pb_main.yml",
+                "---\n- hosts: all\n  roles:\n    - other.vendor.web\n",
+            )
+            .write("roles/web/tasks/main.yml", "---\n- debug: msg=hi\n");
+
+        assert_eq!(
+            project.discover_rel_paths("pb_main.yml"),
+            vec!["pb_main.yml"]
+        );
     }
 
     #[test]

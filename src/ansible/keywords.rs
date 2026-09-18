@@ -40,6 +40,11 @@ pub static TASK_KEYWORDS: &[&str] = &[
     "no_log",
     "notify",
     "poll",
+    // Connection port. A real task keyword, and one worth not forgetting:
+    // an unknown key here is taken to be the module being invoked, so a
+    // task carrying `port:` would otherwise be read as a call to a module
+    // named `port`.
+    "port",
     "register",
     "remote_user",
     "rescue",
@@ -150,12 +155,133 @@ pub static PYTHON_KEYWORDS: &[&str] = &[
     "with", "yield",
 ];
 
-/// Ansible's own "magic" variables (facts and loop/inventory context).
-/// Shadowing one of these with a user variable silently breaks whatever
-/// relied on the original value. `ansible_*`-prefixed facts are matched
-/// separately by prefix rather than listed here. Used by
-/// `var-naming[no-reserved]`.
+/// Names Ansible has already taken: every play/role/block/task keyword
+/// plus the Jinja globals a template can reach (`lookup`, `range`,
+/// `omit`, ...). A variable by one of these names is not a shadowing
+/// risk but an outright collision — Ansible resolves the keyword, and
+/// the variable is simply never seen. Used by `var-naming[no-reserved]`.
+///
+/// This mirrors ansible-core's `get_reserved_names()` exactly. Note what
+/// it does *not* contain: `ansible_*` connection variables. Those are
+/// tuning knobs Ansible expects people to set (see
+/// [`ALLOWED_SPECIAL_VAR_NAMES`] and [`READ_ONLY_VAR_NAMES`] for the two
+/// narrower `ansible_*` sets that do mean something).
 pub static RESERVED_VAR_NAMES: &[&str] = &[
+    "action",
+    "always",
+    "any_errors_fatal",
+    "args",
+    "async",
+    "async_val",
+    "become",
+    "become_exe",
+    "become_flags",
+    "become_method",
+    "become_user",
+    "block",
+    "changed_when",
+    "check_mode",
+    "collections",
+    "connection",
+    "cycler",
+    "debugger",
+    "delay",
+    "delegate_facts",
+    "delegate_to",
+    "dict",
+    "diff",
+    "environment",
+    "fact_path",
+    "failed_when",
+    "force_handlers",
+    "gather_facts",
+    "gather_timeout",
+    "handlers",
+    "hosts",
+    "ignore_errors",
+    "ignore_unreachable",
+    "joiner",
+    "lipsum",
+    "local_action",
+    "lookup",
+    "loop",
+    "loop_control",
+    "loop_with",
+    "max_fail_percentage",
+    "module_defaults",
+    "name",
+    "namespace",
+    "no_log",
+    "notify",
+    "now",
+    "omit",
+    "order",
+    "poll",
+    "port",
+    "post_tasks",
+    "pre_tasks",
+    "q",
+    "query",
+    "range",
+    "register",
+    "remote_user",
+    "rescue",
+    "retries",
+    "roles",
+    "run_once",
+    "serial",
+    "strategy",
+    "tags",
+    "tasks",
+    "throttle",
+    "timeout",
+    "undef",
+    "until",
+    "validate_argspec",
+    "vars",
+    "vars_files",
+    "vars_prompt",
+    "when",
+    "with_",
+];
+
+/// Special variables Ansible populates and a playbook only reads —
+/// inventory context, loop state, the running play's own identity.
+/// Assigning one is not a syntax problem, it is a value that will be
+/// overwritten or ignored. Used by `var-naming[read-only]`.
+///
+/// Deliberately *not* every `ansible_*` name: connection variables
+/// (`ansible_ssh_common_args`, `ansible_pipelining`, `ansible_port`, ...)
+/// are meant to be set per host or per play, and flagging them would
+/// condemn ordinary inventory.
+pub static READ_ONLY_VAR_NAMES: &[&str] = &[
+    "ansible_check_mode",
+    "ansible_collection_name",
+    "ansible_config_file",
+    "ansible_dependent_role_names",
+    "ansible_diff_mode",
+    "ansible_forks",
+    "ansible_index_var",
+    "ansible_inventory_sources",
+    "ansible_limit",
+    "ansible_local",
+    "ansible_loop",
+    "ansible_loop_var",
+    "ansible_parent_role_names",
+    "ansible_parent_role_paths",
+    "ansible_play_batch",
+    "ansible_play_hosts",
+    "ansible_play_hosts_all",
+    "ansible_play_name",
+    "ansible_play_role_names",
+    "ansible_playbook_python",
+    "ansible_role_name",
+    "ansible_role_names",
+    "ansible_run_tags",
+    "ansible_search_path",
+    "ansible_skip_tags",
+    "ansible_verbosity",
+    "ansible_version",
     "group_names",
     "groups",
     "hostvars",
@@ -171,12 +297,32 @@ pub static RESERVED_VAR_NAMES: &[&str] = &[
     "role_path",
 ];
 
+/// `ansible_*` names Ansible uses but expects people to set anyway, so
+/// no variant of `var-naming` fires on them.
+pub static ALLOWED_SPECIAL_VAR_NAMES: &[&str] = &[
+    "ansible_become_user",
+    "ansible_connection",
+    "ansible_facts",
+    "ansible_host",
+    "ansible_python_interpreter",
+    "ansible_remote_tmp",
+    "ansible_user",
+];
+
 pub fn is_python_keyword(name: &str) -> bool {
     PYTHON_KEYWORDS.binary_search(&name).is_ok()
 }
 
 pub fn is_reserved_var_name(name: &str) -> bool {
-    name.starts_with("ansible_") || RESERVED_VAR_NAMES.binary_search(&name).is_ok()
+    RESERVED_VAR_NAMES.binary_search(&name).is_ok()
+}
+
+pub fn is_read_only_var_name(name: &str) -> bool {
+    READ_ONLY_VAR_NAMES.binary_search(&name).is_ok()
+}
+
+pub fn is_allowed_special_var_name(name: &str) -> bool {
+    ALLOWED_SPECIAL_VAR_NAMES.binary_search(&name).is_ok()
 }
 
 #[cfg(test)]
@@ -189,6 +335,8 @@ mod tests {
         assert!(BUILTIN_MODULES.windows(2).all(|w| w[0] < w[1]));
         assert!(PYTHON_KEYWORDS.windows(2).all(|w| w[0] < w[1]));
         assert!(RESERVED_VAR_NAMES.windows(2).all(|w| w[0] < w[1]));
+        assert!(READ_ONLY_VAR_NAMES.windows(2).all(|w| w[0] < w[1]));
+        assert!(ALLOWED_SPECIAL_VAR_NAMES.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]
@@ -205,8 +353,26 @@ mod tests {
         assert!(is_python_keyword("class"));
         assert!(is_python_keyword("import"));
         assert!(!is_python_keyword("classroom"));
-        assert!(is_reserved_var_name("groups"));
-        assert!(is_reserved_var_name("ansible_facts"));
+        assert!(is_reserved_var_name("hosts"));
+        assert!(is_reserved_var_name("lookup"));
         assert!(!is_reserved_var_name("my_groups"));
+
+        // Read-only context is its own category, and `groups` is one of
+        // those rather than a keyword collision.
+        assert!(is_read_only_var_name("groups"));
+        assert!(!is_reserved_var_name("groups"));
+
+        // Connection variables belong to no list at all: setting them is
+        // how you configure a host.
+        for tunable in [
+            "ansible_ssh_common_args",
+            "ansible_pipelining",
+            "ansible_port",
+        ] {
+            assert!(!is_reserved_var_name(tunable));
+            assert!(!is_read_only_var_name(tunable));
+            assert!(!is_allowed_special_var_name(tunable));
+        }
+        assert!(is_allowed_special_var_name("ansible_facts"));
     }
 }

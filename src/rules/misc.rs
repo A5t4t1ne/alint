@@ -477,21 +477,53 @@ impl Rule for NoHandlerRule {
             return;
         }
         let Some(when) = task.get("when") else { return };
-        for_each_condition(when, &mut |node, text| {
-            if references_changed(text) {
-                ctx.report(
-                    "no-handler",
-                    node.span,
-                    "Tasks that run when changed should likely be handlers; \
-                     consider `notify:` plus a handler instead",
-                );
-            }
-        });
+        // A `when:` list is an implicit `and`, so anything longer than a
+        // single entry gates the task on more than the change alone —
+        // the same reason [`references_changed`] bails on a compound
+        // condition, and the same cut ansible-lint makes.
+        let condition = match &when.value {
+            Value::Str(_) => when,
+            Value::Seq(items) if items.len() == 1 => &items[0],
+            _ => return,
+        };
+        let Some(text) = condition.as_str() else {
+            return;
+        };
+        if references_changed(text) {
+            ctx.report(
+                "no-handler",
+                condition.span,
+                "Tasks that run when changed should likely be handlers; \
+                 consider `notify:` plus a handler instead",
+            );
+        }
     }
 }
 
+/// Whether a `when:` condition tests *only* whether something changed.
+///
+/// A condition that also tests something else is not a handler in
+/// disguise: a handler runs on notification, so moving the task would
+/// silently drop the other half of the test. Hence the bail-out on
+/// `and`/`or`/`not`, which is a whole-word match — `and(x)` is a call,
+/// not the operator, and ansible-lint reads it the same way.
 fn references_changed(text: &str) -> bool {
-    text.contains(".changed") || text.contains(" is changed") || text.ends_with("is changed")
+    if text
+        .split_whitespace()
+        .any(|word| matches!(word, "and" | "or" | "not"))
+    {
+        return false;
+    }
+    // Every spelling Ansible accepts for "did this change": attribute,
+    // the deprecated `changed` filter, either subscript, and the test.
+    const CHANGED: [&str; 5] = [
+        ".changed",
+        "|changed",
+        "[\"changed\"]",
+        "['changed']",
+        "is changed",
+    ];
+    CHANGED.iter().any(|needle| text.contains(needle))
 }
 
 // ---------------------------------------------------------------------------
@@ -712,6 +744,51 @@ mod tests {
             "- name: T\n  ansible.builtin.command: restart-thing\n  when: config_result.changed\n  changed_when: false\n",
         );
         assert!(!has_rule(&ok, "no-handler"));
+    }
+
+    /// Every spelling and every escape hatch, checked case by case
+    /// against ansible-lint's `_changed_in_when`.
+    #[test]
+    fn no_handler_matches_upstreams_notion_of_a_change_test() {
+        let fires = |when: &str| {
+            let src = format!(
+                "- name: T\n  ansible.builtin.command: restart-thing\n  when: {when}\n  changed_when: false\n"
+            );
+            has_rule(&lint_tasks(&src), "no-handler")
+        };
+
+        // The five spellings Ansible accepts.
+        assert!(fires("result.changed"));
+        assert!(fires("result is changed"));
+        assert!(fires("result|changed"));
+        assert!(fires("result['changed']"));
+        assert!(fires("result[\"changed\"]"));
+        assert!(fires("result.changed | bool"));
+
+        // A compound condition tests more than the change, so a handler
+        // would not preserve what it means.
+        assert!(!fires("result.changed and other"));
+        assert!(!fires("result.changed or other"));
+        assert!(!fires("not result.changed"));
+        // ...but only as a whole word: `and(x)` is a call, not the operator.
+        assert!(fires("result.changed and(other)"));
+
+        assert!(!fires("other_thing"));
+    }
+
+    /// A `when:` list is an implicit `and`: one entry is the condition,
+    /// more than one is a compound the rule stays out of.
+    #[test]
+    fn no_handler_reads_a_when_list_the_way_ansible_does() {
+        let listed = |entries: &str| {
+            let src = format!(
+                "- name: T\n  ansible.builtin.command: restart-thing\n  when:\n{entries}  changed_when: false\n"
+            );
+            has_rule(&lint_tasks(&src), "no-handler")
+        };
+        assert!(listed("    - result.changed\n"));
+        assert!(!listed("    - result.changed\n    - other\n"));
+        assert!(!listed("    - other\n    - result.changed\n"));
     }
 
     #[test]
