@@ -52,6 +52,17 @@ const LOG_INFO: u32 = 3;
 /// whole file cannot build a menu with thousands of entries in it.
 const MAX_CODE_ACTIONS: usize = 64;
 
+/// Opt-in rules the editor turns on anyway.
+///
+/// The command line leaves these off so its output stays diffable
+/// against ansible-lint, which has no equivalent of them. That argument
+/// does not apply to a buffer being typed into: nothing is comparing an
+/// editor session to a reference run, and a keyword holding a value of
+/// the wrong type is exactly the mistake worth catching before it is
+/// saved. A project can still silence one through `skip_list`, which is
+/// applied after this.
+const EDITOR_EXTRAS: &[&str] = &["keyword"];
+
 /// Serve one LSP session on stdin/stdout until the client disconnects.
 /// Returns the process exit code the spec asks for: 0 after a clean
 /// `shutdown`/`exit` handshake, 1 if the stream ended without one.
@@ -289,7 +300,7 @@ impl<W: Write> Server<W> {
         // therefore on which findings are warnings rather than errors.
         let config = config.merge_cli(None, &[], &[], &[]);
         let rules = active_rules(config.profile, |id, tags| {
-            config.is_enabled_extra(id, id, tags)
+            EDITOR_EXTRAS.contains(&id) || config.is_enabled_extra(id, id, tags)
         });
         self.config = config;
         self.rules = rules;

@@ -54,8 +54,14 @@ impl Rule for ArgsRule {
         Some(Profile::Moderate)
     }
 
+    /// `experimental` is not decoration: it is in ansible-lint's
+    /// [`crate::config::DEFAULT_WARN_LIST`], so carrying the tag is what
+    /// makes these findings *warnings* by default the way upstream's are
+    /// — same findings, same grade, and a clean run still exits 0.
+    /// A project that sets its own `warn_list` drops the default and
+    /// gets errors instead, again in both tools.
     fn tags(&self) -> &'static [&'static str] {
-        &["syntax"]
+        &["syntax", "experimental"]
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
