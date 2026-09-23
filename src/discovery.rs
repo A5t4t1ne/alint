@@ -1,9 +1,13 @@
 //! File discovery: which YAML files get linted.
 //!
 //! Directories are walked with the `ignore` crate, so `.gitignore` rules
-//! and hidden directories (`.git`, `.github`, ...) are respected the same
-//! way ripgrep does it. Files passed explicitly on the command line are
-//! always linted, whatever their name.
+//! are respected the same way ripgrep's are. Unlike ripgrep, hidden
+//! directories are *not* skipped wholesale — only the small, specific
+//! list ansible-lint's own discovery excludes (`.git`, `.tox`, ... — see
+//! [`ALWAYS_EXCLUDED`]), so `.github/workflows/*.yml` stays in scope,
+//! matching upstream's own `DEFAULT_KINDS` entry for it. Files passed
+//! explicitly on the command line are always linted, whatever their
+//! name.
 //!
 //! A directory argument already contains everything under it, roles
 //! included. A single file does not: `alint site.yml` gives the walker
@@ -150,7 +154,21 @@ impl Collector {
         if !self.walked_dirs.insert(dir.to_path_buf()) {
             return;
         }
-        let walker = WalkBuilder::new(dir).follow_links(false).build();
+        let walker = WalkBuilder::new(dir)
+            .follow_links(false)
+            // The `ignore` crate's own default treats every dotfile and
+            // dotdir as hidden and skips it outright — which drops
+            // `.github/workflows/*.yml`, files ansible-lint deliberately
+            // does lint (`DEFAULT_KINDS` names `.github/**/*.yml`
+            // explicitly, and its own file walk excludes only a specific
+            // short list of directories, not "anything starting with a
+            // dot"). So hidden files stay in scope here, and
+            // `is_always_excluded` reproduces that same specific list
+            // instead — including the one entry on it that matters most
+            // to get right: `.git` itself, which must never be walked.
+            .hidden(false)
+            .filter_entry(|entry| !is_always_excluded(entry.file_name()))
+            .build();
         for entry in walker.flatten() {
             if !entry.file_type().is_some_and(|t| t.is_file()) {
                 continue;
@@ -161,6 +179,26 @@ impl Collector {
             self.push(entry.into_path(), false);
         }
     }
+}
+
+/// Directory (or file) names ansible-lint's own file discovery always
+/// skips, verbatim from `get_all_files`'s hardcoded pathspec — a small,
+/// specific list, not "anything hidden". Matched by name at any depth,
+/// the same way a bare `.gitignore` entry with no slash in it works.
+const ALWAYS_EXCLUDED: &[&str] = &[
+    ".ansible",
+    ".git",
+    ".tox",
+    ".mypy_cache",
+    "__pycache__",
+    ".DS_Store",
+    ".coverage",
+    ".pytest_cache",
+    ".ruff_cache",
+];
+
+fn is_always_excluded(name: &std::ffi::OsStr) -> bool {
+    ALWAYS_EXCLUDED.iter().any(|excluded| name == *excluded)
 }
 
 fn has_yaml_extension(path: &Path) -> bool {
@@ -697,5 +735,67 @@ mod tests {
         let candidates = discover(std::slice::from_ref(&project.dir), &[]);
         let rels: Vec<String> = candidates.into_iter().map(|c| c.rel_path).collect();
         assert_eq!(rels.len(), 2, "{rels:?}");
+    }
+
+    /// `.github/workflows/*.yml` stays in scope — ansible-lint's own
+    /// `DEFAULT_KINDS` names it explicitly, and its file discovery
+    /// excludes only a short, specific list of directories, not every
+    /// dotfile. Missing this file was the reported gap.
+    #[test]
+    fn hidden_directories_are_walked_except_the_excluded_ones() {
+        let project = Project::new("hidden-dirs");
+        project
+            .write(".github/workflows/release.yml", "---\nname: r\n")
+            .write("roles/r/tasks/main.yml", "---\n- debug: msg=hi\n");
+
+        let candidates = discover(std::slice::from_ref(&project.dir), &[]);
+        let rels: Vec<String> = candidates.into_iter().map(|c| c.rel_path).collect();
+        assert!(
+            rels.iter()
+                .any(|r| r.ends_with(".github/workflows/release.yml")),
+            "{rels:?}"
+        );
+    }
+
+    /// `.git` must never be walked — it is on ansible-lint's own exclude
+    /// list, and unlike the general "skip everything hidden" default this
+    /// now deliberately departs from, there is no version of this where
+    /// walking a repository's own object store is desirable: it is large,
+    /// its contents are not YAML in any meaningful sense, and a `.yml`
+    /// blob living inside a loose git object would be pure noise.
+    #[test]
+    fn dot_git_is_never_walked() {
+        let project = Project::new("dot-git");
+        project
+            .write("roles/r/tasks/main.yml", "---\n- debug: msg=hi\n")
+            // A real git repo's objects aren't named `*.yml`, but a
+            // maximally hostile one could contain a file that looks
+            // like one; the guarantee has to hold regardless of name.
+            .write(".git/objects/aa/bad.yml", "---\nnot: real\n")
+            .write(".git/config", "[core]\n");
+
+        let candidates = discover(std::slice::from_ref(&project.dir), &[]);
+        let rels: Vec<String> = candidates.into_iter().map(|c| c.rel_path).collect();
+        assert!(!rels.iter().any(|r| r.contains(".git/")), "{rels:?}");
+        assert_eq!(rels.len(), 1, "{rels:?}");
+    }
+
+    /// The rest of ansible-lint's own exclude list, all at once: none of
+    /// these ever surface a file, however deeply one is buried inside.
+    #[test]
+    fn ansible_lints_other_excluded_directories_are_skipped_too() {
+        let project = Project::new("other-excludes");
+        project
+            .write("roles/r/tasks/main.yml", "---\n- debug: msg=hi\n")
+            .write(".tox/py311/site-packages/x.yml", "---\nx: 1\n")
+            .write(".mypy_cache/3.11/x.yml", "---\nx: 1\n")
+            .write("__pycache__/x.yml", "---\nx: 1\n")
+            .write(".pytest_cache/x.yml", "---\nx: 1\n")
+            .write(".ruff_cache/x.yml", "---\nx: 1\n")
+            .write(".ansible/collections/x.yml", "---\nx: 1\n");
+
+        let candidates = discover(std::slice::from_ref(&project.dir), &[]);
+        let rels: Vec<String> = candidates.into_iter().map(|c| c.rel_path).collect();
+        assert_eq!(rels.len(), 1, "{rels:?}");
     }
 }

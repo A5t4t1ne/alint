@@ -204,6 +204,14 @@ depth (`Docs/` also excludes `roles/web/Docs/`), a leading slash anchors
 to the project root (`/build`), and globs and negation work
 (`roles/*/molecule`, `!keep.yml`).
 
+A directory scan does **not** skip hidden directories wholesale — only
+`.git`, `.tox`, `.mypy_cache`, `__pycache__`, `.ansible`,
+`.pytest_cache`, `.ruff_cache`, matching ansible-lint's own short,
+specific exclude list, rather than the "anything starting with a dot"
+default most directory walkers use. `.github/workflows/*.yml` is the
+case this makes a difference for: it stays in scope, matching upstream's
+own `DEFAULT_KINDS` entry for it.
+
 ### Severity
 
 Findings are `error` unless the rule's full id, base id, or a tag it
