@@ -3,6 +3,25 @@
 //! Variants: `fqcn[action-core]` (short or `ansible.legacy.` names of
 //! builtin modules) and `fqcn[action]` (short names of non-builtin
 //! modules, where the canonical collection cannot be known statically).
+//!
+//! # Why `[action]` is opt-in
+//!
+//! `[action-core]` needs no lookup: a name in the builtin table is a
+//! builtin, and alint and ansible-lint agree on those to the finding.
+//!
+//! `[action]` is the opposite. ansible-lint reports it only once its
+//! plugin loader has *resolved* the name to a real collection module —
+//! so it stays quiet on anything it cannot find. alint has no loader,
+//! so the same check becomes "every unqualified name that is not a
+//! builtin", which is a different rule wearing the same id. On a
+//! project whose tasks call collection modules unqualified (a
+//! `collections:` keyword in the play, the common shape in integration
+//! tests) that is hundreds of findings upstream does not make — 468
+//! against 3 on AWX.
+//!
+//! The advice is still good: qualify your module names. It just cannot
+//! be the default when the tool cannot tell a collection module from a
+//! typo. `--extra` turns it on.
 
 use crate::ansible::keywords::is_builtin_module;
 use crate::ansible::Task;
@@ -70,7 +89,7 @@ impl Rule for FqcnRule {
                 format!("Use `ansible.builtin.{module}` instead of `{module}`"),
                 fix(module),
             );
-        } else {
+        } else if ctx.file.extra_checks {
             ctx.report(
                 "fqcn[action]",
                 action.key_span,
@@ -96,10 +115,23 @@ mod tests {
         assert!(has_rule(&results, "fqcn[action-core]"));
     }
 
+    /// A name alint cannot resolve is only reported under `--extra`.
+    /// ansible-lint reports this variant only for names its plugin
+    /// loader *did* resolve, so on by default it would fire on every
+    /// collection module a play calls unqualified.
     #[test]
-    fn short_unknown_module_gets_generic_advice() {
-        let results = lint_tasks("- name: T\n  mount:\n    path: /mnt\n");
-        assert!(has_rule(&results, "fqcn[action]"));
+    fn an_unresolvable_short_module_is_only_flagged_under_extras() {
+        let src = "- name: T\n  mount:\n    path: /mnt\n";
+        assert!(!has_rule(&lint_tasks(src), "fqcn[action]"));
+        assert!(has_rule(
+            &crate::rules::testutil::lint_tasks_with_extras(src),
+            "fqcn[action]"
+        ));
+        // The builtin half needs no lookup and stays on.
+        assert!(has_rule(
+            &lint_tasks("- name: T\n  command: echo hi\n  changed_when: false\n"),
+            "fqcn[action-core]"
+        ));
     }
 
     #[test]
