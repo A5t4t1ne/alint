@@ -617,14 +617,17 @@ four guards.
 Worth knowing before you rely on it:
 
 - **A play's `collections:` list is not read.** A bare module name is
-  resolved against `ansible.builtin` only, by name. If it also happens
-  to be a real builtin's name (`group`, `host`, `template`, …) but the
-  enclosing play's `collections:` actually routes it to a different
-  collection's module of the same name, `args`, `fqcn[action-core]` and
-  `keyword` will validate it against the *wrong* module's spec — this is
-  distinct from `fqcn[action]`'s gap (an unqualified name that resolves
-  to nothing) and currently has no guard. Qualify the module name
-  (`awx.awx.group` rather than `group`) to sidestep it.
+  resolved against `ansible.builtin` only, by name. This turns out not
+  to be the trap it looks like: verified directly against real
+  ansible-core, an unqualified name that collides with a real builtin's
+  (`group`, `host`, `template`, …) resolves to the builtin *regardless*
+  of an active `collections:` list — Ansible itself always checks
+  `ansible.builtin`/`ansible.legacy` first, so alint agrees with
+  upstream on exactly this case. The real gap is narrower: a bare name
+  that exists *only* in a declared collection (no builtin of the same
+  name) is invisible to alint — `args`/`keyword` simply do not
+  validate it (safe: no finding, not a wrong one), and `fqcn[action]`
+  covers advising on it, behind `--extra`.
 - **`roles_path` is not read.** A bare role name resolves by walking up
   from the referencing file looking for `roles/<name>` (and an FQCN
   resolves against the local `galaxy.yml`), which covers the standard
