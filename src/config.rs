@@ -98,16 +98,14 @@ pub struct Config {
 /// (`ansiblelint/data/.yamllint` upstream), which is why `document_start`
 /// is off by default: ansible-lint disables it too.
 ///
-/// Only rules alint implements at the text level (in
-/// [`crate::rules::yaml_rules`]) are configurable here. `key-duplicates`
-/// and `truthy` are checked during YAML parsing itself (see
-/// [`crate::yaml::loader`]) rather than here, so they stay always-on
-/// regardless of a project's `.yamllint` — matching yamllint's own
-/// default of `enable` for both, which ansible-lint does not override.
-/// `octal-values` is also detected during parsing (same module), but —
-/// unlike those two — it *is* independently configurable via
-/// `forbid_implicit_octal`/`forbid_explicit_octal` below: `yaml_rules`
-/// filters the loader's findings against these flags before reporting.
+/// Most rules alint implements at the text level (in
+/// [`crate::rules::yaml_rules`]) are configurable here; `key-duplicates`,
+/// `truthy` and `octal-values` are instead detected during YAML parsing
+/// itself (see [`crate::yaml::loader`]) and filtered against `truthy`/
+/// `forbid_implicit_octal`/`forbid_explicit_octal` below before
+/// `yaml_rules` reports them. `key-duplicates` alone has no
+/// configuration alint reads, so it stays unconditionally on — matching
+/// yamllint's own default, which ansible-lint's overlay does not touch.
 #[derive(Debug, Clone)]
 pub struct YamllintConfig {
     pub document_start: bool,
@@ -130,6 +128,12 @@ pub struct YamllintConfig {
     pub empty_lines: Option<EmptyLines>,
     /// Comment formatting. `None` means the rule is disabled.
     pub comments: Option<Comments>,
+    /// Flag a non-canonical truthy spelling (`True`, `yes`, `On`, ...).
+    /// Unlike `forbid_implicit_octal`/`forbid_explicit_octal`, yamllint's
+    /// *own* default already has this on — ansible-lint's overlay does
+    /// not touch it — so `true` is the right default both with and
+    /// without a project `.yamllint`.
+    pub truthy: bool,
 }
 
 /// yamllint's `comments` rule.
@@ -191,6 +195,7 @@ impl Default for YamllintConfig {
             forbid_explicit_octal: true,
             empty_lines: Some(EmptyLines::default()),
             comments: Some(Comments::default()),
+            truthy: true,
         }
     }
 }
@@ -344,6 +349,31 @@ pub fn load_yamllint(path: &Path) -> Result<YamllintConfig, ConfigError> {
     let Some(root) = parsed.docs.first() else {
         return Ok(config);
     };
+
+    // `extends:` chains are not resolved in general (see the README's
+    // Known limitations), but this one case is worth getting right on
+    // its own: yamllint's own bundled `default` preset (and `relaxed`,
+    // which itself extends `default`) sets `octal-values: disable`. A
+    // project's `.yamllint` inherits that as a plain boolean, and
+    // ansible-lint's own config merge (`YamlLintConfig.extend`) gives a
+    // non-dict rule value from the project's file priority over
+    // whatever ansible-lint's bundled overlay says — so it *replaces*
+    // the overlay's `octal-values: {forbid-implicit-octal: true, ...}`
+    // outright, rather than leaving it in place. Concretely: almost
+    // every real `.yamllint` starts `extends: default`, and unless that
+    // project file itself reconfigures `octal-values`, the effective
+    // setting is *disabled* — the opposite of what a bare "the overlay
+    // wins by default" reading of `.yamllint` would suggest, and the
+    // reason alint used to report octal findings a real ansible-lint
+    // run does not.
+    if matches!(
+        root.get("extends").and_then(Node::as_str),
+        Some("default") | Some("relaxed")
+    ) {
+        config.forbid_implicit_octal = false;
+        config.forbid_explicit_octal = false;
+    }
+
     let Some(rules) = root.get("rules").and_then(Node::as_map) else {
         return Ok(config);
     };
@@ -362,6 +392,7 @@ pub fn load_yamllint(path: &Path) -> Result<YamllintConfig, ConfigError> {
                 &mut config.forbid_implicit_octal,
                 &mut config.forbid_explicit_octal,
             ),
+            Some("truthy") => apply_toggle(value, &mut config.truthy),
             _ => {}
         }
     }
@@ -582,6 +613,49 @@ mod tests {
         let result = load_yamllint(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         result
+    }
+
+    /// `extends: default` inherits yamllint's own `octal-values: disable`
+    /// (see `yamllint/conf/default.yaml`), which — per
+    /// `YamlLintConfig.extend()` — replaces ansible-lint's overlay
+    /// setting outright rather than leaving it in place. Verified
+    /// against a real project's `.yamllint` (AWX) that reproduces
+    /// exactly this shape.
+    #[test]
+    fn extends_default_turns_octal_values_off_unless_reconfigured() {
+        let config = load_yamllint_text("extends: default\nrules:\n  line-length: disable\n");
+        assert!(!config.forbid_implicit_octal);
+        assert!(!config.forbid_explicit_octal);
+
+        // `relaxed` itself extends `default`, so the same applies.
+        let config = load_yamllint_text("extends: relaxed\n");
+        assert!(!config.forbid_implicit_octal);
+
+        // An explicit setting in the project's own file still wins.
+        let config = load_yamllint_text(
+            "extends: default\nrules:\n  octal-values:\n    forbid-implicit-octal: true\n",
+        );
+        assert!(config.forbid_implicit_octal);
+        assert!(!config.forbid_explicit_octal);
+
+        // Extending anything else is outside what alint models; the
+        // ansible-lint baseline (forced on) is left alone.
+        let config = load_yamllint_text("rules:\n  line-length: disable\n");
+        assert!(config.forbid_implicit_octal);
+    }
+
+    #[test]
+    fn yamllint_truthy_is_configurable() {
+        let config = load_yamllint_text("rules:\n  truthy: disable\n");
+        assert!(!config.truthy);
+
+        let config = load_yamllint_text("rules:\n  truthy:\n    level: warning\n");
+        assert!(config.truthy);
+
+        // Untouched, truthy stays on — matching yamllint's own default,
+        // which ansible-lint's overlay does not change.
+        let config = load_yamllint_text("rules:\n  line-length: disable\n");
+        assert!(config.truthy);
     }
 
     #[test]

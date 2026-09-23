@@ -35,6 +35,9 @@ impl Rule for YamlRule {
             let allowed = match warning.octal_kind {
                 Some(OctalKind::Implicit) => yamllint.forbid_implicit_octal,
                 Some(OctalKind::Explicit) => yamllint.forbid_explicit_octal,
+                // key-duplicates has no off switch (see the doc comment
+                // on `YamllintConfig`); truthy does, via `.yamllint`.
+                None if warning.rule == "yaml[truthy]" => yamllint.truthy,
                 None => true,
             };
             if allowed {
@@ -532,6 +535,20 @@ b: 2
                 .into_iter()
                 .any(|(id, _)| id == "yaml[comments]")
         );
+    }
+
+    /// The loader always emits the warning; whether `yaml_rules` reports
+    /// it is what `.yamllint`'s `truthy` key controls, end to end.
+    #[test]
+    fn truthy_is_silenced_by_config() {
+        let src = "a: 1\nb: yes\n";
+        let on = lint("roles/r/tasks/main.yml", src);
+        assert!(has_rule(&on, "yaml[truthy]"));
+
+        let mut config = Config::default();
+        config.yamllint.truthy = false;
+        let off = lint_with_config("roles/r/tasks/main.yml", src, &config);
+        assert!(!off.iter().any(|(id, _)| id == "yaml[truthy]"));
     }
 
     #[test]
