@@ -134,6 +134,16 @@ fn load_failure(path: Arc<str>, message: String, severity: Severity) -> Violatio
     }
 }
 
+/// Whether `rel_path` has a `templates` directory anywhere in it —
+/// matching ansible-lint's `**/templates/**/*.*`, which needs no further
+/// segment after `templates/` (`templates/foo.yml` counts, not just
+/// `templates/sub/foo.yml`) and applies at any depth.
+fn is_under_templates_dir(rel_path: &str) -> bool {
+    let mut components = rel_path.split('/');
+    components.next_back(); // the file name itself is not a directory
+    components.any(|part| part == "templates")
+}
+
 /// Whether a play or task carries `tags: [skip_ansible_lint]`, Ansible's
 /// long-standing in-file opt-out from linting.
 ///
@@ -185,6 +195,19 @@ pub fn lint_source_in(
     rules: &[&'static dyn Rule],
     workspace: Workspace<'_>,
 ) -> Vec<Violation> {
+    // ansible-lint classifies anything under a `templates/` directory as
+    // opaque `text` before it ever tries to parse it (`DEFAULT_KINDS`:
+    // `{"text": "**/templates/**/*.*"}`), and every rule — including its
+    // own YAML syntax check — bails on a file whose kind isn't YAML. The
+    // reason is exactly the case this guards: a `.yml`-named Jinja
+    // template can carry `{% if %}` outside any string, which is not
+    // YAML at all and was never meant to be. Reporting a `load-failure`
+    // on it is not a finding, it is alint failing to notice the file was
+    // never YAML to begin with.
+    if is_under_templates_dir(rel_path) {
+        return Vec::new();
+    }
+
     let path: Arc<str> = Arc::from(rel_path);
     let role = role_of(rel_path);
     let mut out: Vec<Violation> = Vec::new();
@@ -485,7 +508,39 @@ h: [*g, *g, *g, *g, *g, *g, *g, *g, *g]
 
     /// A block carries keywords of its own, and every rule that reads a
     /// keyword applies to it — which it cannot do if only the block's
-    /// children are ever handed out.
+    /// A `.yml`-named file under `templates/` is not linted at all,
+    /// matching ansible-lint's `DEFAULT_KINDS` entry for that directory
+    /// (`{"text": "**/templates/**/*.*"}`). Such files can carry raw
+    /// Jinja control structures outside any string — legal in a template
+    /// that gets rendered before it is ever read as YAML, and not
+    /// something a `load-failure` should be reported about.
+    #[test]
+    fn files_under_a_templates_directory_are_not_linted() {
+        let config = Config::default();
+        // This exact shape: a `{% if %}` block with no enclosing quotes,
+        // which is not valid YAML on its own.
+        let src = "receptor_mintls13: false\n{% if instance.node_type == \"execution\" %}\nreceptor_work_commands: 1\n{% endif %}\n";
+
+        for path in [
+            "awx/api/templates/instance_install_bundle/group_vars/all.yml",
+            "roles/x/templates/one_level.yml",
+            "templates/at_the_root.yml",
+        ] {
+            let out = lint_source(path, src, &config, REGISTRY);
+            assert!(out.is_empty(), "{path}: {out:?}");
+        }
+
+        // A sibling that merely mentions "templates" without being one
+        // is unaffected.
+        let out = lint_source(
+            "roles/x/templates_dir_but_not/tasks/main.yml",
+            src,
+            &config,
+            REGISTRY,
+        );
+        assert!(out.iter().any(|v| v.rule == "load-failure"));
+    }
+
     #[test]
     fn keywords_on_a_block_are_checked() {
         let config = Config::default();
