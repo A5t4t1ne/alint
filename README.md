@@ -86,18 +86,29 @@ applies to anything pulled in this way.
 ### Inline suppression
 
 A trailing `# noqa` comment suppresses every finding on that line;
-`# noqa: rule,rule2` suppresses only the named rules or tags (matched the
-same way `skip_list` entries are — full id, base id, or `base[` prefix):
+`# noqa: rule,rule2` (the colon is optional — `# noqa rule,rule2` works
+too, matching upstream) suppresses only the named rules or tags (matched
+the same way `skip_list` entries are — full id, base id, or `base[`
+prefix):
 
 ```yaml
 - name: Legacy step, do not touch
   ansible.builtin.command: /opt/legacy/run.sh  # noqa: command-instead-of-module
 ```
 
-Matching is textual (line-based), the same tradeoff ansible-lint itself
-makes — a `#` inside a quoted scalar is not distinguished from a real
-comment, which in practice is never an issue since noqa is a convention
-placed at the end of a real source line.
+For a task- or play-scoped finding, the directive does not have to sit
+on the finding's own line — it reaches the whole enclosing task or play,
+the same way ansible-lint's own does:
+
+```yaml
+- name: Install collection requirements  # noqa: no-changed-when
+  ansible.builtin.command: ansible-galaxy collection install -r requirements.yml
+```
+
+Detecting the directive itself is textual, the same tradeoff ansible-lint
+itself makes — a `#` inside a quoted scalar is not distinguished from a
+real comment, which in practice is never an issue since noqa is a
+convention placed at the end of a real source line.
 
 ### Autofix
 

@@ -6,16 +6,26 @@
 //! `skip_list` entries are (full id, base id, or a rule tag — see
 //! [`crate::config::id_matches`]).
 //!
-//! Detection is purely textual, scanning raw lines rather than the parsed
-//! tree — the same tradeoff ansible-lint itself makes. This means a `#`
-//! inside a quoted scalar is not distinguished from a real comment. That
-//! is an accepted imprecision: noqa comments are a convention placed at
-//! the end of a real source line, not fabricated inside string content,
-//! so it is not a practical problem.
+//! A directive's *reach* is not always just its own line, though: a
+//! task- or play-scoped finding is checked against every line of the
+//! enclosing task/play, not only the finding's own anchor line —
+//! matching ansible-lint's own model, which unions every `# noqa`
+//! comment found anywhere inside a task's YAML node and applies it to
+//! the whole task. See [`crate::rules::Ctx::enter_scope`] and
+//! [`is_suppressed`].
+//!
+//! Detection of the directive itself is purely textual, scanning raw
+//! lines rather than the parsed tree — the same tradeoff ansible-lint
+//! itself makes. This means a `#` inside a quoted scalar is not
+//! distinguished from a real comment. That is an accepted imprecision:
+//! noqa comments are a convention placed at the end of a real source
+//! line, not fabricated inside string content, so it is not a practical
+//! problem.
 
 use std::collections::HashMap;
 
 use crate::config::id_matches;
+use crate::yaml::Span;
 
 #[derive(Debug, Clone)]
 pub enum Directive {
@@ -38,15 +48,25 @@ pub fn parse(content: &str) -> NoqaMap {
     map
 }
 
-/// Whether a finding at `line` is suppressed by a directive on that line.
-pub fn is_suppressed(map: &NoqaMap, line: u32, full_id: &str, base_id: &str) -> bool {
-    match map.get(&line) {
+/// Whether a finding is suppressed by a directive anywhere within
+/// `scope` (inclusive of both ends).
+///
+/// A single line — `scope.start.line == scope.end.line` — is the
+/// original per-line convention: a `# noqa` suppresses only findings
+/// anchored to that exact line. A wider scope is how a task-scoped
+/// finding is checked: ansible-lint collects every `# noqa` comment
+/// anywhere inside a task's YAML node and applies the union to the
+/// whole task, so a directive on the `name:` line reaches a finding
+/// several lines later in the same task — see [`crate::rules::Ctx::
+/// enter_scope`] for where that range comes from.
+pub fn is_suppressed(map: &NoqaMap, scope: Span, full_id: &str, base_id: &str) -> bool {
+    (scope.start.line..=scope.end.line).any(|line| match map.get(&line) {
         None => false,
         Some(Directive::All) => true,
         Some(Directive::Rules(patterns)) => patterns
             .iter()
             .any(|pattern| id_matches(pattern, full_id, base_id, &[])),
-    }
+    })
 }
 
 /// Find a `# noqa` (optionally `: rule,rule`) directive on one line,
@@ -70,22 +90,29 @@ pub fn find_directive(line: &str) -> Option<(usize, Directive)> {
                 .next()
                 .map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_'));
             if word_boundary {
-                let after = after.trim_start();
-                let directive = match after.strip_prefix(':') {
-                    Some(rule_part) => {
-                        let ids: Vec<String> = rule_part
-                            .split(',')
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_string)
-                            .collect();
-                        if ids.is_empty() {
-                            Directive::All
-                        } else {
-                            Directive::Rules(ids)
-                        }
-                    }
-                    None => Directive::All,
+                // The colon is optional upstream: `# noqa: rule` and
+                // `# noqa rule` are the same directive — ansible-lint's
+                // own parser strips leading spaces *and* colons
+                // (`noqa_text.lstrip(" :")`) before splitting on
+                // whitespace, indifferent to which one separates "noqa"
+                // from the rule list. Requiring the colon here meant a
+                // bare `# noqa yaml[line-length]` fell through to "no
+                // rule list" and was read as suppressing everything —
+                // caught on a real project where that form suppressed
+                // an unrelated `var-naming` finding several lines away
+                // once the fix below let a directive reach its whole
+                // task rather than just its own line.
+                let rule_part = after.trim_start().trim_start_matches(':').trim_start();
+                let ids: Vec<String> = rule_part
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                let directive = if ids.is_empty() {
+                    Directive::All
+                } else {
+                    Directive::Rules(ids)
                 };
                 return Some((hash_pos, directive));
             }
@@ -126,6 +153,28 @@ mod tests {
         }
     }
 
+    /// The colon is optional upstream (`skip_utils.py` strips leading
+    /// spaces and colons alike before splitting), so `# noqa rule` must
+    /// parse the same as `# noqa: rule` — not fall back to "suppress
+    /// everything". A real `.yml` (ovirt) uses exactly this form.
+    #[test]
+    fn colon_is_optional_before_the_rule_list() {
+        match find_directive("x: 1  # noqa yaml[line-length]") {
+            Some((_, Directive::Rules(ids))) => assert_eq!(ids, vec!["yaml[line-length]"]),
+            other => panic!("expected Rules directive, got {other:?}"),
+        }
+        // Several rules, whitespace-separated, still with no colon.
+        match find_directive("x: 1  # noqa fqcn name[casing]") {
+            Some((_, Directive::Rules(ids))) => assert_eq!(ids, vec!["fqcn", "name[casing]"]),
+            other => panic!("expected Rules directive, got {other:?}"),
+        }
+        // Truly nothing after "noqa" is still a blanket directive.
+        assert!(matches!(
+            find_directive("x: 1  # noqa"),
+            Some((_, Directive::All))
+        ));
+    }
+
     #[test]
     fn directive_offset_points_at_the_hash() {
         let line = "x: 1  # noqa: fqcn";
@@ -146,11 +195,48 @@ mod tests {
         assert!(!map.contains_key(&3));
     }
 
+    fn line(n: u32) -> Span {
+        Span::point(crate::yaml::Pos { line: n, col: 0 })
+    }
+
     #[test]
     fn is_suppressed_matches_full_and_base_ids() {
         let map = parse("x: 1  # noqa: fqcn\n");
-        assert!(is_suppressed(&map, 1, "fqcn[action-core]", "fqcn"));
-        assert!(!is_suppressed(&map, 1, "name[missing]", "name"));
-        assert!(!is_suppressed(&map, 2, "fqcn[action-core]", "fqcn"));
+        assert!(is_suppressed(&map, line(1), "fqcn[action-core]", "fqcn"));
+        assert!(!is_suppressed(&map, line(1), "name[missing]", "name"));
+        assert!(!is_suppressed(&map, line(2), "fqcn[action-core]", "fqcn"));
+    }
+
+    #[test]
+    fn is_suppressed_scans_a_multi_line_scope() {
+        // A directive on the task's first line reaches a finding
+        // anchored several lines later, as long as both fall within the
+        // scope passed in — mirroring a task-scoped finding.
+        let map = parse("- name: T  # noqa: no-changed-when\n  ansible.builtin.command: x\n");
+        let scope = Span {
+            start: crate::yaml::Pos { line: 1, col: 0 },
+            end: crate::yaml::Pos { line: 2, col: 0 },
+        };
+        assert!(is_suppressed(
+            &map,
+            scope,
+            "no-changed-when",
+            "no-changed-when"
+        ));
+        // A rule not named on that line, and not covered by `All`,
+        // still fires.
+        assert!(!is_suppressed(
+            &map,
+            scope,
+            "risky-shell-pipe",
+            "risky-shell-pipe"
+        ));
+        // Outside the scope, the same directive does not reach.
+        assert!(!is_suppressed(
+            &map,
+            line(3),
+            "no-changed-when",
+            "no-changed-when"
+        ));
     }
 }
