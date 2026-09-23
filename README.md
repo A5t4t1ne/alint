@@ -172,6 +172,21 @@ Unknown keys are ignored, so a config shared with ansible-lint keeps
 working. CLI list options are appended to the file's lists; `--profile`
 overrides the file.
 
+A project's `.yamllint` is picked up too, layered on ansible-lint's own
+bundled overlay. The rules alint reads from it are `document-start`,
+`trailing-spaces`, `new-line-at-end-of-file`, `line-length`,
+`octal-values`, `empty-lines` and `comments` — each accepting
+`disable`/`enable` or its usual option mapping:
+
+```yaml
+rules:
+  comments:
+    min-spaces-from-content: 2   # yamllint's default; the overlay uses 1
+    require-starting-space: true
+  line-length:
+    max: 200
+```
+
 `exclude_paths` entries are **gitignore patterns**, the same way
 ansible-lint reads them. A pattern with no internal slash matches at any
 depth (`Docs/` also excludes `roles/web/Docs/`), a leading slash anchors
@@ -335,7 +350,7 @@ LSP settings, so there is nothing to configure client-side; saving
 
 | Rule | Variants / notes |
 |---|---|
-| `yaml` | `key-duplicates`, `truthy` (non-canonical `yes`/`On`/`False`/...), `alias-unresolved`, `trailing-spaces`, `document-start`, `new-line-at-end-of-file`, `line-length`, `empty-lines` |
+| `yaml` | `key-duplicates`, `truthy` (non-canonical `yes`/`On`/`False`/...), `alias-unresolved`, `trailing-spaces`, `document-start`, `new-line-at-end-of-file`, `line-length`, `empty-lines`, `comments` |
 | `name` | `play`, `missing`, `casing`, `template` |
 | `fqcn` | `action-core` (builtin + `ansible.legacy.`), `action` |
 | `no-free-form` | flags k=v smuggled into free-form; non-command modules always |
@@ -583,8 +598,8 @@ four guards.
 - Vault-encrypted files are skipped silently (upstream needs a vault
   password to do better; we never will at lint time).
 - Most yamllint checks beyond the ones listed above (indentation,
-  comment-spacing, brackets/braces spacing, ...) are not implemented; run
-  yamllint alongside if you need full parity.
+  comments-indentation, brackets/braces spacing, ...) are not
+  implemented; run yamllint alongside if you need full parity.
 - **`jinja[spacing]` only checks the `{{var}}` → `{{ var }}` case.**
   Upstream derives the rest — spacing after commas, inside brackets and
   around operators — by running the expression through Jinja2's own
@@ -626,7 +641,11 @@ Worth knowing before you rely on it:
 - **No stdin input**, so `pre-commit` and editor pipelines have to go
   through real files.
 - **`.yamllint`'s `extends:` is not resolved**; the bundled ansible-lint
-  overlay is assumed as the base.
+  overlay is assumed as the base. This is visible where the two bases
+  disagree: a project writing `extends: default` means yamllint's own
+  numbers, so `comments` wants **2** spaces before an inline comment
+  where ansible-lint's overlay wants 1. Spell the option out
+  (`comments: {min-spaces-from-content: 2}`) and alint will honor it.
 - **The language server reloads config only when it is saved in the
   editor** — an external `git checkout` is not noticed.
 

@@ -235,6 +235,7 @@ fn expand_references(path: &Path, collector: &mut Collector, traced: &mut HashSe
             role: None,
             workspace: Workspace::default(),
             extra_checks: false,
+            parse_failed: false,
         };
 
         for play in plays(&file) {

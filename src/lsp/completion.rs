@@ -450,6 +450,7 @@ fn handler_items(rel_path: &str, content: &str) -> Vec<Item> {
             yamllint: &yamllint,
             supported_ansible_also: &[],
             extra_checks: false,
+            parse_failed: false,
             role: role_of(rel_path),
             workspace: Workspace::default(),
         };
