@@ -46,8 +46,11 @@ fn run(args: Args) -> Result<ExitCode, String> {
             .map_err(|e| format!("cannot configure thread pool: {e}"))?;
     }
 
+    // `--extra` turns on the opt-in rules as a group, which is the whole
+    // point of it: the checks with no ansible-lint counterpart are
+    // exactly the ones a default run withholds.
     let rules = active_rules(config.profile, |id, tags| {
-        config.is_enabled_extra(id, id, tags)
+        config.extra_checks || config.is_enabled_extra(id, id, tags)
     });
 
     let paths = if args.paths.is_empty() {
@@ -164,6 +167,10 @@ fn resolve_config(args: &Args) -> Result<Config, String> {
     if let Some(path) = discover_yamllint(&PathBuf::from(".")) {
         config.yamllint = load_yamllint(&path).map_err(|e| e.to_string())?;
     }
+    // The flag can only turn extras on, never off: a config file asking
+    // for them and a command line not mentioning them is not a request
+    // to switch them back off.
+    config.extra_checks |= args.extra;
     let profile = args.profile.as_deref().map(str::parse).transpose()?;
     Ok(config.merge_cli(profile, &args.skip_list, &args.warn_list, &args.enable_list))
 }

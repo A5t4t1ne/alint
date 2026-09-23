@@ -119,6 +119,29 @@ impl Node {
         }
     }
 
+    /// Truthiness the way Python — and therefore ansible-lint — reads it:
+    /// any non-empty string is true, `"false"` included.
+    ///
+    /// This is [`Self::truthy`]'s stricter sibling and the two are not
+    /// interchangeable. Ansible's own coercion is what `truthy` models,
+    /// and it is the right question for "did the user turn this on".
+    /// But several ansible-lint rules are written as a bare
+    /// `if task.get("ignore_errors")`, which in Python says yes to
+    /// `"{{ dr_ignore_error }}"` — a template whose value nobody can
+    /// know at lint time. Matching upstream's findings means matching
+    /// the question it actually asked.
+    pub fn py_truthy(&self) -> bool {
+        match &self.value {
+            Value::Bool(b) => *b,
+            Value::Str(s) => !s.is_empty(),
+            Value::Int(i) => *i != 0,
+            Value::Float(f) => *f != 0.0,
+            Value::Seq(items) => !items.is_empty(),
+            Value::Map(entries) => !entries.is_empty(),
+            Value::Null => false,
+        }
+    }
+
     /// Visit every string scalar in this subtree, including mapping keys.
     pub fn walk_strings(&self, f: &mut impl FnMut(&Node, &str)) {
         match &self.value {

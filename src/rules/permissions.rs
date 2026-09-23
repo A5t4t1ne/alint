@@ -15,13 +15,22 @@ use crate::rules::{Ctx, Rule};
 
 pub struct RiskyFilePermissionsRule;
 
-/// Modules that create or replace files and should always set `mode`.
-/// `unarchive` is deliberately excluded — an archive's own entries can
-/// carry permissions, so there is no single "correct" mode to demand.
-/// `replace` is deliberately excluded too — it preserves the target
-/// file's existing permissions rather than creating anything, so an
-/// absent `mode` is safe by default (matches ansible-lint's rule).
-const CREATING_MODULES: &[&str] = &["archive", "assemble", "copy", "file", "template"];
+/// Modules that create or replace files and should set `mode`, mirroring
+/// ansible-lint's `_MODULES`. `unarchive` is excluded there and here —
+/// an archive's own entries carry permissions, so there is no single
+/// "correct" mode to demand.
+///
+/// `replace` is in the set but is only ever reported for `mode:
+/// preserve`: it rewrites a file in place and keeps the permissions it
+/// finds, so omitting `mode` is the safe default rather than an
+/// oversight.
+const CREATING_MODULES: &[&str] = &[
+    "archive", "assemble", "copy", "file", "get_url", "replace", "template",
+];
+
+/// The only modules that accept `mode: preserve`. Anywhere else that
+/// value is not a permission at all, which is worth saying out loud.
+const PRESERVE_OK: &[&str] = &["copy", "template"];
 
 /// Modules that only create a file when `create` is set, paired with the
 /// default `create` behavior when the task omits it — mirrors
@@ -54,41 +63,48 @@ impl Rule for RiskyFilePermissionsRule {
         let Some(action) = &task.action else { return };
         let short = action.short_module();
 
-        let applies = if CREATING_MODULES.contains(&short) {
-            // `file` doesn't create anything for these states: `absent`
-            // has no file to set a mode on; `link` and `hard` share the
-            // target's inode, so the mode isn't an independent property
-            // of the link itself; and the default `state: file` just
-            // asserts an existing path rather than creating one. Applied
-            // recursively, no single `mode` could be uniformly correct
-            // either.
-            if short == "file" {
-                let state = action
-                    .arg("state")
-                    .and_then(|n| n.as_str())
-                    .unwrap_or("file");
-                let recurse = action.arg("recurse").is_some_and(|n| n.truthy());
-                !recurse && !matches!(state, "absent" | "link" | "hard" | "file")
-            } else {
-                true
-            }
-        } else if let Some((_, default_create)) =
-            CREATE_FLAG_MODULES.iter().find(|(m, _)| *m == short)
-        {
-            action
+        let create_flag = CREATE_FLAG_MODULES.iter().find(|(m, _)| *m == short);
+        if !CREATING_MODULES.contains(&short) && create_flag.is_none() {
+            return;
+        }
+        let has_mode = action.has_param("mode");
+        let preserve = action.arg("mode").and_then(|n| n.as_str()) == Some("preserve");
+
+        let (applies, message) = if preserve && !PRESERVE_OK.contains(&short) {
+            (
+                true,
+                format!("`mode: preserve` is not supported by `{short}`"),
+            )
+        } else if let Some((_, default_create)) = create_flag {
+            // These only touch a file when they are allowed to create
+            // one, and each has its own default for that.
+            let creates = action
                 .arg("create")
                 .map(|n| n.truthy())
-                .unwrap_or(*default_create)
+                .unwrap_or(*default_create);
+            (
+                creates && !has_mode,
+                format!("File permissions unset or incorrect; set `mode` on `{short}`"),
+            )
         } else {
-            false
+            // `absent` has no file to set a mode on, and a symlink shares
+            // its target's inode, so the mode is not a property of the
+            // link. Applied recursively no single mode is uniformly
+            // right. The default `state: file` only asserts an existing
+            // path rather than creating one.
+            let state = action.arg("state").and_then(|n| n.as_str());
+            let exempt = matches!(state, Some("absent") | Some("link"))
+                || action.arg("recurse").is_some_and(|n| n.truthy())
+                || (short == "file" && state.unwrap_or("file") == "file")
+                || (short == "replace" && !has_mode);
+            (
+                !exempt && !has_mode,
+                format!("File permissions unset or incorrect; set `mode` on `{short}`"),
+            )
         };
 
-        if applies && !action.has_param("mode") {
-            ctx.report(
-                "risky-file-permissions",
-                action.key_span,
-                format!("File permissions unset or incorrect; set `mode` on `{short}`"),
-            );
+        if applies {
+            ctx.report("risky-file-permissions", action.key_span, message);
         }
     }
 }
@@ -204,17 +220,47 @@ mod tests {
     }
 
     #[test]
-    fn file_hard_link_and_default_state_are_exempt() {
-        // A hard link shares its target's inode, so it has no mode of
-        // its own to set.
+    fn only_the_states_ansible_lint_exempts_are_exempt() {
+        // A symlink shares its target's inode, so it has no mode of its
+        // own. A *hard* link is not exempt upstream, and checking
+        // against the real thing confirms it reports one.
+        let link = lint_tasks(
+            "- name: T\n  ansible.builtin.file:\n    src: /a\n    dest: /b\n    state: link\n",
+        );
+        assert!(!has_rule(&link, "risky-file-permissions"));
         let hard = lint_tasks(
             "- name: T\n  ansible.builtin.file:\n    src: /a\n    dest: /b\n    state: hard\n",
         );
-        assert!(!has_rule(&hard, "risky-file-permissions"));
+        assert!(has_rule(&hard, "risky-file-permissions"));
         // The default state (`file`) only asserts an existing path; it
         // creates nothing, so there's no umask-dependent mode at stake.
         let default_state = lint_tasks("- name: T\n  ansible.builtin.file:\n    path: /b\n");
         assert!(!has_rule(&default_state, "risky-file-permissions"));
+    }
+
+    #[test]
+    fn get_url_and_replace_follow_upstreams_reading() {
+        // `get_url` writes a new file and owes a mode.
+        let get_url = lint_tasks(
+            "- name: T\n  ansible.builtin.get_url:\n    url: http://e/x\n    dest: /b\n",
+        );
+        assert!(has_rule(&get_url, "risky-file-permissions"));
+
+        // `replace` keeps the permissions it finds, so no mode is fine...
+        let replace = lint_tasks(
+            "- name: T\n  ansible.builtin.replace:\n    path: /b\n    regexp: a\n    replace: c\n",
+        );
+        assert!(!has_rule(&replace, "risky-file-permissions"));
+        // ...but `preserve` is not a mode it accepts.
+        let preserve = lint_tasks(
+            "- name: T\n  ansible.builtin.replace:\n    path: /b\n    regexp: a\n    replace: c\n    mode: preserve\n",
+        );
+        assert!(has_rule(&preserve, "risky-file-permissions"));
+        // `copy` and `template` do accept it.
+        let copy = lint_tasks(
+            "- name: T\n  ansible.builtin.copy:\n    src: a\n    dest: /b\n    mode: preserve\n",
+        );
+        assert!(!has_rule(&copy, "risky-file-permissions"));
     }
 
     #[test]

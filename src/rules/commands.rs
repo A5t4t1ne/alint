@@ -7,6 +7,7 @@
 use crate::ansible::Task;
 use crate::config::Profile;
 use crate::rules::{Ctx, Rule};
+use crate::yaml::Node;
 
 /// Modules whose free-form argument is a command line.
 fn is_command_like(short: &str) -> bool {
@@ -48,34 +49,33 @@ fn first_program(text: &str) -> Option<&str> {
 /// `no-free-form` — prefer the explicit dict syntax for module arguments.
 pub struct NoFreeFormRule;
 
-/// Modules for which free-form invocation is idiomatic and allowed
-/// (flagged only when they smuggle `key=value` module params inline).
-const FREE_FORM_OK: &[&str] = &[
-    "command",
-    "shell",
-    "script",
-    "raw",
-    "meta",
-    "import_tasks",
+/// The inclusion actions, whose free-form argument is a file name rather
+/// than a smuggled parameter list. ansible-lint exempts exactly these.
+const INCLUSION_ACTIONS: &[&str] = &[
+    "include",
     "include_tasks",
-    "win_command",
-    "win_shell",
+    "import_playbook",
+    "import_tasks",
 ];
 
+/// Modules whose free-form argument *is* the interface — a command line.
+/// For these, only a module parameter riding along inside the string is
+/// a finding.
+fn takes_a_command_line(short: &str) -> bool {
+    matches!(short, "command" | "shell" | "win_command" | "win_shell")
+}
+
 /// Module parameters that people embed as `key=value` in free-form
-/// command strings; restricting the check to these avoids false positives
-/// on commands that legitimately contain `=` (e.g. `dd if=... of=...`).
+/// command strings, mirroring ansible-lint's `cmd_shell_re`. Restricting
+/// the check to these avoids flagging commands that legitimately contain
+/// `=` (`dd if=... of=...`).
 const INLINE_PARAM_KEYS: &[&str] = &[
-    "argv",
     "chdir",
-    "cmd",
     "creates",
     "executable",
-    "file",
     "removes",
     "stdin",
     "stdin_add_newline",
-    "strip_empty_ends",
     "warn",
 ];
 
@@ -98,13 +98,40 @@ impl Rule for NoFreeFormRule {
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
-        let Some(free_form) = action.free_form else {
+        let short = action.short_module();
+        // `include_tasks: setup.yml` names a file. There is no dict form
+        // to prefer, so there is nothing to report.
+        if INCLUSION_ACTIONS.contains(&short) {
+            return;
+        }
+
+        // `raw` has no argument spec at all, so its two failure modes are
+        // their own variants upstream.
+        if short == "raw" {
+            match action.free_form {
+                Some(text) if text.contains("executable=") => ctx.report(
+                    "no-free-form[raw]",
+                    action.key_span,
+                    "Avoid embedding `executable=` in a `raw` call; use an explicit `args:` mapping",
+                ),
+                Some(_) => {}
+                None => ctx.report(
+                    "no-free-form[raw-non-string]",
+                    action.key_span,
+                    "`raw` takes a command string; a non-string value is neither documented nor supported",
+                ),
+            }
+            return;
+        }
+
+        let Some(text) = action.free_form else {
             return;
         };
-        let short = action.short_module();
 
-        if FREE_FORM_OK.contains(&short) {
-            let embedded = free_form.split_whitespace().any(|token| {
+        if takes_a_command_line(short) {
+            // A command line is what these modules are for; only a
+            // module parameter hidden inside one is a mistake.
+            let embedded = text.split_whitespace().any(|token| {
                 token
                     .split_once('=')
                     .is_some_and(|(key, _)| INLINE_PARAM_KEYS.contains(&key))
@@ -119,13 +146,23 @@ impl Rule for NoFreeFormRule {
                     ),
                 );
             }
-        } else {
-            ctx.report(
-                "no-free-form",
-                action.key_span,
-                format!("Avoid using free-form syntax when calling `{short}`"),
-            );
+            return;
         }
+
+        // Anywhere else, `=` is what makes the string an argument list
+        // rather than a single documented value — and an argument list
+        // belongs in a mapping. ansible-lint draws the line in exactly
+        // this place; `--extra` moves it to cover the value form too
+        // (`debug: hello`), which is still worth writing as a mapping
+        // but is not something upstream will ever report.
+        if !text.contains('=') && !ctx.file.extra_checks {
+            return;
+        }
+        ctx.report(
+            "no-free-form",
+            action.key_span,
+            format!("Avoid using free-form syntax when calling `{short}`"),
+        );
     }
 }
 
@@ -213,6 +250,30 @@ const COMMAND_TO_MODULE: &[(&str, &str)] = &[
     ("yum", "ansible.builtin.yum"),
 ];
 
+/// Commands with an equally unambiguous module that ansible-lint's table
+/// simply does not list. Reported under `--extra` only — the advice is
+/// good, but a default run that gives it is a run whose output no longer
+/// lines up with the reference implementation's.
+const EXTRA_COMMAND_TO_MODULE: &[(&str, &str)] = &[
+    ("apt", "ansible.builtin.apt"),
+    ("crontab", "ansible.builtin.cron"),
+    ("dnf", "ansible.builtin.dnf"),
+    ("easy_install", "ansible.builtin.pip"),
+    ("firewall-cmd", "ansible.posix.firewalld"),
+    ("hostname", "ansible.builtin.hostname"),
+    ("iptables", "ansible.builtin.iptables"),
+    ("pip", "ansible.builtin.pip"),
+    ("sysctl", "ansible.posix.sysctl"),
+];
+
+/// Read-only invocations of the commands above, on the same reasoning as
+/// [`READ_ONLY_SUBCOMMANDS`]: `iptables -L` only prints the rules, and
+/// the module has no listing mode to suggest in its place.
+const EXTRA_READ_ONLY_SUBCOMMANDS: &[(&str, &[&str])] = &[(
+    "iptables",
+    &["-L", "--list", "-S", "--list-rules", "-C", "--check"],
+)];
+
 /// Subcommands that only query state, which no module replaces; flagging
 /// them would be pure noise (`git log`, `systemctl status`, ...).
 ///
@@ -267,8 +328,11 @@ impl Rule for CommandInsteadOfModuleRule {
         let Some(program) = first_program(text) else {
             return;
         };
-        let Some((_, suggestion)) = COMMAND_TO_MODULE.iter().find(|(cmd, _)| *cmd == program)
-        else {
+        let extras = ctx.file.extra_checks;
+        let table = COMMAND_TO_MODULE
+            .iter()
+            .chain(EXTRA_COMMAND_TO_MODULE.iter().filter(|_| extras));
+        let Some((_, suggestion)) = table.into_iter().find(|(cmd, _)| *cmd == program) else {
             return;
         };
         // Skip read-only subcommands.
@@ -279,6 +343,7 @@ impl Rule for CommandInsteadOfModuleRule {
         if let Some(sub) = words.next() {
             let read_only = READ_ONLY_SUBCOMMANDS
                 .iter()
+                .chain(EXTRA_READ_ONLY_SUBCOMMANDS.iter().filter(|_| extras))
                 .find(|(cmd, _)| *cmd == program)
                 .is_some_and(|(_, subs)| subs.contains(&sub));
             if read_only {
@@ -356,10 +421,9 @@ impl Rule for NoChangedWhenRule {
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        // Handlers only run when notified, which is a change by definition.
-        if task.is_handler {
-            return;
-        }
+        // Handlers are *not* exempt. Being notified says the thing that
+        // notified you changed, not that running a command changed
+        // anything — and ansible-lint reports handlers here too.
         let Some(action) = &task.action else { return };
         if !is_command_like(action.short_module()) {
             return;
@@ -367,8 +431,22 @@ impl Rule for NoChangedWhenRule {
         if task.get("changed_when").is_some() {
             return;
         }
-        // `creates`/`removes` already make the task idempotent.
-        if action.has_param("creates") || action.has_param("removes") {
+        // `creates`/`removes` already make the task idempotent — whether
+        // written as module arguments or in the task's own `args:`
+        // mapping, which is where a free-form command has to put them.
+        // (ansible-lint merges `args:` into the action before looking,
+        // so both spellings count there too.)
+        let in_args = |name: &str| task.get("args").and_then(|args| args.get(name)).is_some();
+        if action.has_param("creates")
+            || action.has_param("removes")
+            || in_args("creates")
+            || in_args("removes")
+        {
+            return;
+        }
+        // Fire-and-forget: nothing is waiting on the result, so there is
+        // no change to report either way.
+        if task.get("async").is_some() && task.get("poll").and_then(Node::as_int) == Some(0) {
             return;
         }
         ctx.report(
@@ -405,6 +483,12 @@ impl Rule for RiskyShellPipeRule {
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
         if action.short_module() != "shell" {
+            return;
+        }
+        // A task that ignores errors has already opted out of caring
+        // whether the pipeline's exit status was honest, which is the
+        // only thing pipefail changes. ansible-lint skips these.
+        if task.get("ignore_errors").is_some_and(Node::py_truthy) {
             return;
         }
         let Some(text) = action.command_text() else {
@@ -514,6 +598,48 @@ mod tests {
         assert!(!has_rule(&ok, "command-instead-of-module"));
     }
 
+    /// Free-form is only a finding when the string carries parameters —
+    /// `=` is what makes it an argument list rather than a value. That
+    /// is exactly where ansible-lint draws the line.
+    #[test]
+    fn free_form_needs_parameters_to_be_a_finding() {
+        let flagged = |src: &str| has_rule(&lint_tasks(src), "no-free-form");
+
+        // A bare value is not an argument list.
+        assert!(!flagged("- name: T\n  ansible.builtin.debug: hello\n"));
+        assert!(flagged("- name: T\n  ansible.builtin.debug: msg=hello\n"));
+
+        // The inclusion actions name a file, and have no dict form to
+        // prefer, so they are never reported.
+        assert!(!flagged(
+            "- name: T\n  ansible.builtin.include_tasks: setup.yml\n"
+        ));
+        assert!(!flagged(
+            "- name: T\n  ansible.builtin.import_tasks: setup.yml\n"
+        ));
+
+        // A command line is what command/shell are for; only a module
+        // parameter smuggled into one is a mistake.
+        assert!(!flagged(
+            "- name: T\n  ansible.builtin.command: make target=all\n  changed_when: false\n"
+        ));
+        assert!(flagged(
+            "- name: T\n  ansible.builtin.command: make chdir=/tmp\n  changed_when: false\n"
+        ));
+    }
+
+    /// The stricter reading — that the dict form is preferable even when
+    /// nothing rides along — is still available, just not by default.
+    #[test]
+    fn extras_also_flag_the_value_form() {
+        let src = "- name: T\n  ansible.builtin.debug: hello\n";
+        assert!(!has_rule(&lint_tasks(src), "no-free-form"));
+        assert!(has_rule(
+            &crate::rules::testutil::lint_tasks_with_extras(src),
+            "no-free-form"
+        ));
+    }
+
     /// The table is ansible-lint's, not a superset of it — verified
     /// against the real thing, which reports `git status` and `mktemp`
     /// here and stays silent on the other three.
@@ -535,6 +661,19 @@ mod tests {
         // ...and the exemptions upstream does carry.
         assert!(!flagged("yum clean all"));
         assert!(flagged("yum install -y htop"));
+
+        // The commands upstream omits are not lost, just asked for.
+        let with_extras = |cmd: &str| {
+            let src =
+                format!("- name: T\n  ansible.builtin.command: {cmd}\n  changed_when: false\n");
+            has_rule(
+                &crate::rules::testutil::lint_tasks_with_extras(&src),
+                "command-instead-of-module",
+            )
+        };
+        assert!(with_extras("firewall-cmd --reload"));
+        assert!(with_extras("apt install -y htop"));
+        assert!(!with_extras("iptables -L INPUT"));
     }
 
     #[test]
@@ -559,13 +698,32 @@ mod tests {
         assert!(!has_rule(&ok2, "no-changed-when"));
     }
 
+    /// Being notified says the *notifier* changed something, not that
+    /// this command did — so a handler owes a `changed_when` like any
+    /// other command. Verified against ansible-lint, which reports it.
     #[test]
-    fn handlers_are_exempt_from_no_changed_when() {
+    fn handlers_are_not_exempt_from_no_changed_when() {
         let results = crate::rules::testutil::lint(
             "roles/test/handlers/main.yml",
             "- name: Reload thing\n  ansible.builtin.command: reload-thing\n",
         );
+        assert!(has_rule(&results, "no-changed-when"));
+    }
+
+    /// `creates:` makes a command idempotent whether it is written as a
+    /// module argument or in the task's own `args:` mapping.
+    #[test]
+    fn creates_in_the_args_mapping_counts() {
+        let results = lint_tasks(
+            "- name: T\n  ansible.builtin.command: ssh-keygen -f /tmp/k\n  args:\n    creates: /tmp/k\n",
+        );
         assert!(!has_rule(&results, "no-changed-when"));
+
+        // Fire-and-forget has no result to call changed either way.
+        let fire_and_forget = lint_tasks(
+            "- name: T\n  ansible.builtin.command: long-thing\n  async: 300\n  poll: 0\n",
+        );
+        assert!(!has_rule(&fire_and_forget, "no-changed-when"));
     }
 
     #[test]

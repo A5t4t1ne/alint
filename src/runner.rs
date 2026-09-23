@@ -11,13 +11,15 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use crate::ansible::{classify, plays, role_of, tasks, LintFile, Play, Task, Workspace};
+use crate::ansible::{
+    classify, classify_like_ansible_lint, plays, role_of, tasks, LintFile, Play, Task, Workspace,
+};
 use crate::config::Config;
 use crate::discovery::Candidate;
 use crate::noqa;
 use crate::rules::{Ctx, Rule};
 use crate::violation::{Severity, Violation};
-use crate::yaml::{parse_str, Pos, Span};
+use crate::yaml::{parse_str, Node, Pos, Span};
 
 /// Files larger than this are almost certainly not hand-written Ansible
 /// content (vault blobs, generated data); refusing them keeps memory flat.
@@ -132,6 +134,25 @@ fn load_failure(path: Arc<str>, message: String, severity: Severity) -> Violatio
     }
 }
 
+/// Whether a play or task carries `tags: [skip_ansible_lint]`, Ansible's
+/// long-standing in-file opt-out from linting.
+///
+/// The string form (`tags: skip_ansible_lint`) counts too — Ansible
+/// accepts a bare string wherever it accepts a tag list, and a file that
+/// runs is a file that should lint the same way.
+fn skips_ansible_lint(node: &Node) -> bool {
+    const SKIP_TAG: &str = "skip_ansible_lint";
+    let Some(tags) = node.get("tags") else {
+        return false;
+    };
+    match tags.as_str() {
+        Some(single) => single == SKIP_TAG,
+        None => tags
+            .as_seq()
+            .is_some_and(|items| items.iter().any(|tag| tag.as_str() == Some(SKIP_TAG))),
+    }
+}
+
 /// One YAML document's extracted structure, computed once and reused
 /// across every rule (mirroring the whole-file `plays`/`tasks` reuse this
 /// module has always done — a file with several `---`-separated
@@ -194,7 +215,14 @@ pub fn lint_source_in(
     let documents: Vec<DocumentView> = docs
         .iter()
         .map(|root| {
-            let kind = classify(rel_path, Some(root));
+            // Which classifier decides whether a file that matches no
+            // known path shape gets task rules at all (see
+            // [`classify_like_ansible_lint`]).
+            let kind = if config.extra_checks {
+                classify(rel_path, Some(root))
+            } else {
+                classify_like_ansible_lint(rel_path, Some(root))
+            };
             let file = LintFile {
                 rel_path,
                 kind,
@@ -205,9 +233,22 @@ pub fn lint_source_in(
                 supported_ansible_also: &config.supported_ansible_also,
                 role,
                 workspace,
+                extra_checks: config.extra_checks,
             };
-            let plays = plays(&file);
-            let tasks = tasks(&file);
+            // `tags: [skip_ansible_lint]` opts a play or task out of
+            // every rule that looks at structure. Filtering here rather
+            // than inside each rule is what makes that uniform — and it
+            // deliberately leaves the text-level `yaml[*]` rules alone,
+            // which is upstream's behaviour too (a tag inside the file
+            // cannot un-write the line it is on).
+            let plays = plays(&file)
+                .into_iter()
+                .filter(|play| !skips_ansible_lint(play.node))
+                .collect();
+            let tasks = tasks(&file)
+                .into_iter()
+                .filter(|task| !skips_ansible_lint(task.node))
+                .collect();
             DocumentView { file, plays, tasks }
         })
         .collect();
@@ -228,6 +269,7 @@ pub fn lint_source_in(
         supported_ansible_also: &config.supported_ansible_also,
         role,
         workspace,
+        extra_checks: config.extra_checks,
     };
 
     let noqa_map = noqa::parse(content);
@@ -388,6 +430,76 @@ h: [*g, *g, *g, *g, *g, *g, *g, *g, *g]
         let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
         assert!(out.iter().all(|v| !v.rule.starts_with("fqcn")));
         assert!(out.iter().any(|v| v.rule == "name[casing]"));
+    }
+
+    /// `tags: [skip_ansible_lint]` is Ansible's in-file opt-out, and
+    /// ansible-lint honours it on plays and tasks alike.
+    #[test]
+    fn skip_ansible_lint_tag_silences_a_task() {
+        let config = Config::default();
+        let src = "\
+---
+- name: kept
+  ansible.builtin.command: echo hi
+- name: skipped
+  ansible.builtin.command: echo hi
+  tags:
+    - skip_ansible_lint
+";
+        let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
+        // The first task is reported; the tagged one is not, at all.
+        assert!(out.iter().any(|v| v.span.start.line == 3));
+        assert!(
+            out.iter().all(|v| v.span.start.line < 4),
+            "{:?}",
+            out.iter()
+                .map(|v| (v.rule, v.span.start.line))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn skip_ansible_lint_tag_silences_a_whole_play() {
+        let config = Config::default();
+        let src = "\
+---
+- hosts: all
+  tags: [skip_ansible_lint]
+  tasks:
+    - ansible.builtin.command: echo hi
+";
+        let out = lint_source("site.yml", src, &config, REGISTRY);
+        // The play's own rules go quiet...
+        assert!(
+            !out.iter().any(|v| v.rule == "name[play]"),
+            "{:?}",
+            out.iter().map(|v| v.rule).collect::<Vec<_>>()
+        );
+        // ...but the tag does not reach down into the tasks it contains,
+        // which is what ansible-lint does too (verified against it).
+        assert!(out.iter().any(|v| v.rule == "name[missing]"));
+    }
+
+    /// A block carries keywords of its own, and every rule that reads a
+    /// keyword applies to it — which it cannot do if only the block's
+    /// children are ever handed out.
+    #[test]
+    fn keywords_on_a_block_are_checked() {
+        let config = Config::default();
+        let src = "\
+---
+- name: Block that ignores errors
+  ignore_errors: true
+  block:
+    - name: Inner
+      ansible.builtin.ping:
+";
+        let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
+        assert!(
+            out.iter().any(|v| v.rule == "ignore-errors"),
+            "{:?}",
+            out.iter().map(|v| v.rule).collect::<Vec<_>>()
+        );
     }
 
     #[test]

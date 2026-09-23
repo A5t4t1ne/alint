@@ -52,17 +52,6 @@ const LOG_INFO: u32 = 3;
 /// whole file cannot build a menu with thousands of entries in it.
 const MAX_CODE_ACTIONS: usize = 64;
 
-/// Opt-in rules the editor turns on anyway.
-///
-/// The command line leaves these off so its output stays diffable
-/// against ansible-lint, which has no equivalent of them. That argument
-/// does not apply to a buffer being typed into: nothing is comparing an
-/// editor session to a reference run, and a keyword holding a value of
-/// the wrong type is exactly the mistake worth catching before it is
-/// saved. A project can still silence one through `skip_list`, which is
-/// applied after this.
-const EDITOR_EXTRAS: &[&str] = &["keyword"];
-
 /// Serve one LSP session on stdin/stdout until the client disconnects.
 /// Returns the process exit code the spec asks for: 0 after a clean
 /// `shutdown`/`exit` handshake, 1 if the stream ended without one.
@@ -298,9 +287,14 @@ impl<W: Write> Server<W> {
         // Fold in the same no-CLI-options merge the binary performs, so a
         // session and a command line agree on the default warn_list — and
         // therefore on which findings are warnings rather than errors.
-        let config = config.merge_cli(None, &[], &[], &[]);
+        // The editor always gets the extras. The reason the command line
+        // withholds them — that its output should be diffable against an
+        // ansible-lint run — has no force in a buffer being typed into,
+        // where the only question is whether the line is wrong.
+        let mut config = config.merge_cli(None, &[], &[], &[]);
+        config.extra_checks = true;
         let rules = active_rules(config.profile, |id, tags| {
-            EDITOR_EXTRAS.contains(&id) || config.is_enabled_extra(id, id, tags)
+            config.extra_checks || config.is_enabled_extra(id, id, tags)
         });
         self.config = config;
         self.rules = rules;
