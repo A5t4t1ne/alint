@@ -190,6 +190,21 @@ fn opening_a_buffer_publishes_diagnostics() {
     assert_eq!(diagnostics[0]["source"], json!("alint"));
 }
 
+/// `keyword` has no ansible-lint counterpart, so the command line keeps
+/// it off to stay diffable. An editor is not being diffed against
+/// anything, so it gets the check.
+#[test]
+fn the_editor_runs_the_opt_in_keyword_check() {
+    let sent = session(&[
+        initialize(),
+        did_open(
+            URI,
+            "---\n- name: Ping the host\n  ansible.builtin.ping:\n  become: absolutely\n",
+        ),
+    ]);
+    assert!(rules_in(&diagnostics_for(&sent, URI)).contains(&"keyword[type]".to_string()));
+}
+
 #[test]
 fn the_buffer_path_decides_which_rules_apply() {
     // The same text under a vars path is not a tasks file, so the task

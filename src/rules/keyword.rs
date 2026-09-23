@@ -15,6 +15,23 @@
 //! checked; notably the conditionals (`when`, `changed_when`,
 //! `failed_when`, `until`) are typed `list` by ansible-core yet accept a
 //! bare string, so they are never flagged.
+//!
+//! # Why this one is opt-in
+//!
+//! It is the only rule here with no ansible-lint counterpart at all, so
+//! every finding it makes is one the reference implementation cannot
+//! produce under any configuration. That is precisely what breaks the
+//! property alint sells — that its default output can be diffed against
+//! ansible-lint's — so the command line leaves it off, and you ask for
+//! it by name:
+//!
+//! ```console
+//! alint --enable-list keyword
+//! ```
+//!
+//! The language server turns it on regardless: an editor is not being
+//! diffed against anything, and `no_log: asdf` is worth a squiggle while
+//! you are still typing it.
 
 use crate::ansible::keyword_types::keyword;
 use crate::ansible::{Play, Task};
@@ -34,8 +51,9 @@ impl Rule for KeywordRule {
         "Play and task keywords should hold a value of their declared type"
     }
 
+    /// Opt-in: no profile contains it. See the module docs for why.
     fn profile(&self) -> Option<Profile> {
-        Some(Profile::Moderate)
+        None
     }
 
     fn tags(&self) -> &'static [&'static str] {

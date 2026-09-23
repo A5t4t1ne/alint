@@ -62,7 +62,7 @@ alint -P safety              # run only min+basic+moderate+safety rules
 alint -x yaml,name[casing]   # skip rules or whole variants/tags
 alint -w fqcn                # demote a rule to warning
 alint -f pep8                # or json, sarif (for CI)
-alint --enable-list only-builtins  # opt in to a non-default rule
+alint --enable-list keyword  # opt in to a non-default rule (see -L)
 alint --fix                  # repair what can be repaired mechanically
 alint --diff                 # ...or just show what --fix would change
 alint -L                     # list rules
@@ -188,12 +188,36 @@ back to upstream ansible-lint's own default — `experimental`,
 either source) replaces that default rather than adding to it, again
 matching upstream.
 
+### What a default run promises
+
+Run with no arguments, alint aims to report **the findings ansible-lint
+would report, at the severity ansible-lint would report them** — so its
+output can be diffed against the reference implementation and a clean
+run means the same thing in both. Two consequences worth knowing:
+
+- Checks with no upstream counterpart are **opt-in**, not default. Today
+  that is `keyword` (`--enable-list keyword`).
+- `args` carries upstream's `experimental` tag, so its findings are
+  **warnings** out of the box and a run carrying only those still exits
+  `0` — exactly as `ansible-lint` behaves.
+
+alint still reports *fewer* things than upstream in places: the rules it
+has not implemented (`schema`, `syntax-check`, `role-name`, `no-tabs`,
+…) are listed under [Known limitations](#known-limitations). The promise
+is one-directional — nothing alint reports should be a surprise to
+someone reading ansible-lint's output.
+
 ## Editor integration (LSP)
 
 `alint --lsp` runs as a language server on stdin/stdout, linting the
 buffer you are editing rather than the file on disk. It is the same
 pipeline the CLI uses — same config discovery, same profile, same rules —
 so the editor and the command line never disagree about a file.
+
+The one deliberate exception is the opt-in `keyword` check, which the
+editor enables and the command line does not: an editor session is not
+being diffed against an ansible-lint run, so the parity argument that
+keeps it off by default does not apply there.
 
 | Feature | What you get |
 |---|---|
@@ -311,7 +335,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `jinja` | `spacing` — `{{var}}` vs `{{ var }}` |
 | `var-naming` | `pattern`, `no-keyword` (Python keywords), `no-reserved` (play/task keywords and Jinja globals), `read-only` (inventory/loop/play context), `no-role-prefix` — vars files, play/task vars, `roles:` entries, `set_fact`, `register` |
 | `args` | `unknown`, `choice`, `type`, `missing` — checked against a vendored `ansible.builtin` argument-spec table |
-| `keyword` | `type` — play/task keywords (`no_log`, `check_mode`, `retries`…) against their declared types |
+| `keyword` | **opt-in** — `type`: play/task keywords (`no_log`, `check_mode`, `retries`…) against their declared types |
 | `galaxy` | `tags`, `tags-format`, `tags-length`, `tags-count`, `no-changelog`, `version-missing`, `no-runtime`, `no-repository`, `no-license`, `invalid-dependency-version` — a collection's `galaxy.yml` |
 | `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
 | `only-builtins` | **opt-in** — restrict actions to `ansible.builtin`/`ansible.legacy` |
@@ -372,7 +396,15 @@ author-written): zero `args[*]` findings.
 `args` validates what is *inside* a module's argument mapping. Play and
 task keywords sit alongside the module rather than within it, so they are
 invisible to it — `no_log: asdf` is a hard runtime failure that `args`
-never sees. `keyword[type]` closes that gap:
+never sees. `keyword[type]` closes that gap.
+
+It is **opt-in on the command line** (`--enable-list keyword`, or
+`enable_list: [keyword]` in `.ansible-lint`) because it is the one rule
+here with no ansible-lint counterpart, and a default run that reports
+something upstream cannot report under any configuration is a run you
+can no longer diff against the reference implementation. **The language
+server enables it regardless** — nothing is comparing an editor session
+to a reference run, and this is a mistake worth catching while you type.
 
 ```console
 main.yml:4:11: keyword[type] `no_log` expects a boolean, which this value cannot convert to

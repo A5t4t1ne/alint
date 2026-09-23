@@ -194,3 +194,71 @@ fn collection_layout_checks_read_the_directory() {
 fn rules_of(summary: &alint::runner::Summary) -> Vec<&str> {
     summary.violations.iter().map(|v| v.rule).collect()
 }
+
+// ---- parity of the *default* run with ansible-lint ----------------------
+
+/// The default command line must not report anything ansible-lint cannot
+/// report under any configuration, because the whole value of the tool is
+/// that its output can be diffed against the reference implementation.
+/// `keyword` is the one rule here with no upstream counterpart, so it is
+/// opt-in; this pins that down against a careless profile assignment.
+#[test]
+fn the_only_upstream_less_rule_is_opt_in() {
+    let default_config = Config::default().merge_cli(None, &[], &[], &[]);
+    let default_rules = active_rules(default_config.profile, |id, tags| {
+        default_config.is_enabled_extra(id, id, tags)
+    });
+    assert!(
+        !default_rules.iter().any(|rule| rule.id() == "keyword"),
+        "`keyword` has no ansible-lint equivalent and must stay opt-in"
+    );
+
+    // ...and asking for it by name brings it back.
+    let enabled = Config::default().merge_cli(None, &[], &[], &["keyword".to_string()]);
+    let enabled_rules = active_rules(enabled.profile, |id, tags| {
+        enabled.is_enabled_extra(id, id, tags)
+    });
+    assert!(enabled_rules.iter().any(|rule| rule.id() == "keyword"));
+
+    let src = "- name: T\n  ansible.builtin.ping:\n  become: absolutely\n";
+    let path = "roles/r/tasks/main.yml";
+    assert!(lint_source(path, src, &default_config, &default_rules).is_empty());
+    assert!(lint_source(path, src, &enabled, &enabled_rules)
+        .iter()
+        .any(|v| v.rule == "keyword[type]"));
+}
+
+/// `args` is `experimental` upstream, which puts it in the default
+/// `warn_list` — so the same findings appear, but a run carrying only
+/// those still passes. Getting this wrong is the difference between
+/// "same findings" and "fails everyone's CI".
+#[test]
+fn argument_findings_are_warnings_under_the_default_config() {
+    let config = Config::default().merge_cli(None, &[], &[], &[]);
+    let rules = active_rules(config.profile, |id, tags| {
+        config.is_enabled_extra(id, id, tags)
+    });
+    let out = lint_source(
+        "roles/r/tasks/main.yml",
+        "- name: T\n  ansible.builtin.apt:\n    name: nginx\n    asdf: true\n",
+        &config,
+        &rules,
+    );
+    let finding = out
+        .iter()
+        .find(|v| v.rule == "args[unknown]")
+        .expect("expected the unknown-parameter finding");
+    assert_eq!(finding.severity, alint::violation::Severity::Warning);
+
+    // A project that sets its own `warn_list` drops upstream's default
+    // and gets errors instead — again, exactly as ansible-lint does.
+    let strict = Config::default().merge_cli(None, &[], &["yaml[line-length]".to_string()], &[]);
+    let out = lint_source(
+        "roles/r/tasks/main.yml",
+        "- name: T\n  ansible.builtin.apt:\n    name: nginx\n    asdf: true\n",
+        &strict,
+        &rules,
+    );
+    let finding = out.iter().find(|v| v.rule == "args[unknown]").unwrap();
+    assert_eq!(finding.severity, alint::violation::Severity::Error);
+}
