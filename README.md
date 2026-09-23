@@ -175,7 +175,7 @@ overrides the file.
 A project's `.yamllint` is picked up too, layered on ansible-lint's own
 bundled overlay. The rules alint reads from it are `document-start`,
 `trailing-spaces`, `new-line-at-end-of-file`, `line-length`,
-`octal-values`, `empty-lines` and `comments` — each accepting
+`octal-values`, `truthy`, `empty-lines` and `comments` — each accepting
 `disable`/`enable` or its usual option mapping:
 
 ```yaml
@@ -649,12 +649,21 @@ Worth knowing before you rely on it:
   list is updated.
 - **No stdin input**, so `pre-commit` and editor pipelines have to go
   through real files.
-- **`.yamllint`'s `extends:` is not resolved**; the bundled ansible-lint
-  overlay is assumed as the base. This is visible where the two bases
-  disagree: a project writing `extends: default` means yamllint's own
-  numbers, so `comments` wants **2** spaces before an inline comment
-  where ansible-lint's overlay wants 1. Spell the option out
-  (`comments: {min-spaces-from-content: 2}`) and alint will honor it.
+- **`.yamllint`'s `extends:` is not resolved in general**; the bundled
+  ansible-lint overlay is assumed as the base. This is visible where the
+  two bases disagree: a project writing `extends: default` means
+  yamllint's own numbers, so `comments` wants **2** spaces before an
+  inline comment where ansible-lint's overlay wants 1. Spell the option
+  out (`comments: {min-spaces-from-content: 2}`) and alint will honor
+  it. One specific case *is* handled: `extends: default` (or `relaxed`,
+  which itself extends `default`) inherits yamllint's own
+  `octal-values: disable`, which — per how ansible-lint actually merges
+  a project's `.yamllint` — *replaces* its overlay's forced-on setting
+  rather than leaving it in place. Since that shape is close to
+  universal in real `.yamllint` files, alint reproduces it directly:
+  `octal-values` reads as off under `extends: default`/`relaxed` unless
+  the project's own file reconfigures it, matching ansible-lint's actual
+  behavior rather than its overlay's nominal default.
 - **The language server reloads config only when it is saved in the
   editor** — an external `git checkout` is not noticed.
 

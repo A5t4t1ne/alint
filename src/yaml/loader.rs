@@ -46,10 +46,13 @@ pub struct LoadWarning {
     pub span: Span,
     pub rule: &'static str,
     pub message: String,
-    /// Set only for `yaml[octal-values]` warnings, since (unlike
-    /// key-duplicates/truthy, which are always on) that rule's two forms
-    /// are independently configurable via `.yamllint` — see
-    /// [`crate::config::YamllintConfig`].
+    /// Set only for `yaml[octal-values]` warnings, since that rule's two
+    /// forms are independently configurable via `.yamllint` — the
+    /// `rule` field alone (`"yaml[octal-values]"`) cannot tell them
+    /// apart. `yaml[truthy]` is configurable too, but as a single
+    /// on/off switch, so `rule` is enough to look it up — see
+    /// [`crate::config::YamllintConfig`]. `key-duplicates` has no
+    /// configuration alint reads at all; it stays unconditionally on.
     pub octal_kind: Option<OctalKind>,
 }
 
