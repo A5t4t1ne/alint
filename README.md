@@ -616,6 +616,15 @@ four guards.
 
 Worth knowing before you rely on it:
 
+- **A play's `collections:` list is not read.** A bare module name is
+  resolved against `ansible.builtin` only, by name. If it also happens
+  to be a real builtin's name (`group`, `host`, `template`, …) but the
+  enclosing play's `collections:` actually routes it to a different
+  collection's module of the same name, `args`, `fqcn[action-core]` and
+  `keyword` will validate it against the *wrong* module's spec — this is
+  distinct from `fqcn[action]`'s gap (an unqualified name that resolves
+  to nothing) and currently has no guard. Qualify the module name
+  (`awx.awx.group` rather than `group`) to sidestep it.
 - **`roles_path` is not read.** A bare role name resolves by walking up
   from the referencing file looking for `roles/<name>` (and an FQCN
   resolves against the local `galaxy.yml`), which covers the standard
