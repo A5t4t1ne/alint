@@ -234,6 +234,7 @@ fn expand_references(path: &Path, collector: &mut Collector, traced: &mut HashSe
             supported_ansible_also: &[],
             role: None,
             workspace: Workspace::default(),
+            extra_checks: false,
         };
 
         for play in plays(&file) {

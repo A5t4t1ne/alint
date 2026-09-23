@@ -53,6 +53,9 @@ pub struct LintFile<'a> {
     /// Where this file sits on disk, for the few checks that are
     /// statements about a directory rather than about a buffer.
     pub workspace: Workspace<'a>,
+    /// Whether to report the checks ansible-lint has no equivalent of
+    /// (`--extra`). See [`crate::config::Config::extra_checks`].
+    pub extra_checks: bool,
 }
 
 /// Filesystem context for the handful of checks that must ask about
@@ -115,10 +118,32 @@ pub fn role_of(rel_path: &str) -> Option<&str> {
     None
 }
 
-/// Classify a file from its path and (if it parsed) its content.
-/// Content wins over path for playbooks, because playbooks can live in
-/// any directory.
+/// Classify a file from its path and (if it parsed) its content, using
+/// every clue available — including the shape heuristic ansible-lint has
+/// no equivalent of. See [`classify_like_ansible_lint`] for the
+/// narrower reading and why both exist.
 pub fn classify(rel_path: &str, root: Option<&Node>) -> FileKind {
+    classify_inner(rel_path, root, true)
+}
+
+/// [`classify`] restricted to what ansible-lint itself infers.
+///
+/// Upstream decides a file's kind from its path, and upgrades a generic
+/// YAML file to a playbook only when the document's *first* entry has
+/// `hosts:` or `import_playbook:`. It never guesses "tasks" from shape.
+/// That is why it reports nothing in `roles/*/examples/` or a role's
+/// `hooks/` directory: those files match no glob, so no task rule ever
+/// looks at them.
+///
+/// alint's extra guess is genuinely useful — a tasks file included from
+/// somewhere other than `tasks/` is still a tasks file, and still worth
+/// linting. It just cannot be on by default without reporting findings
+/// upstream will never produce, so it lives behind `--extra`.
+pub fn classify_like_ansible_lint(rel_path: &str, root: Option<&Node>) -> FileKind {
+    classify_inner(rel_path, root, false)
+}
+
+fn classify_inner(rel_path: &str, root: Option<&Node>, guess_task_lists: bool) -> FileKind {
     // Collection manifests are identified by name before anything else:
     // `meta/runtime.yml` would otherwise be swallowed by the `meta`
     // directory rule below, and both are mappings that no content
@@ -132,11 +157,11 @@ pub fn classify(rel_path: &str, root: Option<&Node>) -> FileKind {
         return FileKind::MetaRuntime;
     }
 
-    if let Some(items) = root.and_then(|r| r.as_seq()) {
-        if items
-            .iter()
-            .any(|item| item.has("hosts") || item.has("import_playbook"))
-        {
+    // A playbook is recognized by its first entry, which is where
+    // ansible-lint looks too. Scanning every entry instead would claim
+    // files whose opening document is something else entirely.
+    if let Some(first) = root.and_then(|r| r.as_seq()).and_then(<[Node]>::first) {
+        if first.has("hosts") || first.has("import_playbook") {
             return FileKind::Playbook;
         }
     }
@@ -157,12 +182,29 @@ pub fn classify(rel_path: &str, root: Option<&Node>) -> FileKind {
     if matches!(file_name, "requirements.yml" | "requirements.yaml") {
         return FileKind::Requirements;
     }
+    // `**/playbooks/*.yml` — checked only after the loop above, because
+    // ansible-lint matches its `tasks`/`vars` globs first and a
+    // `playbooks/` directory can still hold a `tasks/` subtree. One
+    // level only, as upstream's single `*` has it.
+    let parent = rel_path
+        .rsplit_once('/')
+        .map(|(dir, _)| dir.rsplit('/').next().unwrap_or(dir));
+    if parent == Some("playbooks") {
+        return FileKind::Playbook;
+    }
+    // `**/*playbook*.{yml,yaml}` — upstream takes the name as the claim.
+    if file_name.contains("playbook") {
+        return FileKind::Playbook;
+    }
 
-    // Heuristic of last resort: a top-level list where every entry is a
-    // mapping looks like a tasks file (ansible-lint guesses similarly).
-    if let Some(items) = root.and_then(|r| r.as_seq()) {
-        if !items.is_empty() && items.iter().all(|item| item.as_map().is_some()) {
-            return FileKind::Tasks;
+    // Heuristic of last resort, and alint's alone: a top-level list
+    // where every entry is a mapping looks like a tasks file. Upstream
+    // stops before this and leaves the file as generic YAML.
+    if guess_task_lists {
+        if let Some(items) = root.and_then(|r| r.as_seq()) {
+            if !items.is_empty() && items.iter().all(|item| item.as_map().is_some()) {
+                return FileKind::Tasks;
+            }
         }
     }
     FileKind::Unknown
@@ -204,6 +246,53 @@ mod tests {
         assert_eq!(kind_of("group_vars/all.yml", "x: 1"), FileKind::Vars);
         assert_eq!(kind_of("roles/web/meta/main.yml", "{}"), FileKind::Meta);
         assert_eq!(kind_of("requirements.yml", "[]"), FileKind::Requirements);
+    }
+
+    /// The shape guess is alint's own, so it has to be asked for.
+    /// Without it a file matching no known path shape is generic YAML,
+    /// which is what ansible-lint calls it — and why upstream reports
+    /// nothing in `roles/*/examples/` or a role's `hooks/` directory.
+    #[test]
+    fn the_task_list_shape_guess_is_alints_alone() {
+        let src = "- name: Do a thing\n  ansible.builtin.ping:\n";
+        let parsed = parse_str(src).unwrap();
+        let root = parsed.docs.first();
+
+        for path in [
+            "roles/web/examples/demo.yml",
+            "roles/web/hooks/after/thing.yml",
+            "scratch/steps.yml",
+        ] {
+            assert_eq!(classify(path, root), FileKind::Tasks);
+            assert_eq!(classify_like_ansible_lint(path, root), FileKind::Unknown);
+        }
+
+        // A path that does say what it is stays what it is, either way.
+        assert_eq!(
+            classify_like_ansible_lint("roles/web/tasks/main.yml", root),
+            FileKind::Tasks
+        );
+    }
+
+    #[test]
+    fn playbooks_are_recognized_by_path_the_way_upstream_does() {
+        let tasks_shaped = parse_str("- name: T\n  ansible.builtin.ping:\n").unwrap();
+        let root = tasks_shaped.docs.first();
+        // `**/playbooks/*.yml` and `**/*playbook*.yml`, both of which
+        // ansible-lint keys on regardless of content.
+        assert_eq!(
+            classify_like_ansible_lint("playbooks/site.yml", root),
+            FileKind::Playbook
+        );
+        assert_eq!(
+            classify_like_ansible_lint("deploy-playbook.yml", root),
+            FileKind::Playbook
+        );
+        // ...but a `tasks/` directory inside one is still tasks.
+        assert_eq!(
+            classify_like_ansible_lint("playbooks/tasks/setup.yml", root),
+            FileKind::Tasks
+        );
     }
 
     #[test]

@@ -59,9 +59,19 @@ impl Rule for IgnoreErrorsRule {
         let Some(value) = task.get("ignore_errors") else {
             return;
         };
+        // A templated value counts. `ignore_errors: "{{ dr_ignore }}"`
+        // resolves at run time to something this rule cannot see, and
+        // the whole point is that errors get ignored unconditionally —
+        // so ansible-lint reports it, with one carve-out for the
+        // check-mode idiom, which is the one case where ignoring errors
+        // is the documented thing to do.
+        let check_mode_idiom = value
+            .as_str()
+            .is_some_and(|t| t == "{{ ansible_check_mode }}");
+        let set = value.py_truthy() && !check_mode_idiom;
         // Ignoring errors is acceptable when the result is registered and
         // presumably inspected later.
-        if value.truthy() && task.get("register").is_none() {
+        if set && task.get("register").is_none() {
             ctx.report(
                 "ignore-errors",
                 value.span,
@@ -240,7 +250,22 @@ impl Rule for NoRelativePathsRule {
 // ---------------------------------------------------------------------------
 
 /// Conditional keywords checked by `literal-compare` and `no-jinja-when`.
+/// Every task keyword whose value is a Jinja condition.
+///
+/// ansible-lint inspects only `when:`. The others are conditions in
+/// exactly the same sense — `failed_when: result.stdout == ""` is the
+/// same mistake wherever it is written — so alint can see more here, but
+/// only when asked: reporting on a key upstream never reads is reporting
+/// something upstream can never agree with.
 const CONDITION_KEYS: &[&str] = &["when", "changed_when", "failed_when", "until"];
+
+fn condition_keys(extra_checks: bool) -> &'static [&'static str] {
+    if extra_checks {
+        CONDITION_KEYS
+    } else {
+        &CONDITION_KEYS[..1]
+    }
+}
 
 pub struct LiteralCompareRule;
 
@@ -258,7 +283,7 @@ impl Rule for LiteralCompareRule {
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        for key in CONDITION_KEYS {
+        for key in condition_keys(ctx.file.extra_checks) {
             if let Some(value) = task.get(key) {
                 for_each_condition(value, &mut |node, text| {
                     if compares_to_literal_bool(text) {
@@ -340,7 +365,7 @@ impl Rule for EmptyStringCompareRule {
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        for key in CONDITION_KEYS {
+        for key in condition_keys(ctx.file.extra_checks) {
             if let Some(value) = task.get(key) {
                 for_each_condition(value, &mut |node, text| {
                     if compares_to_empty_string(text) {

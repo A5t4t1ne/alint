@@ -62,7 +62,7 @@ alint -P safety              # run only min+basic+moderate+safety rules
 alint -x yaml,name[casing]   # skip rules or whole variants/tags
 alint -w fqcn                # demote a rule to warning
 alint -f pep8                # or json, sarif (for CI)
-alint --enable-list keyword  # opt in to a non-default rule (see -L)
+alint --extra                # also report what ansible-lint has no rule for
 alint --fix                  # repair what can be repaired mechanically
 alint --diff                 # ...or just show what --fix would change
 alint -L                     # list rules
@@ -165,6 +165,7 @@ warn_list:
 enable_list: []
 supported_ansible_also:  # extra ansible-core branches meta-runtime accepts
   - "2.20."
+extra_checks: false      # alint's own key; see --extra below
 ```
 
 Unknown keys are ignored, so a config shared with ansible-lint keeps
@@ -193,19 +194,43 @@ matching upstream.
 Run with no arguments, alint aims to report **the findings ansible-lint
 would report, at the severity ansible-lint would report them** — so its
 output can be diffed against the reference implementation and a clean
-run means the same thing in both. Two consequences worth knowing:
+run means the same thing in both.
 
-- Checks with no upstream counterpart are **opt-in**, not default. Today
-  that is `keyword` (`--enable-list keyword`).
-- `args` carries upstream's `experimental` tag, so its findings are
-  **warnings** out of the box and a run carrying only those still exits
-  `0` — exactly as `ansible-lint` behaves.
+The promise is deliberately **one-directional**: alint may report less
+than upstream, never more. Nothing it prints should be a surprise to
+someone reading `ansible-lint`'s output. Measured on two real
+collections, running both tools with default settings:
 
-alint still reports *fewer* things than upstream in places: the rules it
-has not implemented (`schema`, `syntax-check`, `role-name`, `no-tabs`,
-…) are listed under [Known limitations](#known-limitations). The promise
-is one-directional — nothing alint reports should be a surprise to
-someone reading ansible-lint's output.
+| corpus | alint findings | also reported by ansible-lint | alint-only |
+|---|---|---|---|
+| `ovirt.ovirt` (230 files) | 937 | 937 | **0** |
+| `community.zabbix` (129 files) | 318 | 317 | **1**\* |
+
+\* a file where ansible-lint stopped at a `syntax-check` failure (an
+uninstalled Galaxy role) and therefore ran no other rule on it; alint's
+finding is correct.
+
+Where alint reports *fewer*: rules it has not implemented (`schema`,
+`syntax-check`, `yaml[indentation]`, `fqcn[canonical]`, …) and
+`jinja[spacing]`, which upstream derives from a full Jinja2 lexer. See
+[Known limitations](#known-limitations).
+
+### Checks beyond ansible-lint (`--extra`)
+
+Some things alint can see have no upstream counterpart, so reporting
+them by default would break the property above. They are kept, behind
+one switch — `alint --extra`, or `extra_checks: true` in
+`.ansible-lint` (upstream ignores the unknown key, so the file stays
+valid for both tools). **The language server enables them always**: an
+editor session is not being diffed against anything.
+
+| Under `--extra` | |
+|---|---|
+| `keyword` | play/task keywords against their declared types (`no_log: asdf`) |
+| `command-instead-of-module` | nine more commands upstream's table omits — `firewall-cmd`, `apt`, `dnf`, `pip`, `iptables`, … |
+| `no-free-form` | the value form too (`debug: hello`), not just argument lists |
+| `literal-compare`, `empty-string-compare` | `changed_when:`/`failed_when:`/`until:` as well as `when:` |
+| file classification | a bare list of task-shaped mappings is treated as a tasks file, wherever it lives |
 
 ## Editor integration (LSP)
 
@@ -214,10 +239,10 @@ buffer you are editing rather than the file on disk. It is the same
 pipeline the CLI uses — same config discovery, same profile, same rules —
 so the editor and the command line never disagree about a file.
 
-The one deliberate exception is the opt-in `keyword` check, which the
-editor enables and the command line does not: an editor session is not
-being diffed against an ansible-lint run, so the parity argument that
-keeps it off by default does not apply there.
+The one deliberate difference is that the editor enables everything
+`--extra` covers, which the command line does not: an editor session is
+not being diffed against an ansible-lint run, so the parity argument
+that keeps those off by default does not apply there.
 
 | Feature | What you get |
 |---|---|
@@ -425,9 +450,10 @@ it is not checked for module arguments.
 
 Keywords are also checked on plays, gated by ansible-core's own
 `applies_to`, so a task-only keyword on a play is left to a different
-rule rather than reported as a type error. Block-level keywords are not
-yet checked: the task extraction flattens blocks away, so the block
-mapping itself never reaches a rule.
+rule rather than reported as a type error. Blocks are checked too: the
+task extraction yields the block mapping itself alongside the tasks
+inside it, so a keyword written on a block reaches the rules the same
+way one written on a task does.
 
 Validated on the same 71-module corpus: 24 checkable keyword occurrences
 evaluated, zero findings.
@@ -559,6 +585,14 @@ four guards.
 - Most yamllint checks beyond the ones listed above (indentation,
   comment-spacing, brackets/braces spacing, ...) are not implemented; run
   yamllint alongside if you need full parity.
+- **`jinja[spacing]` only checks the `{{var}}` → `{{ var }}` case.**
+  Upstream derives the rest — spacing after commas, inside brackets and
+  around operators — by running the expression through Jinja2's own
+  lexer and re-emitting it, which is a thousand lines of rule built on a
+  real Jinja parser. A partial hand-rolled version would suggest
+  reformattings that differ from upstream's, which is worse than saying
+  nothing, so alint stays quiet on those. (Both tools report this rule
+  as a warning by default.)
 - `run-once` is our own approximation of upstream's rule: it flags
   `run_once` specifically combined with `strategy: free`, rather than
   upstream's broader heuristic.

@@ -331,7 +331,7 @@ mod tests {
 
         // Passing them into a role is a different matter.
         let included = lint(
-            "playbooks/site.yml",
+            "tasks/main.yml",
             "- name: Include\n  ansible.builtin.include_role:\n    name: web\n  vars:\n    listen_port: 80\n",
         );
         assert!(has_rule(&included, "var-naming[no-role-prefix]"));
@@ -342,7 +342,7 @@ mod tests {
         // Whether the prefix would be the collection, the role or both is
         // genuinely ambiguous, so nothing is asserted.
         let results = lint(
-            "playbooks/site.yml",
+            "tasks/main.yml",
             "- name: Include\n  ansible.builtin.include_role:\n    name: acme.infra.web\n  vars:\n    listen_port: 80\n",
         );
         assert!(!has_rule(&results, "var-naming[no-role-prefix]"));

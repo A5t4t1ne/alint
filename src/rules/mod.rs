@@ -205,6 +205,16 @@ pub(crate) mod testutil {
         lint("roles/test/tasks/main.yml", src)
     }
 
+    /// The same, with the checks ansible-lint has no equivalent of
+    /// turned on (`--extra`).
+    pub fn lint_tasks_with_extras(src: &str) -> Vec<(String, u32)> {
+        let config = Config {
+            extra_checks: true,
+            ..Config::default()
+        };
+        lint_with_config("roles/test/tasks/main.yml", src, &config)
+    }
+
     pub fn has_rule(results: &[(String, u32)], id: &str) -> bool {
         results.iter().any(|(rid, _)| rid == id)
     }

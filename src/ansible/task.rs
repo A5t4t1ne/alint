@@ -223,6 +223,22 @@ fn collect_tasks<'a>(
         // replacing it, so presence anywhere up the chain counts.
         let defaults_here = inherit_module_defaults || item.has("module_defaults");
         let is_block = item.has("block") || item.has("rescue") || item.has("always");
+        // A block is a task too. It carries `when`, `ignore_errors`,
+        // `vars`, a `name` — keywords whose rules apply to it exactly as
+        // they apply to anything else, and which are invisible to every
+        // rule if only the block's children are ever handed out.
+        // ansible-lint yields blocks for the same reason, and the two
+        // rules it withholds from them (`no-changed-when`,
+        // `risky-shell-pipe`) both need a module, which a block has not
+        // got — so they exclude themselves here.
+        out.push(Task {
+            node: item,
+            is_handler,
+            become_inherited: inherit_become,
+            play_strategy_free: strategy_free,
+            module_defaults_in_scope: defaults_here,
+            action: detect_action(map),
+        });
         if is_block {
             for section in ["block", "rescue", "always"] {
                 if let Some(inner) = item.get(section) {
@@ -236,15 +252,6 @@ fn collect_tasks<'a>(
                     );
                 }
             }
-        } else {
-            out.push(Task {
-                node: item,
-                is_handler,
-                become_inherited: inherit_become,
-                play_strategy_free: strategy_free,
-                module_defaults_in_scope: defaults_here,
-                action: detect_action(map),
-            });
         }
     }
 }
@@ -329,6 +336,7 @@ mod tests {
             load_warnings: &parsed.warnings,
             yamllint: &yamllint,
             supported_ansible_also: &[],
+            extra_checks: false,
             role: role_of(path),
             workspace: Workspace::default(),
         };
@@ -358,12 +366,21 @@ mod tests {
 ";
         with_file("site.yml", src, |file| {
             let tasks = tasks(file);
-            assert_eq!(tasks.len(), 4);
-            assert!(tasks.iter().take(3).all(|t| t.become_inherited));
-            assert!(tasks[3].is_handler);
+            // Four real tasks plus the block itself, which is a task as
+            // far as the keyword rules are concerned.
+            assert_eq!(tasks.len(), 5);
+            assert!(tasks.iter().all(|t| t.become_inherited));
+            assert!(tasks[4].is_handler);
+
+            // The block carries no module, so the action-based rules
+            // pass over it without needing to know what it is.
+            assert!(tasks[1].action.is_none());
+            assert!(tasks[1].node.has("block"));
+
             let modules: Vec<_> = tasks
                 .iter()
-                .map(|t| t.action.as_ref().unwrap().short_module())
+                .filter_map(|t| t.action.as_ref())
+                .map(|a| a.short_module())
                 .collect();
             assert_eq!(modules, ["command", "shell", "debug", "service"]);
         });

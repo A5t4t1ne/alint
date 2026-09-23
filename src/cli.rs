@@ -53,6 +53,12 @@ pub struct Args {
     #[arg(long = "enable-list", value_delimiter = ',', value_name = "RULE")]
     pub enable_list: Vec<String>,
 
+    /// Report everything alint can, including checks ansible-lint has no
+    /// equivalent of. Without this the default run stays comparable to
+    /// ansible-lint's own output
+    #[arg(long = "extra")]
+    pub extra: bool,
+
     /// Apply fixes for rules that can be repaired mechanically, rewriting
     /// files in place
     #[arg(long)]

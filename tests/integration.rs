@@ -213,7 +213,18 @@ fn the_only_upstream_less_rule_is_opt_in() {
         "`keyword` has no ansible-lint equivalent and must stay opt-in"
     );
 
-    // ...and asking for it by name brings it back.
+    // `--extra` turns on the opt-in rules as a group.
+    let extras = Config {
+        extra_checks: true,
+        ..Config::default()
+    }
+    .merge_cli(None, &[], &[], &[]);
+    let extra_rules = active_rules(extras.profile, |id, tags| {
+        extras.extra_checks || extras.is_enabled_extra(id, id, tags)
+    });
+    assert!(extra_rules.iter().any(|rule| rule.id() == "keyword"));
+
+    // ...and so does asking for it by name.
     let enabled = Config::default().merge_cli(None, &[], &[], &["keyword".to_string()]);
     let enabled_rules = active_rules(enabled.profile, |id, tags| {
         enabled.is_enabled_extra(id, id, tags)

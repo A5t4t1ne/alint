@@ -78,6 +78,17 @@ pub struct Config {
     /// project stays ahead of it.
     pub supported_ansible_also: Vec<String>,
     pub yamllint: YamllintConfig,
+    /// Report everything alint can rather than only what ansible-lint
+    /// would (`--extra`, or `extra_checks: true`).
+    ///
+    /// alint knows a few things upstream does not — that `firewall-cmd`
+    /// has a module, that a play keyword is holding the wrong type, that
+    /// free-form syntax is avoidable even when no parameters ride along
+    /// with it. Those are worth having, and worth *not* having on by
+    /// default: a run whose findings ansible-lint cannot reproduce is a
+    /// run you can no longer diff against it. So they live here, one
+    /// switch, off unless asked for.
+    pub extra_checks: bool,
 }
 
 /// The subset of a project's `.yamllint` file that alint's own `yaml[*]`
@@ -280,6 +291,12 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     config.warn_list = string_list(root.get("warn_list"));
     config.enable_list = string_list(root.get("enable_list"));
     config.supported_ansible_also = string_list(root.get("supported_ansible_also"));
+    // alint's own key: ansible-lint ignores unknown keys, so a shared
+    // config file stays valid for both tools.
+    config.extra_checks = root
+        .get("extra_checks")
+        .and_then(crate::yaml::Node::as_bool)
+        .unwrap_or(false);
     Ok(config)
 }
 
