@@ -305,19 +305,22 @@ pub fn lint_source_in(
         for doc in &documents {
             rule.check_document(&doc.file, &mut ctx);
             for play in &doc.plays {
+                ctx.enter_scope(Some(play.node.span));
                 rule.check_play(play, &mut ctx);
             }
             for task in &doc.tasks {
+                ctx.enter_scope(Some(task.node.span));
                 rule.check_task(task, &mut ctx);
             }
         }
+        ctx.enter_scope(None);
         let base_id = rule.id();
         let tags = rule.tags();
         for finding in ctx.take_findings() {
             if config.is_skipped(finding.id, base_id, tags) {
                 continue;
             }
-            if noqa::is_suppressed(&noqa_map, finding.span.start.line, finding.id, base_id) {
+            if noqa::is_suppressed(&noqa_map, finding.noqa_scope, finding.id, base_id) {
                 continue;
             }
             let severity = if config.is_warning(finding.id, base_id, tags) {
@@ -456,6 +459,76 @@ h: [*g, *g, *g, *g, *g, *g, *g, *g, *g]
         let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
         assert!(out.iter().all(|v| !v.rule.starts_with("fqcn")));
         assert!(out.iter().any(|v| v.rule == "name[casing]"));
+    }
+
+    /// A `# noqa` on a task's `name:` line reaches a finding anchored
+    /// several lines later in the same task — ansible-lint's own model
+    /// (`_get_rule_skips_from_yaml` unions every noqa comment found
+    /// anywhere in a task's YAML node and applies it to the whole task),
+    /// not just the finding's own line. Caught via a real project (ovirt)
+    /// where `# noqa yaml[line-length]` on an early line of a task was
+    /// silently swallowing an unrelated `var-naming` finding on the
+    /// task's `register:` line, several lines below.
+    #[test]
+    fn noqa_on_the_name_line_reaches_the_whole_task() {
+        let config = Config::default();
+        let src = "\
+---
+- name: T  # noqa: no-changed-when
+  ansible.builtin.command: echo hi
+";
+        let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
+        assert!(
+            !out.iter().any(|v| v.rule == "no-changed-when"),
+            "{:?}",
+            out.iter().map(|v| v.rule).collect::<Vec<_>>()
+        );
+    }
+
+    /// The reach is still bounded to the one task: a directive in an
+    /// earlier task does not leak into the next one.
+    #[test]
+    fn noqa_scope_does_not_leak_across_tasks() {
+        let config = Config::default();
+        let src = "\
+---
+- name: T1  # noqa: no-changed-when
+  ansible.builtin.command: echo one
+
+- name: T2
+  ansible.builtin.command: echo two
+";
+        let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
+        let flagged: Vec<u32> = out
+            .iter()
+            .filter(|v| v.rule == "no-changed-when")
+            .map(|v| v.span.start.line)
+            .collect();
+        assert_eq!(flagged, vec![6], "{out:?}");
+    }
+
+    /// The colon is optional: `# noqa rule` and `# noqa: rule` mean the
+    /// same thing upstream (`skip_utils.py` strips leading spaces *and*
+    /// colons before splitting), so the no-colon form must name a rule
+    /// list too, not fall back to "suppress everything" — a real project
+    /// (ovirt) writes exactly `# noqa yaml[line-length]`.
+    #[test]
+    fn noqa_without_a_colon_still_names_a_rule_list() {
+        let config = Config::default();
+        let src = "\
+---
+- name: t  # noqa yaml[line-length]
+  ansible.builtin.command: echo hi
+  changed_when: false
+";
+        let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
+        // `name[casing]` (a lowercase name) is a different rule and must
+        // still fire — the no-colon directive named only line-length.
+        assert!(
+            out.iter().any(|v| v.rule == "name[casing]"),
+            "{:?}",
+            out.iter().map(|v| v.rule).collect::<Vec<_>>()
+        );
     }
 
     /// `tags: [skip_ansible_lint]` is Ansible's in-file opt-out, and

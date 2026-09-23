@@ -34,6 +34,10 @@ pub struct Finding {
     pub id: &'static str,
     pub message: String,
     pub span: Span,
+    /// The range a `# noqa` comment must fall within to suppress this
+    /// finding — the enclosing task's or play's full extent when there
+    /// is one, or just `span` itself otherwise. See [`Ctx::enter_scope`].
+    pub noqa_scope: Span,
     /// A mechanical repair, when the rule can describe one that is
     /// unambiguously correct. Most rules cannot: knowing a task should be
     /// named says nothing about what to name it.
@@ -44,6 +48,9 @@ pub struct Finding {
 pub struct Ctx<'a> {
     pub file: &'a LintFile<'a>,
     findings: Vec<Finding>,
+    /// The task or play currently being checked, if any — see
+    /// [`Ctx::enter_scope`].
+    scope: Option<Span>,
 }
 
 impl<'a> Ctx<'a> {
@@ -51,13 +58,34 @@ impl<'a> Ctx<'a> {
         Ctx {
             file,
             findings: Vec::new(),
+            scope: None,
         }
+    }
+
+    /// Set the task/play whose findings are about to be collected, so
+    /// they inherit its full line range for noqa purposes rather than
+    /// just the finding's own anchor line. The runner calls this
+    /// immediately before each `check_task`/`check_play` invocation and
+    /// clears it again with `None` afterward.
+    ///
+    /// This is what makes a `# noqa` on a task's `name:` line suppress a
+    /// finding several lines later inside the same task, matching
+    /// ansible-lint's own model: it collects every noqa comment anywhere
+    /// within a task's YAML node and applies the union to the whole task
+    /// (`_get_rule_skips_from_yaml` in `skip_utils.py`), not just to
+    /// whichever line a finding happens to be anchored at. Line-anchored
+    /// matching alone made alint report real, upstream-silenced findings
+    /// as unexplained extras — noticed via `# noqa: no-changed-when` on
+    /// a task's name line, several lines above the command it silenced.
+    pub fn enter_scope(&mut self, span: Option<Span>) {
+        self.scope = span;
     }
 
     pub fn report(&mut self, id: &'static str, span: Span, message: impl Into<String>) {
         self.findings.push(Finding {
             id,
             message: message.into(),
+            noqa_scope: self.scope.unwrap_or_else(|| Span::point(span.start)),
             span,
             fix: None,
         });
@@ -79,6 +107,7 @@ impl<'a> Ctx<'a> {
         self.findings.push(Finding {
             id,
             message: message.into(),
+            noqa_scope: self.scope.unwrap_or_else(|| Span::point(span.start)),
             span,
             fix,
         });
