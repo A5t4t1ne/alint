@@ -9,7 +9,7 @@
 //! [`crate::config::YamllintConfig`].
 
 use crate::ansible::LintFile;
-use crate::config::EmptyLines;
+use crate::config::{Comments, EmptyLines};
 use crate::fix::Fix;
 use crate::rules::{Ctx, Rule};
 use crate::yaml::{OctalKind, Pos, Span};
@@ -51,8 +51,22 @@ impl Rule for YamlRule {
         // where the run stops.
         let mut blank_run: Option<BlankRun> = None;
         let mut width_before_run: u32 = 0;
+        let mut scan_state = ScanState::default();
         for line in file.content.lines() {
             line_no += 1;
+            // Always scan, even when the rule is off: the state it
+            // carries (open quotes, block scalar bodies) is what the
+            // next line is read against.
+            let comment = scan_comment(line, &mut scan_state);
+            // Only meaningful on a file that is YAML: on one the parser
+            // rejected, "is this a comment" has no answer worth giving,
+            // and a Jinja template saved as `.yaml` is full of `{# … #}`
+            // that is not YAML comment syntax at all.
+            if let (false, Some(options), Some(found)) =
+                (file.parse_failed, yamllint.comments, &comment)
+            {
+                check_comment(found, line, line_no, options, ctx);
+            }
             let previous_width = last_line_width;
             last_line_width = line.chars().count() as u32;
             if let Some(limits) = yamllint.empty_lines {
@@ -163,6 +177,180 @@ impl Rule for YamlRule {
     }
 }
 
+/// Where a real comment begins on one line.
+struct CommentScan {
+    /// Byte offset of the `#` within the line.
+    offset: usize,
+    /// Column of the `#`, counted in characters.
+    column: u32,
+    /// Whitespace characters between the preceding content and the `#`,
+    /// or `None` when nothing but whitespace precedes it — a standalone
+    /// comment, which the spacing check does not apply to.
+    spaces_from_content: Option<usize>,
+}
+
+/// How a line ended, so the next one can be read in the right context.
+///
+/// A `#` only starts a comment when it is outside a scalar, and a line
+/// on its own cannot tell: a quoted scalar can span lines, and a block
+/// scalar's body is arbitrary text. Carrying this between lines is what
+/// keeps `msg: "see #4"` and a `|` block full of shell comments from
+/// being read as comments.
+#[derive(Clone, Copy, Default)]
+struct ScanState {
+    /// The quote character a multi-line scalar is still inside.
+    open_quote: Option<char>,
+    /// Indentation of the line that opened a block scalar; its body is
+    /// every following line indented further than this.
+    block_parent_indent: Option<usize>,
+}
+
+/// Find the comment on `line`, updating `state` for the next one.
+///
+/// Errs toward silence: anything it cannot confidently read as a comment
+/// is treated as content. A missed comment costs a finding; a scalar
+/// mistaken for one would invent a finding about text the author never
+/// wrote as a comment, which is worse.
+fn scan_comment(line: &str, state: &mut ScanState) -> Option<CommentScan> {
+    let indent = line.len() - line.trim_start().len();
+
+    // Inside a block scalar's body, nothing on the line is YAML.
+    if let Some(parent) = state.block_parent_indent {
+        if line.trim().is_empty() || indent > parent {
+            return None;
+        }
+        state.block_parent_indent = None;
+    }
+
+    let mut comment: Option<CommentScan> = None;
+    let mut last_content_end: Option<usize> = None;
+    let mut column: u32 = 0;
+    let mut previous: Option<char> = None;
+    let mut chars = line.char_indices();
+
+    while let Some((offset, ch)) = chars.next() {
+        match state.open_quote {
+            Some('\'') => {
+                if ch == '\'' {
+                    // `''` is an escaped quote, not the end of the scalar.
+                    if line[offset + 1..].starts_with('\'') {
+                        chars.next();
+                        column += 1;
+                    } else {
+                        state.open_quote = None;
+                    }
+                }
+            }
+            Some('"') => match ch {
+                '\\' => {
+                    if chars.next().is_some() {
+                        column += 1;
+                    }
+                }
+                '"' => state.open_quote = None,
+                _ => {}
+            },
+            Some(_) => {}
+            None => match ch {
+                // A quote only *opens* a scalar where a scalar can
+                // begin. Mid-word it is ordinary text — `Don't` is a
+                // plain scalar with an apostrophe in it, and reading it
+                // as an opening quote desynchronizes every line after.
+                '\'' | '"' if opens_a_scalar(previous) => state.open_quote = Some(ch),
+                // YAML only starts a comment at the beginning of a line
+                // or after whitespace: `4#x` is the scalar `4#x`.
+                '#' if last_content_end.map_or(true, |end| end < offset) => {
+                    comment = Some(CommentScan {
+                        offset,
+                        column,
+                        spaces_from_content: last_content_end
+                            .map(|end| line[end..offset].chars().count()),
+                    });
+                    break;
+                }
+                _ => {}
+            },
+        }
+        column += 1;
+        previous = Some(ch);
+        if !ch.is_whitespace() {
+            last_content_end = Some(offset + ch.len_utf8());
+        }
+    }
+
+    // A block scalar header (`|`, `>-`, `|2`) makes the rest of the
+    // value opaque. Only meaningful once the line is out of any quote.
+    if state.open_quote.is_none() {
+        let content = match &comment {
+            Some(found) => &line[..found.offset],
+            None => line,
+        };
+        if opens_block_scalar(content) {
+            state.block_parent_indent = Some(indent);
+        }
+    }
+    comment
+}
+
+/// Report what yamllint's `comments` rule has to say about one comment.
+fn check_comment(found: &CommentScan, line: &str, line_no: u32, options: Comments, ctx: &mut Ctx) {
+    if let (Some(minimum), Some(actual)) =
+        (options.min_spaces_from_content, found.spaces_from_content)
+    {
+        if actual < minimum {
+            ctx.report(
+                "yaml[comments]",
+                line_span(line_no, found.column),
+                format!("Too few spaces before comment: expected {minimum}"),
+            );
+        }
+    }
+
+    if !options.require_starting_space {
+        return;
+    }
+    // `###` is one comment marker repeated, so the text starts after the
+    // whole run — `### heading` is fine, `###heading` is not.
+    let after_hashes = line[found.offset..].trim_start_matches('#');
+    let Some(first) = after_hashes.chars().next() else {
+        return;
+    };
+    // A shebang is not a comment anybody meant to write prose in.
+    if options.ignore_shebangs && line_no == 1 && found.column == 0 && first == '!' {
+        return;
+    }
+    if !first.is_whitespace() {
+        let hashes = (line.len() - found.offset - after_hashes.len()) as u32;
+        ctx.report(
+            "yaml[comments]",
+            line_span(line_no, found.column + hashes),
+            "Missing starting space in comment",
+        );
+    }
+}
+
+/// Whether a quote at this position would start a quoted scalar rather
+/// than sit inside a plain one. True at the start of a line, after
+/// whitespace, or directly after an indicator that introduces a value.
+fn opens_a_scalar(previous: Option<char>) -> bool {
+    match previous {
+        None => true,
+        Some(ch) => ch.is_whitespace() || matches!(ch, '-' | ':' | ',' | '[' | '{' | '?'),
+    }
+}
+
+/// Whether `content` ends with a block scalar header.
+fn opens_block_scalar(content: &str) -> bool {
+    let token = content.split_whitespace().next_back().unwrap_or("");
+    let mut rest = token.chars();
+    match rest.next() {
+        // An indentation indicator and a chomping indicator may follow,
+        // in either order (`|2-`, `>-2`).
+        Some('|') | Some('>') => rest.all(|c| c.is_ascii_digit() || c == '+' || c == '-'),
+        _ => false,
+    }
+}
+
 /// A maximal run of consecutive blank lines, both bounds inclusive and
 /// 1-based.
 struct BlankRun {
@@ -263,6 +451,88 @@ fn line_span(line: u32, col: u32) -> Span {
 mod tests {
     use crate::config::Config;
     use crate::rules::testutil::{has_rule, lint, lint_with_config};
+
+    /// Lines that carry a `yaml[comments]` finding, for the scanner tests.
+    fn comment_lines(src: &str) -> Vec<u32> {
+        lint("roles/r/tasks/main.yml", src)
+            .into_iter()
+            .filter(|(id, _)| id == "yaml[comments]")
+            .map(|(_, line)| line)
+            .collect()
+    }
+
+    #[test]
+    fn comment_spacing_and_starting_space() {
+        // The default is ansible-lint's overlay: one space is enough.
+        assert!(comment_lines("a: 1 # ok\n").is_empty());
+        assert_eq!(
+            comment_lines("a: 1# not a comment at all\n"),
+            Vec::<u32>::new()
+        );
+        assert_eq!(comment_lines("a: 1 #squashed\n"), vec![1]);
+        assert_eq!(comment_lines("#squashed standalone\n"), vec![1]);
+        // A run of hashes is one marker: `### x` is fine, `###x` is not.
+        assert!(comment_lines("a: 1 ### spaced\n").is_empty());
+        assert_eq!(comment_lines("a: 1 ###squashed\n"), vec![1]);
+        // A shebang is not prose.
+        assert!(comment_lines("#!/usr/bin/env ansible-playbook\n").is_empty());
+        assert_eq!(comment_lines("a: 1\n#!not-line-one\n"), vec![2]);
+    }
+
+    #[test]
+    fn a_hash_inside_a_scalar_is_not_a_comment() {
+        // Quoted, on one line...
+        assert!(comment_lines("a: \"see #4 for why\"\n").is_empty());
+        assert!(comment_lines("a: 'see #4 for why'\n").is_empty());
+        // ...and spanning several, which is what makes the scanner carry
+        // state between lines at all.
+        assert!(comment_lines("a: 'opens here\n  and closes #4 here'\n").is_empty());
+        // An apostrophe in a plain scalar is text, not an opening quote;
+        // reading it as one desynchronizes every line that follows.
+        assert!(comment_lines("a: Don't panic\nb: 2  # fine\n").is_empty());
+        assert_eq!(comment_lines("a: Don't panic\nb: 2 #squashed\n"), vec![2]);
+    }
+
+    #[test]
+    fn a_block_scalar_body_is_not_scanned() {
+        let src = "\
+a: |
+  # this is shell, not YAML
+  echo hi #still shell
+b: 2
+";
+        assert!(comment_lines(src).is_empty());
+        // The body ends where the indentation returns.
+        assert_eq!(comment_lines("a: |\n  echo hi\nb: 2 #squashed\n"), vec![3]);
+        // Headers with indentation and chomping indicators count too.
+        assert!(comment_lines("a: >-\n  text #not a comment\n").is_empty());
+        assert!(comment_lines("a: |2\n   text #not a comment\n").is_empty());
+    }
+
+    #[test]
+    fn comment_options_come_from_yamllint_config() {
+        let mut config = Config::default();
+        config.yamllint.comments = Some(crate::config::Comments {
+            min_spaces_from_content: Some(2),
+            ..Default::default()
+        });
+        let two_spaces = |src: &str| {
+            lint_with_config("roles/r/tasks/main.yml", src, &config)
+                .into_iter()
+                .any(|(id, _)| id == "yaml[comments]")
+        };
+        assert!(two_spaces("a: 1 # one space\n"));
+        assert!(!two_spaces("a: 1  # two spaces\n"));
+
+        // ...and the rule can be turned off entirely.
+        let mut off = Config::default();
+        off.yamllint.comments = None;
+        assert!(
+            !lint_with_config("roles/r/tasks/main.yml", "a: 1 #x\n", &off)
+                .into_iter()
+                .any(|(id, _)| id == "yaml[comments]")
+        );
+    }
 
     #[test]
     fn text_level_findings() {

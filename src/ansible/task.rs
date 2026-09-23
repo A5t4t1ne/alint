@@ -337,6 +337,7 @@ mod tests {
             yamllint: &yamllint,
             supported_ansible_also: &[],
             extra_checks: false,
+            parse_failed: false,
             role: role_of(path),
             workspace: Workspace::default(),
         };

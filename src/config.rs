@@ -128,6 +128,34 @@ pub struct YamllintConfig {
     pub forbid_explicit_octal: bool,
     /// Consecutive blank line limits. `None` means the rule is disabled.
     pub empty_lines: Option<EmptyLines>,
+    /// Comment formatting. `None` means the rule is disabled.
+    pub comments: Option<Comments>,
+}
+
+/// yamllint's `comments` rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Comments {
+    /// Spaces required between code and a comment that follows it on the
+    /// same line. `None` is yamllint's `-1`: do not check.
+    ///
+    /// The default is **1**, not yamllint's own 2, because ansible-lint's
+    /// overlay lowers it — the baseline alint mirrors throughout. A
+    /// project whose `.yamllint` says otherwise gets what it asks for.
+    pub min_spaces_from_content: Option<usize>,
+    /// Require a space after the `#` (`#comment` → `# comment`).
+    pub require_starting_space: bool,
+    /// Leave `#!` on the first line alone.
+    pub ignore_shebangs: bool,
+}
+
+impl Default for Comments {
+    fn default() -> Self {
+        Comments {
+            min_spaces_from_content: Some(1),
+            require_starting_space: true,
+            ignore_shebangs: true,
+        }
+    }
 }
 
 /// yamllint's `empty-lines` limits. `max_start`/`max_end` take precedence
@@ -162,6 +190,7 @@ impl Default for YamllintConfig {
             forbid_implicit_octal: true,
             forbid_explicit_octal: true,
             empty_lines: Some(EmptyLines::default()),
+            comments: Some(Comments::default()),
         }
     }
 }
@@ -327,6 +356,7 @@ pub fn load_yamllint(path: &Path) -> Result<YamllintConfig, ConfigError> {
             }
             Some("line-length") => apply_line_length(value, &mut config.line_length),
             Some("empty-lines") => apply_empty_lines(value, &mut config.empty_lines),
+            Some("comments") => apply_comments(value, &mut config.comments),
             Some("octal-values") => apply_octal_values(
                 value,
                 &mut config.forbid_implicit_octal,
@@ -384,6 +414,40 @@ fn apply_octal_values(value: &Node, implicit: &mut bool, explicit: &mut bool) {
 /// `empty-lines:` takes `enable`/`disable`/a bool, or a settings map with
 /// any of `max`, `max-start` and `max-end`. Keys the map leaves out keep
 /// the current value, matching yamllint's own partial-override semantics.
+fn apply_comments(value: &Node, comments: &mut Option<Comments>) {
+    match &value.value {
+        Value::Bool(false) => *comments = None,
+        Value::Str(s) if s == "disable" => *comments = None,
+        Value::Bool(true) => *comments = Some(comments.unwrap_or_default()),
+        Value::Str(s) if s == "enable" => *comments = Some(comments.unwrap_or_default()),
+        Value::Map(entries) => {
+            let mut current = comments.unwrap_or_default();
+            for (key, val) in entries {
+                match key.as_str() {
+                    Some("min-spaces-from-content") => {
+                        // yamllint spells "do not check" as -1.
+                        current.min_spaces_from_content =
+                            val.as_int().and_then(|n| usize::try_from(n).ok());
+                    }
+                    Some("require-starting-space") => {
+                        if let Some(flag) = val.as_bool() {
+                            current.require_starting_space = flag;
+                        }
+                    }
+                    Some("ignore-shebangs") => {
+                        if let Some(flag) = val.as_bool() {
+                            current.ignore_shebangs = flag;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            *comments = Some(current);
+        }
+        _ => {}
+    }
+}
+
 fn apply_empty_lines(value: &Node, limits: &mut Option<EmptyLines>) {
     match &value.value {
         Value::Bool(false) => *limits = None,

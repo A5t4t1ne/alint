@@ -56,6 +56,13 @@ pub struct LintFile<'a> {
     /// Whether to report the checks ansible-lint has no equivalent of
     /// (`--extra`). See [`crate::config::Config::extra_checks`].
     pub extra_checks: bool,
+    /// Whether the YAML parser rejected this file.
+    ///
+    /// Most text-level checks stand on their own — a trailing space is a
+    /// trailing space whatever the file turns out to be. The ones that
+    /// need to know where a scalar starts and ends do not, and on a file
+    /// that is not YAML they would be reading someone else's syntax.
+    pub parse_failed: bool,
 }
 
 /// Filesystem context for the handful of checks that must ask about

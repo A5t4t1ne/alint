@@ -207,6 +207,7 @@ pub fn lint_source_in(
             None
         }
     };
+    let parse_failed = parsed.is_none();
     let (docs, warnings) = match parsed {
         Some(r) => (r.docs, r.warnings),
         None => (Vec::new(), Vec::new()),
@@ -234,6 +235,7 @@ pub fn lint_source_in(
                 role,
                 workspace,
                 extra_checks: config.extra_checks,
+                parse_failed,
             };
             // `tags: [skip_ansible_lint]` opts a play or task out of
             // every rule that looks at structure. Filtering here rather
@@ -270,6 +272,7 @@ pub fn lint_source_in(
         role,
         workspace,
         extra_checks: config.extra_checks,
+        parse_failed,
     };
 
     let noqa_map = noqa::parse(content);
