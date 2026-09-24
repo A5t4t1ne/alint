@@ -110,6 +110,19 @@ itself makes — a `#` inside a quoted scalar is not distinguished from a
 real comment, which in practice is never an issue since noqa is a
 convention placed at the end of a real source line.
 
+yamllint's own directives reach the `yaml[*]` findings too, since
+ansible-lint runs yamllint and inherits them: `# yamllint disable` /
+`enable` (optionally `rule:<id>` …), `# yamllint disable-line` (its own
+line when it trails content, the next line when it stands alone), and
+`# yamllint disable-file` on line 1. The syntax is yamllint's exact
+pattern, so `#yamllint disable` (no space) is just a comment, as it is
+there:
+
+```yaml
+# yamllint disable rule:comments
+#commented_out_default: 1
+```
+
 ### Autofix
 
 `--fix` repairs findings whose correction is mechanical and unambiguous;
@@ -373,11 +386,11 @@ LSP settings, so there is nothing to configure client-side; saving
 | `name` | `play`, `missing`, `casing`, `template` |
 | `fqcn` | `action-core` (builtin + `ansible.legacy.`), `action` |
 | `no-free-form` | flags k=v smuggled into free-form; non-command modules always |
-| `command-instead-of-shell` | shell metacharacter aware |
+| `command-instead-of-shell` | upstream's metacharacter set, newlines included (a multi-line script needs a shell); Jinja masked first |
 | `command-instead-of-module` | upstream's curl/git/systemctl/... table, with its read-only-subcommand exemptions |
 | `inline-env-var` | `command: FOO=bar prog` |
-| `no-changed-when` | handlers and `creates`/`removes` exempt |
-| `risky-shell-pipe` | `\|` without pipefail (`\|\|` is not a pipe) |
+| `no-changed-when` | `command`/`shell`/`raw` (not `script`, as upstream); `creates`/`removes` exempt |
+| `risky-shell-pipe` | `\|` without pipefail (`\|\|` is not a pipe, nor a Jinja filter in `{{ }}`/`{% %}`) |
 | `risky-file-permissions` | creating modules need `mode`; `create: true` modules included |
 | `deprecated-local-action` | |
 | `ignore-errors` | exempt when `register` is used |
@@ -386,7 +399,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `partial-become` | play/block `become` inheritance tracked, no false positives |
 | `no-relative-paths` | `../` in copy/template `src` |
 | `literal-compare` | `when: x == true` |
-| `empty-string-compare` | `when: x == ""` |
+| `empty-string-compare` | **opt-in**, as upstream — `when: x == ""` |
 | `no-jinja-when` | `{{ }}` inside `when` |
 | `key-order` | `task`, `play` — `name` first |
 | `no-handler` | `when:` testing only a change (`.changed`, `is changed`, `\|changed`, `['changed']`) outside a handlers file |

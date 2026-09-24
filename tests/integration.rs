@@ -239,6 +239,28 @@ fn the_only_upstream_less_rule_is_opt_in() {
         .any(|v| v.rule == "keyword[type]"));
 }
 
+/// Rules upstream tags `opt-in` stay out of a default run too, even
+/// though ansible-lint has them: its default run would never report them.
+#[test]
+fn upstream_opt_in_rules_are_opt_in() {
+    let default_config = Config::default().merge_cli(None, &[], &[], &[]);
+    let default_rules = active_rules(default_config.profile, |id, tags| {
+        default_config.is_enabled_extra(id, id, tags)
+    });
+    let src = "- name: T\n  ansible.builtin.ping:\n  when: x == \"\"\n";
+    let path = "roles/r/tasks/main.yml";
+    assert!(lint_source(path, src, &default_config, &default_rules).is_empty());
+
+    let enabled =
+        Config::default().merge_cli(None, &[], &[], &["empty-string-compare".to_string()]);
+    let enabled_rules = active_rules(enabled.profile, |id, tags| {
+        enabled.is_enabled_extra(id, id, tags)
+    });
+    assert!(lint_source(path, src, &enabled, &enabled_rules)
+        .iter()
+        .any(|v| v.rule == "empty-string-compare"));
+}
+
 /// `args` is `experimental` upstream, which puts it in the default
 /// `warn_list` — so the same findings appear, but a run carrying only
 /// those still passes. Getting this wrong is the difference between
