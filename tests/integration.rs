@@ -16,7 +16,7 @@ fn lint_demo(config: &Config) -> alint::runner::Summary {
     let rules = active_rules(config.profile, |id, tags| {
         config.is_enabled_extra(id, id, tags)
     });
-    let candidates = discover(&[demo_dir()], &config.exclude_paths);
+    let candidates = discover(&[demo_dir()], &config.exclude_paths, false);
     assert_eq!(candidates.len(), 3, "expected exactly the three demo files");
     lint_files(candidates, config, &rules)
 }
@@ -111,7 +111,7 @@ fn exclude_paths_prunes_files() {
     };
     // Discover manually: candidate count differs from lint_demo's assert.
     let rules = active_rules(config.profile, |_, _| false);
-    let candidates = discover(&[PathBuf::from("demo")], &config.exclude_paths);
+    let candidates = discover(&[PathBuf::from("demo")], &config.exclude_paths, false);
     // Depending on CWD the rel path may not start with demo/; only check
     // when it does (cargo test runs from the manifest dir, so it does).
     if std::env::current_dir()
@@ -160,7 +160,7 @@ fn collection_layout_checks_read_the_directory() {
         summary.violations.iter().any(|v| v.rule == id)
     };
 
-    let candidates = discover(std::slice::from_ref(&dir), &[]);
+    let candidates = discover(std::slice::from_ref(&dir), &[], false);
     let bare = lint_files(candidates, &config, &rules);
     assert!(hit(&bare, "galaxy[no-changelog]"), "{:?}", rules_of(&bare));
     assert!(hit(&bare, "galaxy[no-runtime]"), "{:?}", rules_of(&bare));
@@ -173,7 +173,11 @@ fn collection_layout_checks_read_the_directory() {
     )
     .unwrap();
     std::fs::write(dir.join("CHANGELOG.md"), "# Changelog\n").unwrap();
-    let complete = lint_files(discover(std::slice::from_ref(&dir), &[]), &config, &rules);
+    let complete = lint_files(
+        discover(std::slice::from_ref(&dir), &[], false),
+        &config,
+        &rules,
+    );
     assert!(
         !complete
             .violations

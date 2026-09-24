@@ -12,7 +12,8 @@ use std::time::Instant;
 use rayon::prelude::*;
 
 use crate::ansible::{
-    classify, classify_like_ansible_lint, plays, role_of, tasks, LintFile, Play, Task, Workspace,
+    classify, classify_like_ansible_lint, plays, role_of, tasks, FileKind, LintFile, Play, Task,
+    Workspace,
 };
 use crate::config::Config;
 use crate::discovery::Candidate;
@@ -78,8 +79,14 @@ fn lint_candidate(
                 .path
                 .parent()
                 .map_or_else(Workspace::default, Workspace::at);
-            let mut violations =
-                lint_source_in(&candidate.rel_path, &content, config, rules, workspace);
+            let mut violations = lint_source_as(
+                &candidate.rel_path,
+                &content,
+                config,
+                rules,
+                workspace,
+                candidate.kind_hint,
+            );
             // lint_source built its own Arc per call; unify to one.
             for violation in &mut violations {
                 violation.path = path.clone();
@@ -195,6 +202,20 @@ pub fn lint_source_in(
     rules: &[&'static dyn Rule],
     workspace: Workspace<'_>,
 ) -> Vec<Violation> {
+    lint_source_as(rel_path, content, config, rules, workspace, None)
+}
+
+/// [`lint_source_in`] for a file whose kind is already known from how it
+/// was reached (see [`Candidate::kind_hint`]) rather than from its path —
+/// a tasks file pulled in by an `include_tasks` from outside `tasks/`.
+fn lint_source_as(
+    rel_path: &str,
+    content: &str,
+    config: &Config,
+    rules: &[&'static dyn Rule],
+    workspace: Workspace<'_>,
+    kind_hint: Option<FileKind>,
+) -> Vec<Violation> {
     // ansible-lint classifies anything under a `templates/` directory as
     // opaque `text` before it ever tries to parse it (`DEFAULT_KINDS`:
     // `{"text": "**/templates/**/*.*"}`), and every rule — including its
@@ -242,11 +263,13 @@ pub fn lint_source_in(
             // Which classifier decides whether a file that matches no
             // known path shape gets task rules at all (see
             // [`classify_like_ansible_lint`]).
-            let kind = if config.extra_checks {
-                classify(rel_path, Some(root))
-            } else {
-                classify_like_ansible_lint(rel_path, Some(root))
-            };
+            let kind = kind_hint.unwrap_or_else(|| {
+                if config.extra_checks {
+                    classify(rel_path, Some(root))
+                } else {
+                    classify_like_ansible_lint(rel_path, Some(root))
+                }
+            });
             let file = LintFile {
                 rel_path,
                 kind,

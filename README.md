@@ -72,16 +72,39 @@ Exit codes match ansible-lint: `0` clean, `2` violations, `1` internal
 error.
 
 A directory argument already contains everything under it, roles
-included. A single playbook (or tasks file) does not, so alint traces
-its Ansible-level references — `roles:`, `include_role`/`import_role`,
-`import_playbook`, `include_tasks`/`import_tasks`, `include_vars`,
-`vars_files` — and lints what they point to as well: `alint site.yml`
-also lints the roles `site.yml` uses, not just `site.yml` itself. A role
-is found the way Ansible itself resolves a bare name — `roles/<name>` in
+included. A single playbook (or tasks file) does not, so alint follows
+its references and lints what they point to as well: `alint site.yml`
+also lints the roles `site.yml` uses, the files it includes, and what
+*those* reference in turn — including from inside a role, so a role's
+`import_tasks: ../../../shared/x.yml` reaches `shared/x.yml`.
+
+By default this reaches exactly the files ansible-lint itself reaches,
+which is narrower than what Ansible can run (each point checked against
+ansible-lint):
+
+- A playbook's `roles:`, `import_playbook`, and the includes
+  (`include_tasks`/`import_tasks`), role imports
+  (`include_role`/`import_role`) and blocks in its task lists.
+- In a tasks file, includes and blocks — but not a top-level
+  `include_role`, and not a block's `rescue:`/`always:`.
+- A role's `tasks/`, `handlers/`, `meta/`, `vars/` and `defaults/`; its
+  tasks files are followed further, its handlers are not.
+- Not `vars_files`, `include_vars`, the `ansible.legacy.` spellings of
+  the include actions, or `meta/main.yml` `dependencies:`.
+
+A file reached this way is linted as the kind its reference implies: a
+tasks file included from `shared/` gets the task rules even though
+nothing in its path says "tasks", as it does upstream. Under `--extra`,
+alint follows everything above that ansible-lint skips as well (except
+`dependencies:`), and pulls in whole role directories.
+
+A role is found the way Ansible resolves a bare name — `roles/<name>` in
 the referencing file's own directory, then successive parent
 directories — so this works whether `roles/` sits next to the playbook
-or one level up next to a `playbooks/` directory. `exclude_paths` still
-applies to anything pulled in this way.
+or one level up next to a `playbooks/` directory. A fully qualified
+role is followed when it names the collection being linted, per its
+`galaxy.yml` (or `MANIFEST.json`, for an installed collection).
+`exclude_paths` still applies to anything pulled in this way.
 
 ### Inline suppression
 
@@ -667,9 +690,12 @@ Worth knowing before you rely on it:
 - **Role/include tracing from a single file is best-effort.** It resolves
   a role name the way Ansible does without a custom `roles_path` (walking
   up from the referencing file), but does not read `ansible.cfg`'s
-  `roles_path`, does not follow a role's own `meta/main.yml`
-  `dependencies:`, and skips any target whose name is templated
+  `roles_path` and skips any target whose name is templated
   (`{{ ... }}`) since that can't be resolved without running Ansible.
+  One upstream behavior it cannot mirror: ansible-lint does not follow
+  anything from a playbook that fails `ansible-playbook --syntax-check`,
+  which alint does not run, so on such a playbook alint lints the roles
+  it references and upstream lints none of them.
 - **`var-naming`'s pattern is fixed** at `^[a-z_][a-z0-9_]*$`. Upstream's
   `var_naming_pattern` config key is not read, so a project with a
   different house style has to skip the rule outright. (Supporting it
