@@ -30,6 +30,14 @@ impl Rule for YamlRule {
     }
 
     fn check_file(&self, file: &LintFile, ctx: &mut Ctx) {
+        // yamllint skips a file whose first line is exactly this.
+        if file.content.lines().next().is_some_and(is_disable_file) {
+            return;
+        }
+        // Only a file that mentions yamllint can hold a directive; every
+        // other file skips the per-line bookkeeping entirely.
+        let mut directives = file.content.contains("yamllint").then(Directives::default);
+
         let yamllint = file.yamllint;
         for warning in file.load_warnings {
             let allowed = match warning.octal_kind {
@@ -61,6 +69,9 @@ impl Rule for YamlRule {
             // carries (open quotes, block scalar bodies) is what the
             // next line is read against.
             let comment = scan_comment(line, &mut scan_state);
+            if let Some(directives) = &mut directives {
+                directives.observe(line, comment.as_ref());
+            }
             // Only meaningful on a file that is YAML: on one the parser
             // rejected, "is this a comment" has no answer worth giving,
             // and a Jinja template saved as `.yaml` is full of `{# … #}`
@@ -177,6 +188,162 @@ impl Rule for YamlRule {
                 )),
             );
         }
+
+        if let Some(directives) = directives.filter(|d| d.seen_any) {
+            ctx.retain_findings(|finding| {
+                !directives.suppresses(finding.id, finding.span.start.line)
+            });
+        }
+    }
+}
+
+/// yamllint's rule ids. A `yaml[<id>]` finding is that yamllint rule's
+/// problem, so these are also the names `# yamllint disable rule:<id>`
+/// takes. Order is irrelevant; each id's index is its bit in a mask.
+const YAMLLINT_RULES: &[&str] = &[
+    "anchors",
+    "braces",
+    "brackets",
+    "colons",
+    "commas",
+    "comments",
+    "comments-indentation",
+    "document-end",
+    "document-start",
+    "empty-lines",
+    "empty-values",
+    "float-values",
+    "hyphens",
+    "indentation",
+    "key-duplicates",
+    "key-ordering",
+    "line-length",
+    "new-line-at-end-of-file",
+    "new-lines",
+    "octal-values",
+    "quoted-strings",
+    "trailing-spaces",
+    "truthy",
+];
+
+const ALL_YAMLLINT_RULES: u32 = (1 << YAMLLINT_RULES.len()) - 1;
+
+fn yamllint_rule_bit(id: &str) -> u32 {
+    YAMLLINT_RULES
+        .iter()
+        .position(|rule| *rule == id)
+        .map_or(0, |index| 1 << index)
+}
+
+/// yamllint's own `# yamllint disable-file`, honored only on line 1:
+/// `^#\s*yamllint disable-file\s*$`.
+fn is_disable_file(first_line: &str) -> bool {
+    first_line
+        .strip_prefix('#')
+        .map(str::trim_start)
+        .and_then(|rest| rest.strip_prefix("yamllint disable-file"))
+        .is_some_and(|rest| rest.trim().is_empty())
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DirectiveKind {
+    Disable,
+    DisableLine,
+    Enable,
+}
+
+/// Parse one comment (from its `#` to the end of the line) as a yamllint
+/// directive, returning the rules it names as a mask — every rule when it
+/// names none.
+///
+/// yamllint's patterns are exact — `^# yamllint (disable|enable|
+/// disable-line)( rule:\S+)*\s*$` — so a missing space, a trailing word
+/// or `#yamllint` is an ordinary comment, not a directive. A rule id
+/// yamllint does not know is ignored, like upstream's `if id in
+/// self.all_rules`.
+fn parse_yamllint_directive(comment: &str) -> Option<(DirectiveKind, u32)> {
+    let rest = comment.strip_prefix("# yamllint ")?;
+    let (kind, mut rest) = if let Some(rest) = rest.strip_prefix("disable-line") {
+        (DirectiveKind::DisableLine, rest)
+    } else if let Some(rest) = rest.strip_prefix("disable") {
+        (DirectiveKind::Disable, rest)
+    } else {
+        (DirectiveKind::Enable, rest.strip_prefix("enable")?)
+    };
+    let mut named = false;
+    let mut mask = 0;
+    while let Some(after) = rest.strip_prefix(" rule:") {
+        let end = after.find(char::is_whitespace).unwrap_or(after.len());
+        if end == 0 {
+            break;
+        }
+        named = true;
+        mask |= yamllint_rule_bit(&after[..end]);
+        rest = &after[end..];
+    }
+    if !rest.trim().is_empty() {
+        return None;
+    }
+    Some((kind, if named { mask } else { ALL_YAMLLINT_RULES }))
+}
+
+/// yamllint's inline suppression, replayed line by line.
+///
+/// yamllint collects a line's problems and flushes them at the end of
+/// the line, filtered against the directive state *as of then*: a
+/// `disable`/`enable` takes effect on its own line and stays in force
+/// until changed, while `disable-line` covers its own line when it
+/// trails content and the *next* line when it stands alone. ansible-lint
+/// runs yamllint itself, so all of this reaches its `yaml[*]` findings —
+/// which is why kolla-ansible's `# yamllint disable rule:comments` on the
+/// first line of `globals.yml` silenced 325 of alint's.
+#[derive(Default)]
+struct Directives {
+    /// Per line (index = line - 1): the rules disabled for problems on it.
+    per_line: Vec<u32>,
+    /// State set by `disable`/`enable`.
+    block: u32,
+    /// A standalone `disable-line`'s rules, waiting for the next line.
+    next_line: u32,
+    seen_any: bool,
+}
+
+impl Directives {
+    fn observe(&mut self, line: &str, comment: Option<&CommentScan>) {
+        let mut this_line = std::mem::take(&mut self.next_line);
+        if let Some((kind, mask)) =
+            comment.and_then(|found| parse_yamllint_directive(&line[found.offset..]))
+        {
+            self.seen_any = true;
+            match kind {
+                DirectiveKind::Disable => self.block |= mask,
+                DirectiveKind::Enable => self.block &= !mask,
+                DirectiveKind::DisableLine => {
+                    // yamllint's `Comment.is_inline()`: content before it.
+                    if comment.is_some_and(|found| found.spaces_from_content.is_some()) {
+                        this_line |= mask;
+                    } else {
+                        self.next_line |= mask;
+                    }
+                }
+            }
+        }
+        self.per_line.push(self.block | this_line);
+    }
+
+    fn suppresses(&self, finding_id: &str, line: u32) -> bool {
+        let Some(rule) = finding_id
+            .strip_prefix("yaml[")
+            .and_then(|rest| rest.strip_suffix(']'))
+        else {
+            return false;
+        };
+        let disabled = (line as usize)
+            .checked_sub(1)
+            .and_then(|index| self.per_line.get(index))
+            .copied()
+            .unwrap_or(self.block);
+        disabled & yamllint_rule_bit(rule) != 0
     }
 }
 
@@ -687,5 +854,60 @@ b: 2
             "---\n- name: T\n  ansible.builtin.file:\n    path: /b\n    mode: 0755\n";
         let results_implicit = lint_with_config("roles/r/tasks/main.yml", src_implicit, &config);
         assert!(!has_rule(&results_implicit, "yaml[octal-values]"));
+    }
+
+    /// Replays yamllint's directive semantics; the expected lines are
+    /// what yamllint itself reports for this exact file.
+    #[test]
+    fn yamllint_directives_are_honored() {
+        let src = "---\n\
+                   # yamllint disable rule:comments\n\
+                   a: 1 #x\n\
+                   # yamllint enable rule:comments\n\
+                   b: 2 #y\n\
+                   # yamllint disable-line rule:comments\n\
+                   d: 4 #w\n\
+                   e: 5 #v\n\
+                   # yamllint disable\n\
+                   f: 6 #u\n\
+                   # yamllint enable rule:comments\n\
+                   g: 7 #t\n\
+                   h: 8     \n\
+                   # yamllint enable\n\
+                   i: 9 #s  # yamllint disable-line rule:comments\n\
+                   j: 10 # yamllint disable-line rule:trailing-spaces   \n\
+                   k: 11 #r\n\
+                   # yamllint disable rule:comments extra\n\
+                   l: 12 #q\n\
+                   #yamllint disable\n\
+                   m: 13 #p\n";
+        // 3: disabled; 7: standalone disable-line reaches the next line
+        // only; 10: blanket disable; 13: trailing spaces still under the
+        // blanket disable after `enable rule:comments`; 15: the directive
+        // is not the line's comment (`#s` is); 16: inline disable-line;
+        // 19/21: not directives at all (trailing word, missing space).
+        assert_eq!(comment_lines(src), vec![5, 8, 12, 15, 17, 19, 20, 21]);
+        let results = lint("roles/r/tasks/main.yml", src);
+        assert!(!has_rule(&results, "yaml[trailing-spaces]"));
+    }
+
+    #[test]
+    fn yamllint_disable_file_only_counts_on_the_first_line() {
+        let off = lint(
+            "roles/r/tasks/main.yml",
+            "# yamllint disable-file\na: 1 #x\n",
+        );
+        assert!(off.is_empty(), "{off:?}");
+        let on = lint(
+            "roles/r/tasks/main.yml",
+            "---\n# yamllint disable-file\na: 1 #x\n",
+        );
+        assert!(has_rule(&on, "yaml[comments]"));
+    }
+
+    #[test]
+    fn a_directive_disables_only_the_rules_it_names() {
+        let src = "---\n# yamllint disable rule:line-length\na: 1 #x\n";
+        assert_eq!(comment_lines(src), vec![3]);
     }
 }

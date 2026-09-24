@@ -360,8 +360,15 @@ impl Rule for EmptyStringCompareRule {
         "Don't compare to empty string"
     }
 
+    /// Opt-in, as upstream has it (`tags = ["idiom", "opt-in"]`): a
+    /// default ansible-lint run never reports this, so a default alint run
+    /// that did was 18 findings adrift on kolla-ansible alone.
+    fn profile(&self) -> Option<Profile> {
+        None
+    }
+
     fn tags(&self) -> &'static [&'static str] {
-        &["idiom"]
+        &["idiom", "opt-in"]
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {

@@ -113,6 +113,15 @@ impl<'a> Ctx<'a> {
         });
     }
 
+    /// Drop findings the current rule has already reported that `keep`
+    /// rejects. The runner drains findings after every rule, so this only
+    /// ever sees the calling rule's own — which is what lets a rule apply
+    /// a suppression syntax of its own (yamllint's `# yamllint disable`)
+    /// once, after reporting, instead of at every report site.
+    pub fn retain_findings(&mut self, keep: impl FnMut(&Finding) -> bool) {
+        self.findings.retain(keep);
+    }
+
     /// Drain findings accumulated since the last call (the runner calls
     /// this after each rule so findings can be attributed to it).
     pub fn take_findings(&mut self) -> Vec<Finding> {

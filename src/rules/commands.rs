@@ -4,25 +4,96 @@
 //! `no-free-form`, `command-instead-of-shell`, `command-instead-of-module`,
 //! `inline-env-var`, `no-changed-when`, `risky-shell-pipe`.
 
-use crate::ansible::Task;
+use std::borrow::Cow;
+
+use crate::ansible::{Action, Task};
 use crate::config::Profile;
 use crate::rules::{Ctx, Rule};
 use crate::yaml::Node;
 
-/// Modules whose free-form argument is a command line.
+/// Modules that run a command whose effect Ansible cannot see, so the
+/// task has to say what "changed" means.
+///
+/// `script` is deliberately absent: it runs a command too, but
+/// ansible-lint's `no-changed-when` lists exactly `command`, `shell` and
+/// `raw`, and a default run that reports `script` tasks is a run that
+/// no longer lines up with it (every `ansible.builtin.script:` in
+/// kolla-ansible's `destroy` role was an alint-only finding).
 fn is_command_like(short: &str) -> bool {
-    matches!(short, "command" | "shell" | "raw" | "script")
+    matches!(short, "command" | "shell" | "raw")
 }
 
 /// Characters whose presence in a command line means shell processing is
-/// genuinely required (pipes, redirection, globbing, substitution, ...).
+/// genuinely required — upstream's set, character for character.
+///
+/// That includes a newline: a multi-line script is something `command`
+/// cannot run, so a `shell: |` block is never a finding. Because a block
+/// scalar keeps its final line break (`|`, `>` — only `|-`/`>-` strip
+/// it), that also covers a one-line `cmd: >` whose body happens to fit
+/// on one line; upstream behaves the same way, verified against it.
 fn needs_shell(text: &str) -> bool {
-    text.bytes().any(|b| {
-        matches!(
-            b,
-            b'|' | b';' | b'&' | b'<' | b'>' | b'`' | b'$' | b'*' | b'?'
-        )
-    })
+    text.chars().any(|c| "&|<>;$\n*[]{}?`!".contains(c))
+}
+
+/// Replace every Jinja expression, statement and comment with an opaque
+/// placeholder, the way ansible-lint's `unjinja` does before its shell
+/// rules look at a command line.
+///
+/// A `|` inside `{{ x | default('') }}` or `{% if x | length %}` is a
+/// Jinja filter, resolved away before the shell ever runs, so it must not
+/// read as a pipe; nor may a `{`/`}` of the delimiters themselves read as
+/// shell brace expansion. The placeholders (`JINJA_EXPRESSION`, ...)
+/// contain nothing either rule looks for.
+///
+/// Mirrors upstream's three non-greedy regexes (`{{.+?}}`, `{%.+?%}`,
+/// `{#.+?#}`, applied in that order): each needs at least one character
+/// between its delimiters, and an opener with no closer after it is left
+/// as literal text.
+fn unjinja(text: &str) -> Cow<'_, str> {
+    if !text.contains('{') {
+        return Cow::Borrowed(text);
+    }
+    let mut out = text.to_string();
+    for (open, close, placeholder) in [
+        ("{{", "}}", "JINJA_EXPRESSION"),
+        ("{%", "%}", "JINJA_STATEMENT"),
+        ("{#", "#}", "JINJA_COMMENT"),
+    ] {
+        out = replace_delimited(&out, open, close, placeholder);
+    }
+    Cow::Owned(out)
+}
+
+fn replace_delimited(text: &str, open: &str, close: &str, placeholder: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(open) {
+        let body = &rest[start + open.len()..];
+        // `.+?`: at least one character of body before the closer.
+        let Some(first) = body.chars().next() else {
+            break;
+        };
+        let Some(end) = body[first.len_utf8()..].find(close) else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        out.push_str(placeholder);
+        rest = &body[first.len_utf8() + end + close.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The command line the shell rules judge: the free-form string or
+/// `cmd`, with a list-valued `cmd` joined by spaces the way upstream's
+/// `get_cmd_args` joins it, and Jinja masked out.
+fn shell_command_line<'a>(action: &Action<'a>) -> Option<Cow<'a, str>> {
+    if let Some(text) = action.command_text() {
+        return Some(unjinja(text));
+    }
+    let items = action.arg("cmd")?.as_seq()?;
+    let joined: Vec<&str> = items.iter().filter_map(Node::as_str).collect();
+    Some(Cow::Owned(unjinja(&joined.join(" ")).into_owned()))
 }
 
 /// Leading `VAR=value` environment assignments in a command line.
@@ -197,10 +268,10 @@ impl Rule for CommandInsteadOfShellRule {
         if action.arg("executable").is_some() {
             return;
         }
-        let Some(text) = action.command_text() else {
+        let Some(text) = shell_command_line(action) else {
             return;
         };
-        if !needs_shell(text) {
+        if !needs_shell(&text) {
             ctx.report(
                 "command-instead-of-shell",
                 action.key_span,
@@ -491,10 +562,10 @@ impl Rule for RiskyShellPipeRule {
         if task.get("ignore_errors").is_some_and(Node::py_truthy) {
             return;
         }
-        let Some(text) = action.command_text() else {
+        let Some(text) = shell_command_line(action) else {
             return;
         };
-        if contains_single_pipe(text) && !has_pipefail_option(text) {
+        if contains_single_pipe(&text) && !has_pipefail_option(&text) {
             ctx.report(
                 "risky-shell-pipe",
                 action.key_span,
@@ -505,38 +576,15 @@ impl Rule for RiskyShellPipeRule {
     }
 }
 
-/// True when the text contains a `|` that is a shell pipe rather than
-/// half of a logical `||` or a Jinja filter pipe. A `|` inside `{{ }}` is
-/// Jinja filter syntax (e.g. `{{ x | join(',') }}`); it is resolved away
-/// by templating before the shell ever sees the command, so it carries
-/// none of the "silent pipeline failure" risk this rule is about.
+/// True when the (already [`unjinja`]-ed) text contains a `|` that is a
+/// shell pipe rather than part of a logical `||`: upstream's
+/// `(?<!\|)\|(?!\|)`, a `|` with no `|` on either side. Jinja filter
+/// pipes — in `{{ }}` and `{% %}` alike — are gone by this point.
 fn contains_single_pipe(text: &str) -> bool {
     let bytes = text.as_bytes();
-    let mut in_expr = false;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'{' && bytes.get(i + 1) == Some(&b'{') {
-            in_expr = true;
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'}' && bytes.get(i + 1) == Some(&b'}') {
-            in_expr = false;
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'|' {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'|' {
-                i += 2;
-                continue;
-            }
-            if !in_expr {
-                return true;
-            }
-        }
-        i += 1;
-    }
-    false
+    (0..bytes.len()).any(|i| {
+        bytes[i] == b'|' && (i == 0 || bytes[i - 1] != b'|') && bytes.get(i + 1) != Some(&b'|')
+    })
 }
 
 /// True when some line actually sets the pipefail shell option, mirroring
@@ -775,6 +823,64 @@ mod tests {
             "- name: T\n  ansible.builtin.shell: echo {{ x | default('y') }} | grep y\n  changed_when: false\n",
         );
         assert!(has_rule(&bad, "risky-shell-pipe"));
+        // Nor does a filter inside a statement or a comment.
+        let ok = lint_tasks(
+            "- name: T\n  ansible.builtin.shell: \"run {% if x | length > 0 %}-v{% endif %} {# a | b #}\"\n  changed_when: true\n",
+        );
+        assert!(!has_rule(&ok, "risky-shell-pipe"));
+    }
+
+    /// Each case below is what ansible-lint itself does with the same
+    /// task (checked against it, not assumed).
+    #[test]
+    fn command_instead_of_shell_matches_upstream_case_by_case() {
+        let flagged = |body: &str| {
+            let src = format!("- name: T\n  ansible.builtin.shell:{body}\n  changed_when: false\n");
+            has_rule(&lint_tasks(&src), "command-instead-of-shell")
+        };
+        // A newline is shell usage: multi-line scripts, and block scalars
+        // that keep their final line break.
+        assert!(!flagged(" |\n    echo a\n    echo b"));
+        assert!(!flagged(" |\n    echo a"));
+        assert!(!flagged("\n    cmd: >\n      echo a\n      b"));
+        // ...but a stripped block scalar has none.
+        assert!(flagged("\n    cmd: >-\n      echo a\n      b"));
+        // Globs, brace expansion, history expansion.
+        assert!(!flagged(" echo [a]"));
+        assert!(!flagged(" echo {a,b}"));
+        assert!(!flagged(" echo !a"));
+        assert!(!flagged(" echo $HOME"));
+        // Jinja is masked first, so its `|` and braces are not shell.
+        assert!(flagged(" echo {{ x | default('y') }}"));
+        assert!(flagged(" \"echo {% if x | length > 0 %}a{% endif %}\""));
+        assert!(flagged(" \"echo a {# c | d #}\""));
+        // A list-valued `cmd` is joined like upstream's `get_cmd_args`.
+        assert!(flagged("\n    cmd:\n      - echo\n      - a"));
+    }
+
+    #[test]
+    fn script_is_not_subject_to_no_changed_when() {
+        let results = lint_tasks("- name: T\n  ansible.builtin.script: foo.sh\n");
+        assert!(!has_rule(&results, "no-changed-when"));
+        let results = lint_tasks("- name: T\n  ansible.builtin.raw: foo\n");
+        assert!(has_rule(&results, "no-changed-when"));
+    }
+
+    #[test]
+    fn unjinja_masks_all_three_delimiters() {
+        use super::unjinja;
+        assert_eq!(unjinja("a {{ b }} c"), "a JINJA_EXPRESSION c");
+        assert_eq!(
+            unjinja("{% if x %}y{% endif %}"),
+            "JINJA_STATEMENTyJINJA_STATEMENT"
+        );
+        assert_eq!(unjinja("{# c #}"), "JINJA_COMMENT");
+        // `.+?` needs at least one character, and an unclosed opener is
+        // plain text.
+        assert_eq!(unjinja("{{}}"), "{{}}");
+        assert_eq!(unjinja("{{}}}"), "JINJA_EXPRESSION");
+        assert_eq!(unjinja("a {{ b"), "a {{ b");
+        assert_eq!(unjinja("{{ é }}"), "JINJA_EXPRESSION");
     }
 
     #[test]
