@@ -14,8 +14,9 @@
 //! nothing but that one buffer, so a role `site.yml` pulls in via
 //! `roles:`, `include_role`, `import_playbook` and friends would go
 //! unlinted even though it is very much part of what `site.yml` means.
-//! [`expand_references`] closes that gap by tracing an explicitly-passed
-//! file's Ansible-level references and adding what they point to.
+//! The `Tracer` closes that gap by following an explicitly-passed file's
+//! Ansible-level references — by default exactly as far as ansible-lint
+//! follows them — and adding what they point to.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -23,8 +24,7 @@ use std::path::{Path, PathBuf};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::WalkBuilder;
 
-use crate::ansible::{classify, plays, tasks, Action, FileKind, LintFile, Workspace};
-use crate::config::YamllintConfig;
+use crate::ansible::{classify, classify_like_ansible_lint, FileKind};
 use crate::yaml::{parse_str, Node};
 
 /// A file selected for linting.
@@ -32,26 +32,38 @@ pub struct Candidate {
     pub path: PathBuf,
     /// Normalized display path (relative, `/`-separated).
     pub rel_path: String,
+    /// The kind the reference that led here implies, for a file reached
+    /// by following one (`include_tasks: shared/x.yml` makes `x.yml` a
+    /// tasks file, whatever its path says). `None` for everything else,
+    /// whose kind comes from its own path and content as usual.
+    pub kind_hint: Option<FileKind>,
 }
 
 /// Expand CLI paths into the list of files to lint. `excludes` are
-/// path prefixes from `exclude_paths` config.
-pub fn discover(paths: &[PathBuf], excludes: &[String]) -> Vec<Candidate> {
+/// path prefixes from `exclude_paths` config; `extended` (`--extra`)
+/// widens reference following beyond what ansible-lint follows (see
+/// `Tracer`).
+pub fn discover(paths: &[PathBuf], excludes: &[String], extended: bool) -> Vec<Candidate> {
     let root = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    discover_in(&root, paths, excludes)
+    discover_in(&root, paths, excludes, extended)
 }
 
 /// [`discover`] with the directory `exclude_paths` patterns are resolved
 /// against stated explicitly, which is what makes the matcher testable
 /// without changing the process's working directory.
-pub fn discover_in(root: &Path, paths: &[PathBuf], excludes: &[String]) -> Vec<Candidate> {
+pub fn discover_in(
+    root: &Path,
+    paths: &[PathBuf],
+    excludes: &[String],
+    extended: bool,
+) -> Vec<Candidate> {
     let mut collector = Collector::new(Excluder::new(root, excludes));
     let mut explicit_files: Vec<PathBuf> = Vec::new();
 
     for path in paths {
         if path.is_file() {
             // Explicit files are linted even if excluded or non-.yml.
-            collector.push(path.clone(), true);
+            collector.push(path.clone(), true, None);
             explicit_files.push(path.clone());
             continue;
         }
@@ -62,9 +74,13 @@ pub fn discover_in(root: &Path, paths: &[PathBuf], excludes: &[String]) -> Vec<C
     // directory argument already carries every role and included file
     // beneath it, so re-deriving that from content would just repeat the
     // walk that already happened above.
-    let mut traced: HashSet<String> = HashSet::new();
+    let mut tracer = Tracer {
+        collector: &mut collector,
+        traced: HashSet::new(),
+        extended,
+    };
     for path in &explicit_files {
-        expand_references(path, &mut collector, &mut traced);
+        tracer.trace(path, None);
     }
 
     let mut out = collector.out;
@@ -134,7 +150,7 @@ impl Collector {
     /// Add one file. Returns whether it was newly added — false for a
     /// duplicate or an excluded path (unless `force`, which is only ever
     /// set for paths given directly on the command line).
-    fn push(&mut self, path: PathBuf, force: bool) -> bool {
+    fn push(&mut self, path: PathBuf, force: bool, kind_hint: Option<FileKind>) -> bool {
         let rel = display_path(&path);
         if !force && self.excludes.matches(&path) {
             return false;
@@ -143,6 +159,7 @@ impl Collector {
             self.out.push(Candidate {
                 path,
                 rel_path: rel,
+                kind_hint,
             });
             true
         } else {
@@ -150,9 +167,13 @@ impl Collector {
         }
     }
 
-    fn walk_dir(&mut self, dir: &Path) {
+    /// Add every YAML file under `dir`, returning the ones not excluded
+    /// (so a referenced role's files can be traced in turn). A directory
+    /// walked before returns nothing: its files were handled then.
+    fn walk_dir(&mut self, dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
         if !self.walked_dirs.insert(dir.to_path_buf()) {
-            return;
+            return found;
         }
         let walker = WalkBuilder::new(dir)
             .follow_links(false)
@@ -176,8 +197,13 @@ impl Collector {
             if !has_yaml_extension(entry.path()) {
                 continue;
             }
-            self.push(entry.into_path(), false);
+            let path = entry.into_path();
+            if !self.excludes.matches(&path) {
+                found.push(path.clone());
+            }
+            self.push(path, false, None);
         }
+        found
     }
 }
 
@@ -228,136 +254,380 @@ pub fn display_path(path: &Path) -> String {
 /// stat calls rather than a walk to the filesystem root.
 const ROLE_SEARCH_DEPTH: usize = 8;
 
-/// Parse `path` and follow every Ansible reference it makes — role usage,
-/// `import_playbook`, `include_tasks`/`import_tasks`, `include_vars`,
-/// `vars_files` — adding what they resolve to and tracing onward from
-/// there. `traced` prevents both repeated work and cycles (two playbooks
-/// importing each other, a tasks file that includes itself).
+/// Include actions whose target is followed, exactly upstream's
+/// `INCLUSION_ACTION_NAMES` — note that it has no `ansible.legacy.`
+/// spellings, so those are only followed under `--extra`.
+const INCLUSION_ACTIONS: &[&str] = &[
+    "include",
+    "include_tasks",
+    "import_playbook",
+    "import_tasks",
+    "ansible.builtin.include",
+    "ansible.builtin.include_tasks",
+    "ansible.builtin.import_playbook",
+    "ansible.builtin.import_tasks",
+];
+
+/// The same actions' `ansible.legacy.` spellings, followed under
+/// `--extra` only.
+const LEGACY_INCLUSION_ACTIONS: &[&str] = &[
+    "ansible.legacy.include",
+    "ansible.legacy.include_tasks",
+    "ansible.legacy.import_playbook",
+    "ansible.legacy.import_tasks",
+];
+
+/// Upstream's `ROLE_IMPORT_ACTION_NAMES`.
+const ROLE_ACTIONS: &[&str] = &[
+    "include_role",
+    "import_role",
+    "ansible.builtin.include_role",
+    "ansible.builtin.import_role",
+    "ansible.legacy.include_role",
+    "ansible.legacy.import_role",
+];
+
+const INCLUDE_VARS_ACTIONS: &[&str] = &[
+    "include_vars",
+    "ansible.builtin.include_vars",
+    "ansible.legacy.include_vars",
+];
+
+/// The role subdirectories upstream pulls in for a referenced role
+/// (`_look_for_role_files`). A role's `tests/`, `molecule/`, `files/`
+/// and so on are only linted under `--extra`.
+const ROLE_SUBDIRS: &[&str] = &["tasks", "meta", "handlers", "vars", "defaults"];
+
+/// Follows the Ansible-level references of the files given explicitly on
+/// the command line, and of everything those lead to.
 ///
-/// Best-effort throughout: a target that does not exist on disk, or whose
-/// name is templated (`{{ ... }}`) and so cannot be resolved without
-/// running Ansible, is silently skipped rather than reported as an error.
-/// Missing an extra file to lint is recoverable; refusing to lint the one
-/// file the user did pass because some unrelated include could not be
-/// resolved would not be.
-fn expand_references(path: &Path, collector: &mut Collector, traced: &mut HashSet<String>) {
-    let rel = display_path(path);
-    if !traced.insert(rel.clone()) {
-        return;
-    }
-    let Ok(content) = std::fs::read_to_string(path) else {
-        return;
-    };
-    let Ok(parsed) = parse_str(&content) else {
-        return;
-    };
-    let dir = path.parent().unwrap_or_else(|| Path::new(""));
-    let yamllint = YamllintConfig::default();
+/// By default this reproduces ansible-lint's own traversal
+/// (`Runner.find_children`/`play_children`) rule for rule, because every
+/// file it reaches that upstream does not is a file whose findings
+/// upstream never reports. Its shape is not the obvious one, so the
+/// details, each verified against ansible-lint itself:
+///
+/// - Only files upstream considers a playbook or a tasks file are traced
+///   onward; handlers, vars and meta files are linted but not traced.
+/// - In a playbook, the `tasks`/`pre_tasks`/`post_tasks`/`handlers`
+///   lists are searched for includes, role imports and blocks; `roles:`
+///   and `import_playbook` are followed. What an include in `handlers:`
+///   reaches is a handlers file, and what one in `pre_tasks`/`post_tasks`
+///   reaches is neither tasks nor handlers — both are linted, not traced.
+/// - In a tasks file, only a task's *own* keys count: `include_tasks`,
+///   `import_tasks`, `import_playbook` and `block` (whose tasks are then
+///   searched like a playbook's, role imports included). A top-level
+///   `include_role` in a tasks file is not followed.
+/// - A role contributes its `tasks`, `meta`, `handlers`, `vars` and
+///   `defaults` directories, and its tasks files are traced in turn —
+///   which is how an `import_tasks: ../../../shared/x.yml` inside a
+///   role reaches `shared/x.yml`.
+/// - `vars_files` and `include_vars` are not followed.
+///
+/// A followed file is linted as the kind its reference implies (see
+/// [`Candidate::kind_hint`]): a tasks file included from somewhere with
+/// no telltale path is still a tasks file, which upstream knows because
+/// it records the kind on the file it creates.
+///
+/// Under `--extra` (`extended`), all of the above is widened to what
+/// Ansible can actually reach: every reference kind in every file,
+/// `vars_files`/`include_vars`, the `ansible.legacy.` spellings, and the
+/// whole role directory.
+///
+/// Best-effort throughout: a target that does not exist on disk, or
+/// whose name is templated (`{{ ... }}`) and so cannot be resolved
+/// without running Ansible, is silently skipped. Missing an extra file to
+/// lint is recoverable; refusing to lint the file the user did pass
+/// because some unrelated include could not be resolved would not be.
+struct Tracer<'c> {
+    collector: &'c mut Collector,
+    /// Files already traced — prevents repeated work and cycles (two
+    /// playbooks importing each other, a tasks file including itself).
+    traced: HashSet<String>,
+    extended: bool,
+}
 
-    for root in &parsed.docs {
-        let kind = classify(&rel, Some(root));
-        if !matches!(
-            kind,
-            FileKind::Playbook | FileKind::Tasks | FileKind::Handlers
-        ) {
-            continue;
+impl Tracer<'_> {
+    /// Trace one file. `hint` is the kind its reference implied, if any;
+    /// otherwise its kind is worked out from its path and content.
+    fn trace(&mut self, path: &Path, hint: Option<FileKind>) {
+        let rel = display_path(path);
+        if !self.traced.insert(rel.clone()) {
+            return;
         }
-        let file = LintFile {
-            rel_path: &rel,
-            kind,
-            content: &content,
-            root: Some(root),
-            load_warnings: &parsed.warnings,
-            yamllint: &yamllint,
-            supported_ansible_also: &[],
-            role: None,
-            workspace: Workspace::default(),
-            extra_checks: false,
-            parse_failed: false,
+        let Ok(content) = std::fs::read_to_string(path) else {
+            return;
         };
+        let Ok(parsed) = parse_str(&content) else {
+            return;
+        };
+        let dir = path.parent().unwrap_or_else(|| Path::new(""));
 
-        for play in plays(&file) {
-            for entry in play.get("roles").and_then(Node::as_seq).unwrap_or(&[]) {
-                if let Some(name) = role_name(entry) {
-                    expand_role(name, dir, collector);
+        for root in &parsed.docs {
+            let kind = hint.unwrap_or_else(|| {
+                if self.extended {
+                    classify(&rel, Some(root))
+                } else {
+                    classify_like_ansible_lint(&rel, Some(root))
                 }
-            }
-            if let Some(target) = play.get("import_playbook").and_then(Node::as_str) {
-                follow_file(dir, target, collector, traced);
-            }
-            for entry in play.get("vars_files").and_then(Node::as_seq).unwrap_or(&[]) {
-                if let Some(target) = entry.as_str() {
-                    follow_file(dir, target, collector, traced);
-                }
-            }
-        }
-
-        for task in tasks(&file) {
-            let Some(action) = &task.action else {
-                continue;
+            });
+            let traced_kinds: &[FileKind] = if self.extended {
+                &[FileKind::Playbook, FileKind::Tasks, FileKind::Handlers]
+            } else {
+                &[FileKind::Playbook, FileKind::Tasks]
             };
-            match action.short_module() {
-                "include_role" | "import_role" => {
-                    if let Some(name) = action.arg("name").and_then(Node::as_str) {
-                        expand_role(name, dir, collector);
+            if !traced_kinds.contains(&kind) {
+                continue;
+            }
+            // A playbook's entries are plays and a tasks file's are
+            // tasks, but upstream reads both the same way: each entry's
+            // keys, looked up in one table.
+            for entry in root.as_seq().unwrap_or(&[]) {
+                for (key, value) in entry.as_map().unwrap_or(&[]) {
+                    if let Some(key) = key.as_str() {
+                        self.entry_key(dir, key, value, kind);
                     }
                 }
-                "include_tasks" | "import_tasks" | "include_vars" => {
-                    if let Some(target) = include_target(action) {
-                        follow_file(dir, target, collector, traced);
-                    }
+                if self.extended && kind != FileKind::Playbook {
+                    // A tasks file's own tasks, searched the way a
+                    // playbook's task lists are.
+                    self.task(dir, entry, kind);
                 }
-                _ => {}
             }
         }
     }
+
+    /// One key of a play (or of a tasks file's task): upstream's
+    /// `play_children` dispatch table.
+    fn entry_key(&mut self, dir: &Path, key: &str, value: &Node, parent: FileKind) {
+        match key {
+            "tasks" | "pre_tasks" | "post_tasks" | "handlers" | "block" => {
+                // What an include in this list reaches, which decides
+                // whether it is traced further in turn.
+                let reached = match key {
+                    _ if parent != FileKind::Playbook => parent,
+                    "handlers" => FileKind::Handlers,
+                    "tasks" => FileKind::Tasks,
+                    _ if self.extended => FileKind::Tasks,
+                    // Upstream types what `pre_tasks`/`post_tasks` reach
+                    // after the section itself, a kind no task rule
+                    // accepts and nothing traces: to alint, generic YAML.
+                    _ => FileKind::Unknown,
+                };
+                for task in value.as_seq().unwrap_or(&[]) {
+                    self.task(dir, task, reached);
+                }
+            }
+            "roles" | "dependencies" => {
+                for entry in value.as_seq().unwrap_or(&[]) {
+                    if let Some(name) = role_name(entry) {
+                        self.role(name, dir);
+                    }
+                }
+            }
+            "vars_files" if self.extended => {
+                for entry in value.as_seq().unwrap_or(&[]) {
+                    if let Some(target) = entry.as_str() {
+                        self.follow(dir, target, None);
+                    }
+                }
+            }
+            _ if INCLUSION_ACTIONS.contains(&key)
+                || (self.extended && LEGACY_INCLUSION_ACTIONS.contains(&key)) =>
+            {
+                let reached = if key.ends_with("import_playbook") {
+                    FileKind::Playbook
+                } else {
+                    parent
+                };
+                if let Some(target) = include_target(value) {
+                    self.follow(dir, target, Some(reached));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// One task of a task list (`taskshandlers_children`): an include,
+    /// else a role import, else a block to search in turn. `reached` is
+    /// the kind an include here leads to.
+    fn task(&mut self, dir: &Path, task: &Node, reached: FileKind) {
+        let hint = Some(reached);
+        let includes = INCLUSION_ACTIONS
+            .iter()
+            .chain(LEGACY_INCLUSION_ACTIONS.iter().filter(|_| self.extended));
+        for action in includes {
+            if let Some(args) = task.get(action) {
+                if let Some(target) = include_target(args) {
+                    let hint = if action.ends_with("import_playbook") {
+                        Some(FileKind::Playbook)
+                    } else {
+                        hint
+                    };
+                    self.follow(dir, target, hint);
+                }
+                return;
+            }
+        }
+        for action in ROLE_ACTIONS {
+            if let Some(args) = task.get(action) {
+                if let Some(name) = args.get("name").and_then(Node::as_str) {
+                    self.role(name, dir);
+                }
+                return;
+            }
+        }
+        if self.extended {
+            for action in INCLUDE_VARS_ACTIONS {
+                if let Some(target) = task.get(action).and_then(include_target) {
+                    self.follow(dir, target, None);
+                }
+            }
+        }
+        if task.has("block") {
+            for section in ["block", "rescue", "always"] {
+                for inner in task.get(section).and_then(Node::as_seq).unwrap_or(&[]) {
+                    self.task(dir, inner, reached);
+                }
+            }
+        }
+    }
+
+    /// Resolve a role name to its directory the way Ansible does when no
+    /// explicit `roles_path` is configured — `roles/<name>` in the
+    /// referencing file's own directory, then successive parents — and,
+    /// if found, add its files and trace them.
+    fn role(&mut self, name: &str, dir: &Path) {
+        if name.is_empty() || is_templated(name) {
+            return;
+        }
+        let local_name = match local_collection_role(name, dir) {
+            Some(short) => short,
+            // Some other collection's role: it lives in an installed
+            // collection rather than in this checkout, so there is
+            // nothing here to walk.
+            None if name.contains('.') => return,
+            None => name,
+        };
+        let Some(role_dir) = find_role_dir(dir, local_name) else {
+            return;
+        };
+        let files = if self.extended {
+            self.collector.walk_dir(&role_dir)
+        } else {
+            ROLE_SUBDIRS
+                .iter()
+                .flat_map(|sub| self.collector.walk_dir(&role_dir.join(sub)))
+                .collect()
+        };
+        for file in files {
+            self.trace(&file, None);
+        }
+    }
+
+    /// Resolve `target` the way upstream does — relative to `dir`, then
+    /// `dir/tasks`, then each parent directory in turn — and, if found,
+    /// add it and trace it.
+    fn follow(&mut self, dir: &Path, target: &str, hint: Option<FileKind>) {
+        if is_templated(target) || target.contains('$') {
+            return;
+        }
+        let Some(path) = resolve_include(dir, target) else {
+            return;
+        };
+        // An excluded file is not traced either: whatever it references
+        // is reached through a file the config asked to stay out of.
+        if self.collector.excludes.matches(&path) {
+            return;
+        }
+        self.collector.push(path.clone(), false, hint);
+        self.trace(&path, hint);
+    }
+}
+
+/// Upstream's include resolution (`include_children`): the target
+/// relative to the referencing file's directory, or to its `tasks/`
+/// subdirectory, retried from each parent directory in turn.
+fn resolve_include(dir: &Path, target: &str) -> Option<PathBuf> {
+    let mut base = Some(dir);
+    while let Some(dir) = base {
+        for candidate in [dir.join(target), dir.join("tasks").join(target)] {
+            if candidate.is_file() {
+                return Some(normalize(&candidate));
+            }
+        }
+        base = dir.parent();
+    }
+    None
+}
+
+/// Collapse `.` and `..` lexically, like Python's `os.path.normpath`
+/// (which upstream's `path_dwim` applies): `roles/web/tasks/../../../
+/// shared/x.yml` is `shared/x.yml`. Without this the same file reached
+/// two ways would be linted twice, under two names. Lexical on purpose —
+/// resolving symlinks would change which path findings are reported at.
+fn normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let last = out.components().next_back();
+                if matches!(last, Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !matches!(last, Some(Component::RootDir | Component::Prefix(_))) {
+                    out.push("..");
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// A role name from a `roles:` entry, whether the bare-string form
 /// (`roles: [common]`) or the map form (`roles: [{role: common, ...}]` /
-/// `{name: common, ...}`).
+/// `{name: common, ...}`). An entry tagged `skip_ansible_lint` is left
+/// out, as upstream leaves it out.
 fn role_name(entry: &Node) -> Option<&str> {
-    entry.as_str().or_else(|| {
-        entry
-            .get("role")
-            .or_else(|| entry.get("name"))
-            .and_then(Node::as_str)
-    })
+    if let Some(name) = entry.as_str() {
+        return Some(name);
+    }
+    let skipped = entry
+        .get("tags")
+        .and_then(Node::as_seq)
+        .is_some_and(|tags| tags.iter().any(|t| t.as_str() == Some("skip_ansible_lint")));
+    if skipped {
+        return None;
+    }
+    entry
+        .get("role")
+        .or_else(|| entry.get("name"))
+        .and_then(Node::as_str)
 }
 
-/// The file an `include_tasks`/`import_tasks`/`include_vars` task points
-/// at: the `file:` argument in map form, or the bare string in shorthand
-/// form (`include_tasks: foo.yml`).
-fn include_target<'a>(action: &Action<'a>) -> Option<&'a str> {
-    action
-        .arg("file")
-        .and_then(Node::as_str)
-        .or(action.free_form)
+/// The file an include points at: the `file:` argument in map form, or
+/// the first word of the string form — `include_tasks: foo.yml` and the
+/// old `include: foo.yml tags=x` alike — falling back to a `file=`
+/// argument, the way upstream tokenizes it.
+fn include_target(args: &Node) -> Option<&str> {
+    if let Some(file) = args.get("file") {
+        return file.as_str();
+    }
+    let text = args.as_str()?;
+    let mut words = text.split_whitespace();
+    let first = words.next()?;
+    if !first.contains('=') {
+        return Some(first);
+    }
+    std::iter::once(first)
+        .chain(words)
+        .find_map(|word| word.strip_prefix("file="))
 }
 
 fn is_templated(target: &str) -> bool {
     target.contains("{{")
-}
-
-/// Resolve a role name to its directory the way Ansible does when no
-/// explicit `roles_path` is configured — `roles/<name>` in the
-/// referencing file's own directory, then successive parents — and, if
-/// found, add every YAML file under it.
-fn expand_role(name: &str, dir: &Path, collector: &mut Collector) {
-    if name.is_empty() || is_templated(name) {
-        return;
-    }
-    let local_name = match local_collection_role(name, dir) {
-        Some(short) => short,
-        // Some other collection's role: it lives in an installed
-        // collection rather than in this checkout, so there is nothing
-        // here to walk.
-        None if name.contains('.') => return,
-        None => name,
-    };
-    if let Some(role_dir) = find_role_dir(dir, local_name) {
-        collector.walk_dir(&role_dir);
-    }
 }
 
 /// The bare role name behind a fully qualified one, when the FQCN names
@@ -366,21 +636,41 @@ fn expand_role(name: &str, dir: &Path, collector: &mut Collector) {
 /// Inside a collection, a playbook refers to its own roles the long way
 /// round — `mycorp.infra.web`, not `web` — so treating every dotted name
 /// as foreign would skip exactly the roles a collection's own playbook
-/// drives. The namespace and name are checked against the `galaxy.yml`
-/// beside them, so this only claims a role the manifest agrees is ours.
+/// drives. The namespace and name are checked against the manifest
+/// beside them, so this only claims a role the manifest agrees is ours:
+/// `galaxy.yml` in a source checkout, or `MANIFEST.json` in an installed
+/// collection (which ships no `galaxy.yml`, and is where ansible-lint's
+/// own collection lookup finds such a role).
 fn local_collection_role<'a>(name: &'a str, dir: &Path) -> Option<&'a str> {
     let mut segments = name.split('.');
     let (namespace, collection, role) = (segments.next()?, segments.next()?, segments.next()?);
     if segments.next().is_some() {
         return None;
     }
+    let (declared_namespace, declared_name) =
+        galaxy_identity(dir).or_else(|| manifest_identity(dir))?;
+    (declared_namespace == namespace && declared_name == collection).then_some(role)
+}
+
+/// `namespace` and `name` from the nearest `galaxy.yml`.
+fn galaxy_identity(dir: &Path) -> Option<(String, String)> {
     let manifest = find_up(dir, "galaxy.yml").or_else(|| find_up(dir, "galaxy.yaml"))?;
     let content = std::fs::read_to_string(&manifest).ok()?;
     let parsed = parse_str(&content).ok()?;
     let root = parsed.docs.first()?;
-    let declared = |key: &str| root.get(key).and_then(Node::as_str);
-    (declared("namespace") == Some(namespace) && declared("name") == Some(collection))
-        .then_some(role)
+    let declared = |key: &str| root.get(key).and_then(Node::as_str).map(str::to_string);
+    Some((declared("namespace")?, declared("name")?))
+}
+
+/// `collection_info.namespace` and `.name` from the nearest
+/// `MANIFEST.json`, the form an installed collection carries them in.
+fn manifest_identity(dir: &Path) -> Option<(String, String)> {
+    let manifest = find_up(dir, "MANIFEST.json")?;
+    let content = std::fs::read_to_string(&manifest).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&content).ok()?;
+    let info = json.get("collection_info")?;
+    let declared = |key: &str| info.get(key)?.as_str().map(str::to_string);
+    Some((declared("namespace")?, declared("name")?))
 }
 
 /// The nearest `file_name` at or above `start`, within the same bounded
@@ -415,26 +705,6 @@ fn find_role_dir(start: &Path, name: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// Resolve `target` relative to `dir` (the referencing file's own
-/// directory, matching Ansible's own resolution) and, if it exists, add
-/// it and trace its references in turn.
-fn follow_file(dir: &Path, target: &str, collector: &mut Collector, traced: &mut HashSet<String>) {
-    if is_templated(target) {
-        return;
-    }
-    let path = dir.join(target);
-    if !path.is_file() {
-        return;
-    }
-    // An excluded file is not traced either: whatever it references is
-    // reached through a file the config asked to stay out of.
-    if collector.excludes.matches(&path) {
-        return;
-    }
-    collector.push(path.clone(), false);
-    expand_references(&path, collector, traced);
 }
 
 #[cfg(test)]
@@ -501,7 +771,16 @@ mod tests {
         }
 
         fn discover_rel_paths(&self, entry: &str) -> Vec<String> {
-            let candidates = discover(std::slice::from_ref(&self.dir.join(entry)), &[]);
+            self.discover_rel_paths_as(entry, false)
+        }
+
+        /// The same under `--extra`.
+        fn discover_rel_paths_extended(&self, entry: &str) -> Vec<String> {
+            self.discover_rel_paths_as(entry, true)
+        }
+
+        fn discover_rel_paths_as(&self, entry: &str, extended: bool) -> Vec<String> {
+            let candidates = discover(std::slice::from_ref(&self.dir.join(entry)), &[], extended);
             let mut rels: Vec<String> = candidates
                 .into_iter()
                 .map(|c| {
@@ -618,9 +897,136 @@ mod tests {
             )
             .write("roles/common/tasks/main.yml", "---\n- debug: msg=hi\n");
 
+        // A top-level `include_role` in a tasks file is not followed by
+        // ansible-lint, so by default it is not followed here either...
         assert_eq!(
             project.discover_rel_paths("site.yml"),
+            vec!["extra.yml", "site.yml"]
+        );
+        // ...but `--extra` follows everything Ansible itself would.
+        assert_eq!(
+            project.discover_rel_paths_extended("site.yml"),
             vec!["extra.yml", "roles/common/tasks/main.yml", "site.yml"]
+        );
+    }
+
+    /// The fixture ansible-lint was run against to pin its traversal
+    /// down; the expected list is exactly the files it examined.
+    #[test]
+    fn default_tracing_reaches_exactly_what_ansible_lint_does() {
+        const TASK: &str = "---\n- name: T\n  ansible.builtin.debug:\n    msg: x\n";
+        let project = Project::new("upstream-traversal");
+        project
+            .write(
+                "site.yml",
+                "---\n- hosts: all\n  vars_files:\n    - vars/vf.yml\n  roles:\n    - web\n  \
+                 tasks:\n    - name: A\n      ansible.builtin.include_role:\n        name: pbrole\n    \
+                 - name: V\n      ansible.builtin.include_vars: vars/iv.yml\n  \
+                 handlers:\n    - name: H\n      ansible.builtin.include_tasks: htasks.yml\n",
+            )
+            .write("vars/vf.yml", "---\nx: 1\n")
+            .write("vars/iv.yml", "---\ny: 1\n")
+            .write("htasks.yml", TASK)
+            .write("roles/pbrole/tasks/main.yml", TASK)
+            .write(
+                "roles/web/tasks/main.yml",
+                "---\n- name: B\n  ansible.builtin.include_role:\n    name: toprole\n\
+                 - name: C\n  block:\n    - name: C1\n      ansible.builtin.include_role:\n        \
+                 name: blockrole\n  rescue:\n    - name: R\n      ansible.builtin.include_role:\n        \
+                 name: rescuerole\n\
+                 - name: S\n  ansible.builtin.import_tasks: ../../../shared/extra.yml\n",
+            )
+            .write("roles/web/meta/main.yml", "---\ndependencies:\n  - metarole\n")
+            .write("roles/web/handlers/main.yml", TASK)
+            .write("roles/web/defaults/main.yml", "---\nz: 1\n")
+            .write("roles/web/tests/test.yml", TASK)
+            .write("roles/web/molecule/default/converge.yml", TASK)
+            .write("roles/toprole/tasks/main.yml", TASK)
+            .write("roles/blockrole/tasks/main.yml", TASK)
+            .write("roles/rescuerole/tasks/main.yml", TASK)
+            .write("roles/metarole/tasks/main.yml", TASK)
+            .write("shared/extra.yml", TASK);
+
+        assert_eq!(
+            project.discover_rel_paths("site.yml"),
+            vec![
+                "htasks.yml",
+                "roles/blockrole/tasks/main.yml",
+                "roles/pbrole/tasks/main.yml",
+                "roles/web/defaults/main.yml",
+                "roles/web/handlers/main.yml",
+                "roles/web/meta/main.yml",
+                "roles/web/tasks/main.yml",
+                "shared/extra.yml",
+                "site.yml",
+            ]
+        );
+
+        // `--extra` reaches everything Ansible can: the top-level and
+        // rescue role imports, vars files, and the whole role directory.
+        let extended = project.discover_rel_paths_extended("site.yml");
+        for path in [
+            "roles/toprole/tasks/main.yml",
+            "roles/rescuerole/tasks/main.yml",
+            "vars/vf.yml",
+            "vars/iv.yml",
+            "roles/web/tests/test.yml",
+            "roles/web/molecule/default/converge.yml",
+        ] {
+            assert!(
+                extended.iter().any(|p| p == path),
+                "{path} missing: {extended:?}"
+            );
+        }
+    }
+
+    /// A file reached through a reference is linted as the kind the
+    /// reference implies, not as whatever its path suggests.
+    #[test]
+    fn a_followed_file_carries_the_kind_its_reference_implies() {
+        let project = Project::new("kind-hint");
+        project
+            .write(
+                "site.yml",
+                "---\n- hosts: all\n  tasks:\n    - import_tasks: shared/t.yml\n  \
+                 handlers:\n    - include_tasks: shared/h.yml\n  \
+                 pre_tasks:\n    - include_tasks: shared/p.yml\n",
+            )
+            .write("shared/t.yml", "---\n- debug: msg=t\n")
+            .write("shared/h.yml", "---\n- debug: msg=h\n")
+            .write("shared/p.yml", "---\n- debug: msg=p\n");
+        let candidates = discover(
+            std::slice::from_ref(&project.dir.join("site.yml")),
+            &[],
+            false,
+        );
+        let hint = |name: &str| {
+            candidates
+                .iter()
+                .find(|c| c.rel_path.ends_with(name))
+                .map(|c| c.kind_hint)
+        };
+        assert_eq!(hint("site.yml"), Some(None));
+        assert_eq!(hint("shared/t.yml"), Some(Some(FileKind::Tasks)));
+        assert_eq!(hint("shared/h.yml"), Some(Some(FileKind::Handlers)));
+        // Upstream types this `pre_tasks`, which no task rule accepts.
+        assert_eq!(hint("shared/p.yml"), Some(Some(FileKind::Unknown)));
+    }
+
+    /// Upstream retries an include target under `tasks/` and then from
+    /// each parent directory.
+    #[test]
+    fn an_include_is_resolved_the_way_upstream_resolves_it() {
+        let project = Project::new("include-resolution");
+        project
+            .write(
+                "roles/web/tasks/main.yml",
+                "---\n- name: I\n  ansible.builtin.include_tasks: shared.yml\n",
+            )
+            .write("roles/web/shared.yml", "---\n- debug: msg=hi\n");
+        assert_eq!(
+            project.discover_rel_paths("roles/web/tasks/main.yml"),
+            vec!["roles/web/shared.yml", "roles/web/tasks/main.yml"]
         );
     }
 
@@ -660,6 +1066,7 @@ mod tests {
             &project.dir,
             std::slice::from_ref(&project.dir.join("site.yml")),
             &["roles/legacy/".to_string()],
+            false,
         );
         assert!(candidates
             .iter()
@@ -691,6 +1098,27 @@ mod tests {
 
     /// ...but another collection's role still lives elsewhere, and a
     /// same-named local directory must not be mistaken for it.
+    /// An installed collection has no `galaxy.yml`, only `MANIFEST.json`;
+    /// its playbooks' own FQCN roles are still its own.
+    #[test]
+    fn an_fqcn_role_in_an_installed_collection_is_followed() {
+        let project = Project::new("fqcn-installed");
+        project
+            .write(
+                "MANIFEST.json",
+                r#"{"collection_info": {"namespace": "mycorp", "name": "infra"}}"#,
+            )
+            .write(
+                "playbooks/site.yml",
+                "---\n- hosts: all\n  tasks:\n    - name: T\n      ansible.builtin.include_role:\n        name: mycorp.infra.web\n",
+            )
+            .write("roles/web/tasks/main.yml", "---\n- debug: msg=hi\n");
+        assert_eq!(
+            project.discover_rel_paths("playbooks/site.yml"),
+            vec!["playbooks/site.yml", "roles/web/tasks/main.yml"]
+        );
+    }
+
     #[test]
     fn an_fqcn_role_from_another_collection_is_left_alone() {
         let project = Project::new("fqcn-foreign");
@@ -732,7 +1160,7 @@ mod tests {
             .write("site.yml", "---\n- hosts: all\n  roles:\n    - common\n")
             .write("roles/common/tasks/main.yml", "---\n- debug: msg=hi\n");
 
-        let candidates = discover(std::slice::from_ref(&project.dir), &[]);
+        let candidates = discover(std::slice::from_ref(&project.dir), &[], false);
         let rels: Vec<String> = candidates.into_iter().map(|c| c.rel_path).collect();
         assert_eq!(rels.len(), 2, "{rels:?}");
     }
@@ -748,7 +1176,7 @@ mod tests {
             .write(".github/workflows/release.yml", "---\nname: r\n")
             .write("roles/r/tasks/main.yml", "---\n- debug: msg=hi\n");
 
-        let candidates = discover(std::slice::from_ref(&project.dir), &[]);
+        let candidates = discover(std::slice::from_ref(&project.dir), &[], false);
         let rels: Vec<String> = candidates.into_iter().map(|c| c.rel_path).collect();
         assert!(
             rels.iter()
@@ -774,7 +1202,7 @@ mod tests {
             .write(".git/objects/aa/bad.yml", "---\nnot: real\n")
             .write(".git/config", "[core]\n");
 
-        let candidates = discover(std::slice::from_ref(&project.dir), &[]);
+        let candidates = discover(std::slice::from_ref(&project.dir), &[], false);
         let rels: Vec<String> = candidates.into_iter().map(|c| c.rel_path).collect();
         assert!(!rels.iter().any(|r| r.contains(".git/")), "{rels:?}");
         assert_eq!(rels.len(), 1, "{rels:?}");
@@ -794,7 +1222,7 @@ mod tests {
             .write(".ruff_cache/x.yml", "---\nx: 1\n")
             .write(".ansible/collections/x.yml", "---\nx: 1\n");
 
-        let candidates = discover(std::slice::from_ref(&project.dir), &[]);
+        let candidates = discover(std::slice::from_ref(&project.dir), &[], false);
         let rels: Vec<String> = candidates.into_iter().map(|c| c.rel_path).collect();
         assert_eq!(rels.len(), 1, "{rels:?}");
     }

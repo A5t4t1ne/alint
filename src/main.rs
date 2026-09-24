@@ -58,7 +58,7 @@ fn run(args: Args) -> Result<ExitCode, String> {
     } else {
         args.paths.clone()
     };
-    let candidates = discover(&paths, &config.exclude_paths);
+    let candidates = discover(&paths, &config.exclude_paths, config.extra_checks);
 
     // Fixing happens before reporting, so the report describes what is
     // left rather than what was already repaired.
