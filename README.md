@@ -480,7 +480,12 @@ check is unaffected.
 Both are found the way Ansible finds them:
 
 - **Where:** ansible-core in the `site-packages` of the Python that
-  `ansible-lint`/`ansible` run on (read from those scripts' `#!` line).
+  `ansible-lint`/`ansible` run on — read from those scripts' `#!` line,
+  including the `#!/bin/sh` wrapper pip and uv write when the path holds
+  a space or is too long — then an activated `VIRTUAL_ENV`/`CONDA_PREFIX`,
+  then the user site (`~/.local/lib/python3.X/…`, or
+  `~/Library/Python/3.X/…` on macOS). Linux and macOS; native Windows,
+  where Ansible itself does not run, finds nothing and stays silent.
   Collections in the project's `collections/`, then `ANSIBLE_COLLECTIONS_PATH`
   (or `collections_path` from `ansible.cfg`, or Ansible's default
   `~/.ansible/collections:/usr/share/ansible/collections`), then the
