@@ -591,4 +591,43 @@ mod tests {
     fn empty_input_yields_no_docs() {
         assert!(parse_str("").unwrap().docs.is_empty());
     }
+
+    /// The vendored parser's relaxed indentation (see
+    /// vendor/yaml-rust2/ALINT-PATCHES.md): each of these is rejected by
+    /// stock yaml-rust2 and read by PyYAML — values checked against what
+    /// PyYAML returns for the same text.
+    #[test]
+    fn vendored_parser_accepts_what_pyyaml_accepts() {
+        // A real galaxy.yml: closing brace in column 0 after quoted keys.
+        let root = parse_one(
+            "dependencies: {\n  \"community.general\": \">=12.5.0,<13.0.0\",\n  \"ansible.posix\": \">=2.1.0,<3.0.0\",\n}\n",
+        );
+        let deps = root.get("dependencies").unwrap();
+        assert_eq!(
+            deps.get("ansible.posix").and_then(Node::as_str),
+            Some(">=2.1.0,<3.0.0")
+        );
+        let root = parse_one(
+            "a: [\n  \"b\",\n]\nc: \"first\nsecond\"\nd:\n  x: {\n    b: 1,\n }\ne: [\n1,\n]\n",
+        );
+        assert_eq!(
+            root.get("a").and_then(Node::as_seq).unwrap()[0].as_str(),
+            Some("b")
+        );
+        assert_eq!(root.get("c").and_then(Node::as_str), Some("first second"));
+        assert_eq!(
+            root.get("d")
+                .and_then(|d| d.get("x"))
+                .and_then(|x| x.get("b"))
+                .and_then(Node::as_int),
+            Some(1)
+        );
+        assert_eq!(
+            root.get("e").and_then(Node::as_seq).unwrap()[0].as_int(),
+            Some(1)
+        );
+        // Block context is unchanged: a dedent that breaks the structure
+        // is still an error.
+        assert!(parse_str("a:\n  b: 1\n c: 2\n").is_err());
+    }
 }

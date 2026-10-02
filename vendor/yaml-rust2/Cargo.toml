@@ -1,0 +1,43 @@
+# Vendored copy of yaml-rust2 0.11.0 (https://github.com/Ethiraric/yaml-rust2),
+# MIT OR Apache-2.0, patched in for alint via `[patch.crates-io]` in the root
+# Cargo.toml. See ALINT-PATCHES.md for what differs from upstream, and why.
+# Only the library is vendored: upstream's tests, examples and benches are
+# left out, so their targets are not declared here.
+
+[package]
+edition = "2021"
+rust-version = "1.65.0"
+name = "yaml-rust2"
+version = "0.11.0"
+authors = [
+    "Yuheng Chen <yuhengchen@sensetime.com>",
+    "Ethiraric <ethiraric@gmail.com>",
+    "David Aguilar <davvid@gmail.com>",
+]
+description = "A fully YAML 1.2 compliant YAML parser"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Ethiraric/yaml-rust2"
+readme = "README.md"
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[features]
+debug_prints = []
+default = ["encoding"]
+encoding = ["dep:encoding_rs"]
+
+[lib]
+name = "yaml_rust2"
+path = "src/lib.rs"
+
+[dependencies.arraydeque]
+version = "0.5.1"
+
+[dependencies.encoding_rs]
+version = "0.8.33"
+optional = true
+
+[dependencies.hashlink]
+version = "0.11"

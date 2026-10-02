@@ -26,3 +26,8 @@ path = "src/main.rs"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# yaml-rust2 with three indentation checks relaxed to match PyYAML, which
+# Ansible uses; see vendor/yaml-rust2/ALINT-PATCHES.md.
+[patch.crates-io]
+yaml-rust2 = { path = "vendor/yaml-rust2" }

@@ -600,6 +600,8 @@ src/
 │                  (block/rescue/always flattening, become inheritance,
 │                  action detection incl. action:/local_action: forms)
 │                  + argspecs.rs — generated ansible.builtin argument specs
+│                  + collections.rs — third-party specs from installed
+│                    collections, read lazily without Python
 ├── rules/         static registry of stateless Rule impls + per-rule tests
 ├── discovery.rs   gitignore-aware file walking (`ignore` crate); traces
 │                  an explicit file argument's role/include references
@@ -614,6 +616,11 @@ src/
     ├── document.rs  open buffers; alint ↔ LSP coordinate translation
     ├── symbols.rs   plays/tasks/handlers outline
     └── server.rs    dispatch, diagnostics, code actions, hover
+
+vendor/
+└── yaml-rust2/    the YAML parser, with three indentation checks relaxed
+                   to accept what PyYAML (and so Ansible) accepts — see
+                   its ALINT-PATCHES.md
 ```
 
 The LSP server is deliberately a *caller* of the lint pipeline, never a
