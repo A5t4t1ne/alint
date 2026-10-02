@@ -553,9 +553,13 @@ impl<W: Write> Server<W> {
         };
         // The completer counts in characters, like the rest of alint.
         let column = document.decode_col(line, character, self.encoding);
-        let Some(completions) =
-            completion::complete(&self.rel_path(&uri), document.text(), line, column)
-        else {
+        let Some(completions) = completion::complete(
+            &self.rel_path(&uri),
+            document.text(),
+            line,
+            column,
+            self.config.collections.as_deref(),
+        ) else {
             return empty;
         };
 

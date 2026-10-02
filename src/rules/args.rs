@@ -1,13 +1,11 @@
 //! `args` — module arguments checked against the module's own spec.
 //!
-//! `ansible.builtin` specs come from [`crate::ansible::argspecs`], a
-//! table generated from ansible-core and committed (see
-//! `tools/gen-argspecs.py`), so they are checked without ansible
-//! installed. A module named by its FQCN from any other collection is
-//! checked against the collection installed on this machine, read by
-//! [`crate::ansible::collections`] — the same source ansible-lint uses.
-//! A module neither knows (not installed, unqualified, or one whose spec
-//! cannot be trusted) produces no findings at all rather than guesses.
+//! Specs are read at lint time by [`crate::ansible::collections`], from
+//! what is installed on this machine — the same source ansible-lint uses:
+//! `ansible.builtin` modules from ansible-core, a module named by its FQCN
+//! from its collection. A module neither yields (ansible-core or the
+//! collection not installed, an unqualified name, a spec that cannot be
+//! trusted) produces no findings at all rather than guesses.
 //!
 //! # Why the checks are asymmetric
 //!
@@ -35,7 +33,7 @@
 //!
 //! [validation]: https://github.com/ansible/ansible/blob/devel/lib/ansible/module_utils/common/validation.py
 
-use crate::ansible::argspecs::{self, ArgType, ModuleSpec};
+use crate::ansible::argspecs::{ArgType, ModuleSpec};
 use crate::ansible::keywords::is_builtin_module;
 use crate::ansible::{Action, Task};
 use crate::config::Profile;
@@ -76,7 +74,7 @@ impl Rule for ArgsRule {
             {
                 return;
             }
-            let Some(spec) = argspecs::spec(module) else {
+            let Some(spec) = ctx.file.collections.and_then(|c| c.builtin_spec(module)) else {
                 return;
             };
             (spec, module)

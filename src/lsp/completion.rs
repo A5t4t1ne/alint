@@ -33,7 +33,8 @@
 
 use std::collections::HashSet;
 
-use crate::ansible::argspecs::{self, ArgType, ModuleSpec, Param};
+use crate::ansible::argspecs::{ArgType, ModuleSpec, Param};
+use crate::ansible::collections::Collections;
 use crate::ansible::keywords::{is_builtin_module, BUILTIN_MODULES, TASK_KEYWORDS};
 use crate::ansible::{classify, role_of, tasks, FileKind, LintFile, Workspace};
 use crate::config::YamllintConfig;
@@ -88,7 +89,16 @@ const TASK_SECTIONS: &[&str] = &[
 
 /// Compute completions for a cursor at `line` (0-based) / `column`
 /// (0-based character offset).
-pub fn complete(rel_path: &str, content: &str, line: u32, column: u32) -> Option<Completions> {
+///
+/// `collections` supplies module argument specs (from the installed
+/// ansible-core); without it, module arguments are simply not offered.
+pub fn complete(
+    rel_path: &str,
+    content: &str,
+    line: u32,
+    column: u32,
+    collections: Option<&Collections>,
+) -> Option<Completions> {
     // Vars, metadata and requirements files hold no tasks; offering task
     // vocabulary there would be noise.
     if matches!(
@@ -114,7 +124,7 @@ pub fn complete(rel_path: &str, content: &str, line: u32, column: u32) -> Option
     let replace_from = token_start(&chars, cursor);
     let typed: String = chars[replace_from..cursor].iter().collect();
 
-    let items = match context(&lines, line as usize, &prefix)? {
+    let items = match context(&lines, line as usize, &prefix, collections)? {
         Context::TaskKey => task_key_items(&lines, line as usize),
         Context::ModuleArg(spec) => module_arg_items(spec, &lines, line as usize),
         Context::ParamValue(param) => choice_items(param),
@@ -176,7 +186,12 @@ enum Context {
     NoqaRule,
 }
 
-fn context(lines: &[&str], line: usize, prefix: &str) -> Option<Context> {
+fn context(
+    lines: &[&str],
+    line: usize,
+    prefix: &str,
+    collections: Option<&Collections>,
+) -> Option<Context> {
     // A `# noqa:` list wins over everything: it is unambiguous, and the
     // text after it is not YAML at all.
     if let Some((offset, noqa::Directive::Rules(_))) = noqa::find_directive(prefix) {
@@ -197,7 +212,7 @@ fn context(lines: &[&str], line: usize, prefix: &str) -> Option<Context> {
         if key == "notify" {
             return Some(Context::Notify);
         }
-        let spec = enclosing_module(lines, line, indent)?;
+        let spec = enclosing_module(lines, line, indent, collections)?;
         let param = spec.param(key)?;
         return (!param.choices.is_empty()).then_some(Context::ParamValue(param));
     }
@@ -212,7 +227,7 @@ fn context(lines: &[&str], line: usize, prefix: &str) -> Option<Context> {
             if TASK_SECTIONS.contains(&key) {
                 return Some(Context::TaskKey);
             }
-            builtin_spec(key).map(Context::ModuleArg)
+            builtin_spec(key, collections).map(Context::ModuleArg)
         }
         // Top of a bare tasks file: `- ` is the only thing that makes it
         // a task rather than arbitrary YAML.
@@ -224,24 +239,32 @@ fn context(lines: &[&str], line: usize, prefix: &str) -> Option<Context> {
 }
 
 /// The module whose argument mapping encloses `line`, if any.
-fn enclosing_module(lines: &[&str], line: usize, indent: usize) -> Option<&'static ModuleSpec> {
+fn enclosing_module(
+    lines: &[&str],
+    line: usize,
+    indent: usize,
+    collections: Option<&Collections>,
+) -> Option<&'static ModuleSpec> {
     let parent = enclosing(lines, line, indent)?;
-    builtin_spec(mapping_key(parent)?)
+    builtin_spec(mapping_key(parent)?, collections)
 }
 
 /// Resolve a written module name to its `ansible.builtin` spec. Mirrors
 /// the `args` rule's deliberately strict resolution: a name still
 /// qualified after stripping the `ansible.` prefixes belongs to another
 /// collection and is not ours to describe.
-fn builtin_spec(name: &str) -> Option<&'static ModuleSpec> {
+fn builtin_spec(name: &str, collections: Option<&Collections>) -> Option<&'static ModuleSpec> {
+    collections?.builtin_spec(builtin_short_name(name)?)
+}
+
+/// The short name of an `ansible.builtin` module as written, bare or with
+/// either `ansible.` prefix — `None` for anything else.
+fn builtin_short_name(name: &str) -> Option<&str> {
     let short = name
         .strip_prefix("ansible.builtin.")
         .or_else(|| name.strip_prefix("ansible.legacy."))
         .unwrap_or(name);
-    if short.contains('.') || !is_builtin_module(short) {
-        return None;
-    }
-    argspecs::spec(short)
+    (!short.contains('.') && is_builtin_module(short)).then_some(short)
 }
 
 fn indent_of(line: &str) -> usize {
@@ -365,7 +388,7 @@ fn task_key_items(lines: &[&str], line: usize) -> Vec<Item> {
     // `fqcn[action-core]`.
     let has_module = present
         .iter()
-        .any(|key| builtin_spec(key).is_some() || key.contains('.'));
+        .any(|key| builtin_short_name(key).is_some() || key.contains('.'));
     for module in BUILTIN_MODULES {
         items.push(Item {
             label: format!("ansible.builtin.{module}:"),
@@ -519,7 +542,13 @@ mod tests {
         let before = &source[..cursor];
         let line = before.matches('\n').count() as u32;
         let column = before.rsplit('\n').next().unwrap().chars().count() as u32;
-        complete(path, &content, line, column)
+        complete(
+            path,
+            &content,
+            line,
+            column,
+            Some(&crate::rules::testutil::fixture_collections()),
+        )
     }
 
     fn labels(source: &str) -> Vec<String> {

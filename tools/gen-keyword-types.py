@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """Generate src/ansible/keyword_types.rs from the installed ansible-core.
 
-Companion to gen-argspecs.py, and the same deal: ansible-core is needed
-only at development time, the output is committed, and the linter never
-shells out to Python.
+ansible-core is needed only at development time, the output is
+committed, and the linter never shells out to Python.
 
     python3 tools/gen-keyword-types.py > src/ansible/keyword_types.rs
 
-Where gen-argspecs.py describes what a *module* accepts, this describes
-what a *play or task keyword* accepts — `no_log`, `check_mode`, `retries`
-and friends, which live on the task mapping rather than inside the
-module's arguments and are therefore invisible to the `args` rule.
+Module argument specs are read from the installed ansible-core at lint
+time (src/ansible/collections.rs); this describes what a *play or task
+keyword* accepts instead — `no_log`, `check_mode`, `retries` and friends,
+which live on the task mapping rather than inside the module's arguments
+and are therefore invisible to the `args` rule. Keyword types are not in
+any documentation block alint could read at lint time (ansible-core
+declares them in Python class attributes), hence the generated table:
+57 entries of name, type and where the keyword applies.
 
-Regenerate alongside gen-argspecs.py when bumping the ansible-core
-baseline; the version used is recorded in the generated file's header.
+Regenerate when bumping the ansible-core baseline; the version used is
+recorded in the generated file's header.
 """
 
 import json
