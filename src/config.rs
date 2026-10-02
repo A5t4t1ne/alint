@@ -89,6 +89,12 @@ pub struct Config {
     /// run you can no longer diff against it. So they live here, one
     /// switch, off unless asked for.
     pub extra_checks: bool,
+    /// Where to read third-party modules' argument specs from, for the
+    /// `args` rule. `None` — the default, and what tests get — checks
+    /// `ansible.builtin` only; the command line and the language server
+    /// set it, so what is installed on the machine never leaks into a
+    /// test's result.
+    pub collections: Option<std::sync::Arc<crate::ansible::collections::Collections>>,
 }
 
 /// The subset of a project's `.yamllint` file that alint's own `yaml[*]`

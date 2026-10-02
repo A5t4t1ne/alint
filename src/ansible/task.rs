@@ -340,6 +340,7 @@ mod tests {
             parse_failed: false,
             role: role_of(path),
             workspace: Workspace::default(),
+            collections: None,
         };
         f(&file)
     }

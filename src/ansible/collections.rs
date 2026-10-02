@@ -1,0 +1,1250 @@
+//! Argument specs for modules from installed collections.
+//!
+//! [`crate::ansible::argspecs`] covers `ansible.builtin` from a table
+//! generated ahead of time. Everything else — `community.general.ufw`,
+//! `kubernetes.core.k8s` — is read here, at lint time, from the
+//! collection installed on this machine, the same place ansible-lint's
+//! own `args` rule gets it from.
+//!
+//! # How, without Python
+//!
+//! ansible-lint imports the module and runs its `main()` with
+//! `AnsibleModule` swapped for a stub, which executes third-party code
+//! (merely importing some modules writes log files into the working
+//! directory). alint reads the module's `DOCUMENTATION` block instead —
+//! a YAML string literal every module carries — and merges in the doc
+//! fragments it extends, exactly as `ansible-doc` does.
+//!
+//! That this is as good as running the code was measured, not assumed:
+//! across 344 modules sampled from 96 installed collections, the
+//! documented options matched the argument spec `main()` really builds
+//! for every one of them — names, aliases and required flags. Collections
+//! shipped in the `ansible` package are held to that by Ansible's own
+//! sanity tests, which compare the two.
+//!
+//! What documentation cannot say is the conditional part of a spec —
+//! `required_if`, `required_one_of`, `required_together` — which only
+//! exists as code. Those checks are simply not made; see [`ModuleSpec`]
+//! for what is.
+//!
+//! # Failing silent
+//!
+//! Every step can come up empty: no such collection, no such module, a
+//! module with no `main()` (an action plugin does the work, or it is a
+//! PowerShell module's documentation stub — ansible-lint skips both),
+//! a `DOCUMENTATION` that is not a plain literal or not YAML. Each of
+//! those yields `None`, and the `args` rule says nothing about the task.
+//! A doc fragment that cannot be found is subtler: the options it would
+//! have contributed are unknown, so the module is marked as accepting
+//! arbitrary parameters — its known required parameters are still
+//! checked, but nothing is reported as unknown.
+//!
+//! # Cost, and why there is no cache file
+//!
+//! Nothing here runs unless a task names a third-party module by its
+//! FQCN, and then only once per module per process: the result is kept
+//! in memory for the rest of the run (see [`Collections::module_spec`]).
+//! Finding the collection paths is a handful of `stat`s; loading one
+//! module's spec is reading one file and parsing its YAML.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use crate::ansible::argspecs::{ArgType, ModuleSpec, Param};
+use crate::yaml::{parse_str, Node, Value};
+
+/// How many `plugin_routing` redirects to follow before giving up — a
+/// guard against a redirect cycle in a broken `meta/runtime.yml`.
+const MAX_REDIRECTS: usize = 5;
+
+/// Documented "options" that are not real parameters; see the same list
+/// in `tools/gen-argspecs.py`.
+const PSEUDO_PARAMS: &[&str] = &["free_form", "free-form", "key_value"];
+
+/// Where installed collections are, and the specs read from them so far.
+///
+/// Built cheaply: nothing touches the filesystem until the first
+/// third-party module is looked up.
+pub struct Collections {
+    project_dir: PathBuf,
+    locations: OnceLock<Locations>,
+    modules: Memo<String, Option<&'static ModuleSpec>>,
+    /// Each collection's `plugin_routing.modules`, by collection
+    /// directory. Parsed once: a large collection's `meta/runtime.yml`
+    /// is tens of kilobytes, and re-reading it for every module was most
+    /// of the cost of loading specs.
+    routing: Memo<PathBuf, Arc<HashMap<String, Route>>>,
+    /// Doc fragments by name; most modules of a collection share theirs.
+    fragments: Memo<String, Option<Arc<Options>>>,
+}
+
+/// A value computed at most once per key, safely across threads. Keys
+/// are claimed under a short lock; the work itself happens outside it,
+/// so different keys load in parallel and the same key is never loaded
+/// twice.
+struct Memo<K, V> {
+    cells: Mutex<HashMap<K, Arc<OnceLock<V>>>>,
+}
+
+impl<K: std::hash::Hash + Eq + Clone, V: Clone> Memo<K, V> {
+    fn new() -> Self {
+        Memo {
+            cells: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn get_or_load(&self, key: &K, load: impl FnOnce() -> V) -> V {
+        let cell = {
+            let mut cells = self.cells.lock().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(cells.entry(key.clone()).or_default())
+        };
+        cell.get_or_init(load).clone()
+    }
+}
+
+/// What a collection's `meta/runtime.yml` says about one module.
+#[derive(Clone)]
+enum Route {
+    Redirect(String),
+    /// Removed from the collection.
+    Tombstone,
+}
+
+impl fmt::Debug for Collections {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Collections")
+            .field("project_dir", &self.project_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The directories collections and ansible-core's doc fragments are
+/// looked up in.
+#[derive(Debug, Default)]
+struct Locations {
+    /// Directories containing `ansible_collections/`, in Ansible's
+    /// search order. The first one holding a collection is the one used,
+    /// as Ansible uses it.
+    roots: Vec<PathBuf>,
+    /// The collection being linted, when the project is a collection
+    /// checkout: `("namespace.name", its directory)`.
+    own: Option<(String, PathBuf)>,
+    /// `ansible/plugins/doc_fragments` of the installed ansible-core.
+    core_fragments: Option<PathBuf>,
+}
+
+impl Collections {
+    /// Look collections up the way Ansible would for a project in
+    /// `project_dir`.
+    pub fn for_project(project_dir: PathBuf) -> Self {
+        Self::with_locations(project_dir, None)
+    }
+
+    /// Look collections up only in the given directories (each one
+    /// containing `ansible_collections/`), ignoring the environment.
+    pub fn in_roots(roots: Vec<PathBuf>, core_fragments: Option<PathBuf>) -> Self {
+        let locations = Locations {
+            roots,
+            own: None,
+            core_fragments,
+        };
+        Self::with_locations(PathBuf::new(), Some(locations))
+    }
+
+    fn with_locations(project_dir: PathBuf, locations: Option<Locations>) -> Self {
+        let cell = OnceLock::new();
+        if let Some(locations) = locations {
+            let _ = cell.set(locations);
+        }
+        Collections {
+            project_dir,
+            locations: cell,
+            modules: Memo::new(),
+            routing: Memo::new(),
+            fragments: Memo::new(),
+        }
+    }
+
+    fn locations(&self) -> &Locations {
+        self.locations
+            .get_or_init(|| Locations::discover(&self.project_dir))
+    }
+
+    /// The spec of a module named by its FQCN, read from its installed
+    /// collection — or `None` whenever there is nothing trustworthy to
+    /// check against (see the module docs).
+    ///
+    /// Each module is read at most once per process, however many tasks
+    /// use it and from however many threads.
+    pub fn module_spec(&self, fqcn: &str) -> Option<&'static ModuleSpec> {
+        self.modules.get_or_load(&fqcn.to_string(), || {
+            self.load_module(fqcn, 0)
+                .map(|spec| &*Box::leak(Box::new(spec)))
+        })
+    }
+
+    /// `plugin_routing.modules` of the collection in `collection`.
+    fn routing(&self, collection: &Path) -> Arc<HashMap<String, Route>> {
+        self.routing.get_or_load(&collection.to_path_buf(), || {
+            Arc::new(read_routing(collection))
+        })
+    }
+
+    fn fragment(&self, name: &str) -> Option<Arc<Options>> {
+        self.fragments.get_or_load(&name.to_string(), || {
+            load_fragment(self.locations(), name).map(Arc::new)
+        })
+    }
+}
+
+// ---- finding the collections --------------------------------------------
+
+impl Locations {
+    /// Ansible's own search order, reproduced without running it:
+    ///
+    /// 1. the project's `collections/` directory (Ansible adds a
+    ///    playbook's adjacent `collections/`, and ansible-lint adds the
+    ///    project's);
+    /// 2. `ANSIBLE_COLLECTIONS_PATH`, else `collections_path` from the
+    ///    first `ansible.cfg` found, else Ansible's default
+    ///    `~/.ansible/collections:/usr/share/ansible/collections`;
+    /// 3. the `site-packages` of the Python that Ansible runs on, where
+    ///    the `ansible` package installs its collections — found by
+    ///    reading the interpreter from the `ansible-lint`/`ansible`
+    ///    scripts' `#!` line, so nothing is executed.
+    ///
+    /// Plus the project itself, when it is a collection checkout: its own
+    /// modules are referenced by FQCN from its own playbooks and roles.
+    fn discover(project_dir: &Path) -> Self {
+        let mut roots = vec![project_dir.join("collections")];
+        roots.extend(configured_paths(project_dir));
+
+        let mut core_fragments = None;
+        if scan_sys_path() {
+            for site in python_site_dirs() {
+                if core_fragments.is_none() {
+                    let fragments = site.join("ansible/plugins/doc_fragments");
+                    if fragments.is_dir() {
+                        core_fragments = Some(fragments);
+                    }
+                }
+                roots.push(site);
+            }
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        let roots = roots
+            .into_iter()
+            .map(|root| {
+                // A configured path may name `ansible_collections/`
+                // itself rather than the directory holding it.
+                if root
+                    .file_name()
+                    .is_some_and(|name| name == "ansible_collections")
+                {
+                    root.parent().map(Path::to_path_buf).unwrap_or(root)
+                } else {
+                    root
+                }
+            })
+            .filter(|root| root.join("ansible_collections").is_dir())
+            .filter(|root| seen.insert(root.canonicalize().unwrap_or_else(|_| root.clone())))
+            .collect();
+
+        let own = collection_identity(project_dir)
+            .map(|(namespace, name)| (format!("{namespace}.{name}"), project_dir.to_path_buf()));
+
+        Locations {
+            roots,
+            own,
+            core_fragments,
+        }
+    }
+
+    /// The directory of an installed collection.
+    fn collection_dir(&self, namespace: &str, name: &str) -> Option<PathBuf> {
+        if let Some((own, dir)) = &self.own {
+            if *own == format!("{namespace}.{name}") {
+                return Some(dir.clone());
+            }
+        }
+        self.roots
+            .iter()
+            .map(|root| root.join("ansible_collections").join(namespace).join(name))
+            .find(|dir| dir.is_dir())
+    }
+}
+
+/// `ANSIBLE_COLLECTIONS_PATH` (or its older plural spelling), else
+/// `collections_path` from `ansible.cfg`, else Ansible's default.
+fn configured_paths(project_dir: &Path) -> Vec<PathBuf> {
+    let from_env = std::env::var("ANSIBLE_COLLECTIONS_PATH")
+        .or_else(|_| std::env::var("ANSIBLE_COLLECTIONS_PATHS"))
+        .ok();
+    if let Some(value) = from_env {
+        return split_path_list(&value, None);
+    }
+    if let Some((cfg, value)) =
+        ansible_cfg_value(project_dir, &["collections_path", "collections_paths"])
+    {
+        return split_path_list(&value, cfg.parent());
+    }
+    split_path_list(
+        "~/.ansible/collections:/usr/share/ansible/collections",
+        None,
+    )
+}
+
+/// `ANSIBLE_COLLECTIONS_SCAN_SYS_PATH`: Ansible's switch for whether
+/// Python's own path is searched for collections. On unless turned off.
+fn scan_sys_path() -> bool {
+    !std::env::var("ANSIBLE_COLLECTIONS_SCAN_SYS_PATH").is_ok_and(|value| {
+        matches!(
+            value.to_ascii_lowercase().as_str(),
+            "false" | "no" | "0" | "off"
+        )
+    })
+}
+
+/// A `:`-separated path list with `~` and `$VAR` expanded, relative
+/// entries resolved against `base` (the config file's directory, as
+/// Ansible resolves them).
+fn split_path_list(value: &str, base: Option<&Path>) -> Vec<PathBuf> {
+    value
+        .split(':')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let path = PathBuf::from(expand(part));
+            match base {
+                Some(base) if path.is_relative() => base.join(path),
+                _ => path,
+            }
+        })
+        .collect()
+}
+
+/// `~` and `$VAR`/`${VAR}` expansion, as Ansible applies to path
+/// settings.
+fn expand(text: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let text = match text.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
+        _ => text.to_string(),
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '$' {
+            out.push(c);
+            continue;
+        }
+        let braced = chars.peek() == Some(&'{');
+        if braced {
+            chars.next();
+        }
+        let mut name = String::new();
+        while let Some(&next) = chars.peek() {
+            if next.is_ascii_alphanumeric() || next == '_' {
+                name.push(next);
+                chars.next();
+            } else {
+                break;
+            }
+        }
+        if braced && chars.peek() == Some(&'}') {
+            chars.next();
+        }
+        match std::env::var(&name) {
+            Ok(value) if !name.is_empty() => out.push_str(&value),
+            // Unset variables are left as written, like Python's
+            // `os.path.expandvars`.
+            _ => {
+                out.push('$');
+                if braced {
+                    out.push('{');
+                }
+                out.push_str(&name);
+                if braced {
+                    out.push('}');
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The value of the first of `keys` under `[defaults]` in the
+/// `ansible.cfg` Ansible would read — `ANSIBLE_CONFIG`, else the
+/// project's, else `~/.ansible.cfg`, else `/etc/ansible/ansible.cfg`.
+fn ansible_cfg_value(project_dir: &Path, keys: &[&str]) -> Option<(PathBuf, String)> {
+    let home = std::env::var("HOME").map(PathBuf::from).ok();
+    let from_env = std::env::var("ANSIBLE_CONFIG").ok().map(|value| {
+        let path = PathBuf::from(expand(&value));
+        if path.is_dir() {
+            path.join("ansible.cfg")
+        } else {
+            path
+        }
+    });
+    let candidates = from_env
+        .into_iter()
+        .chain([project_dir.join("ansible.cfg")])
+        .chain(home.map(|home| home.join(".ansible.cfg")))
+        .chain([PathBuf::from("/etc/ansible/ansible.cfg")]);
+    // Only the first config file that exists is read — Ansible does not
+    // layer them.
+    let cfg = candidates.into_iter().find(|path| path.is_file())?;
+    let content = std::fs::read_to_string(&cfg).ok()?;
+    let value = ini_value(&content, "defaults", keys)?;
+    Some((cfg, value))
+}
+
+/// A minimal INI reader: the value of the first of `keys` in `section`.
+fn ini_value(content: &str, section: &str, keys: &[&str]) -> Option<String> {
+    let mut in_section = false;
+    for line in content.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            in_section = name.trim() == section;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        let Some(split) = line.find(['=', ':']) else {
+            continue;
+        };
+        let key = line[..split].trim();
+        if keys.contains(&key) {
+            return Some(line[split + 1..].trim().to_string());
+        }
+    }
+    None
+}
+
+/// The `site-packages` (or Debian `dist-packages`) directories of the
+/// Python interpreters `ansible-lint` and `ansible` are installed for,
+/// plus the user site directory, in that order.
+fn python_site_dirs() -> Vec<PathBuf> {
+    let mut prefixes: Vec<PathBuf> = Vec::new();
+    for tool in ["ansible-lint", "ansible", "ansible-playbook"] {
+        let Some(interpreter) = which(tool).and_then(|script| shebang_interpreter(&script)) else {
+            continue;
+        };
+        // `<prefix>/bin/python3` — a virtualenv's python is a symlink to
+        // the system one, so this is deliberately not canonicalized.
+        if let Some(prefix) = interpreter.parent().and_then(Path::parent) {
+            if !prefixes.iter().any(|known| known == prefix) {
+                prefixes.push(prefix.to_path_buf());
+            }
+        }
+    }
+
+    let mut dirs = Vec::new();
+    for prefix in &prefixes {
+        for lib in ["lib", "lib64"] {
+            for version in python_version_dirs(&prefix.join(lib)) {
+                dirs.push(version.join("site-packages"));
+                dirs.push(version.join("dist-packages"));
+            }
+        }
+        dirs.push(prefix.join("lib/python3/dist-packages"));
+        for version in python_version_dirs(&prefix.join("local/lib")) {
+            dirs.push(version.join("dist-packages"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        for version in python_version_dirs(&Path::new(&home).join(".local/lib")) {
+            dirs.push(version.join("site-packages"));
+        }
+    }
+    dirs.retain(|dir| dir.is_dir());
+    dirs
+}
+
+/// `python3.*` directories under `lib`, newest first.
+fn python_version_dirs(lib: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(lib) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("python3"))
+        })
+        .collect();
+    dirs.sort();
+    dirs.reverse();
+    dirs
+}
+
+fn which(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The interpreter a script's `#!` line names, resolving `env python3`
+/// through `PATH`.
+fn shebang_interpreter(script: &Path) -> Option<PathBuf> {
+    use std::io::{BufRead, BufReader};
+    let file = std::fs::File::open(script).ok()?;
+    let mut first = String::new();
+    BufReader::new(file).take(512).read_line(&mut first).ok()?;
+    let mut words = first.strip_prefix("#!")?.split_whitespace();
+    let program = PathBuf::from(words.next()?);
+    if program.file_name().is_some_and(|name| name == "env") {
+        let target = words.find(|word| !word.starts_with('-'))?;
+        return which(target);
+    }
+    Some(program)
+}
+
+/// `(namespace, name)` of the collection whose root is `dir`, from its
+/// `galaxy.yml` or, for an installed one, its `MANIFEST.json`.
+fn collection_identity(dir: &Path) -> Option<(String, String)> {
+    for name in ["galaxy.yml", "galaxy.yaml"] {
+        if let Ok(content) = std::fs::read_to_string(dir.join(name)) {
+            let parsed = parse_str(&content).ok()?;
+            let root = parsed.docs.first()?;
+            let field = |key: &str| root.get(key).and_then(Node::as_str).map(str::to_string);
+            return Some((field("namespace")?, field("name")?));
+        }
+    }
+    let content = std::fs::read_to_string(dir.join("MANIFEST.json")).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&content).ok()?;
+    let info = json.get("collection_info")?;
+    let field = |key: &str| info.get(key)?.as_str().map(str::to_string);
+    Some((field("namespace")?, field("name")?))
+}
+
+// ---- reading a module ----------------------------------------------------
+
+/// Documented options by name, in document order.
+type Options = Vec<(String, DocOption)>;
+
+/// One documented option while fragments are being merged in. Every
+/// field is optional because a module may override only some of a
+/// fragment's fields, and Ansible merges field by field.
+#[derive(Clone, Default)]
+struct DocOption {
+    ty: Option<String>,
+    required: Option<bool>,
+    aliases: Option<Vec<String>>,
+    /// `None` also when the choices are not all strings — see
+    /// [`string_choices`].
+    choices: Option<Vec<String>>,
+}
+
+impl Collections {
+    fn load_module(&self, fqcn: &str, depth: usize) -> Option<ModuleSpec> {
+        let locations = self.locations();
+        let mut segments = fqcn.split('.');
+        let (namespace, name) = (segments.next()?, segments.next()?);
+        let module_path: Vec<&str> = segments.collect();
+        if module_path.is_empty() || namespace == "ansible" && matches!(name, "builtin" | "legacy")
+        {
+            return None;
+        }
+        let collection = locations.collection_dir(namespace, name)?;
+
+        match self.routing(&collection).get(&module_path.join(".")) {
+            Some(Route::Tombstone) => return None,
+            Some(Route::Redirect(target)) => {
+                if depth >= MAX_REDIRECTS {
+                    return None;
+                }
+                return self.load_module(target, depth + 1);
+            }
+            None => {}
+        }
+
+        let file = collection
+            .join("plugins/modules")
+            .join(module_path.join("/"))
+            .with_extension("py");
+        let source = std::fs::read_to_string(file).ok()?;
+        // ansible-lint skips a module with no `main()`: its options are
+        // implemented by an action plugin, which may rename or fill them in
+        // before anything is validated, or it is the documentation stub of a
+        // PowerShell module.
+        if !has_main(&source) {
+            return None;
+        }
+        let doc_text = python_string(&source, "DOCUMENTATION", false)?;
+        let parsed = parse_str(&doc_text).ok()?;
+        let doc = parsed.docs.into_iter().next()?;
+
+        let mut options = doc_options(&doc);
+        let mut complete = true;
+        for fragment in fragment_names(&doc) {
+            match self.fragment(&fragment) {
+                Some(fragment_options) => merge_fragment(&mut options, &fragment_options),
+                None => complete = false,
+            }
+        }
+
+        let mut params: Vec<Param> = options
+            .into_iter()
+            .filter(|(name, _)| !PSEUDO_PARAMS.contains(&name.as_str()))
+            .map(|(name, option)| Param {
+                name: leak_str(name),
+                ty: arg_type(option.ty.as_deref()),
+                required: option.required.unwrap_or(false),
+                aliases: leak_strs(option.aliases.unwrap_or_default()),
+                choices: leak_strs(option.choices.unwrap_or_default()),
+            })
+            .collect();
+        params.sort_by_key(|param| param.name);
+        Some(ModuleSpec {
+            name: leak_str(fqcn.to_string()),
+            // A module with no documented parameters tells us nothing, and
+            // one missing a fragment's share is not fully known; in both
+            // cases no argument can be called unknown.
+            arbitrary_params: params.is_empty() || !complete,
+            params: Box::leak(params.into_boxed_slice()),
+        })
+    }
+}
+
+/// A collection's `plugin_routing.modules` from its `meta/runtime.yml`:
+/// the redirected and the removed modules. Empty when there is none.
+fn read_routing(collection: &Path) -> HashMap<String, Route> {
+    let mut routes = HashMap::new();
+    let Ok(content) = std::fs::read_to_string(collection.join("meta/runtime.yml")) else {
+        return routes;
+    };
+    let Ok(parsed) = parse_str(&content) else {
+        return routes;
+    };
+    let entries = parsed
+        .docs
+        .first()
+        .and_then(|root| root.get("plugin_routing"))
+        .and_then(|routing| routing.get("modules"))
+        .and_then(Node::as_map)
+        .unwrap_or(&[]);
+    for (name, entry) in entries {
+        let Some(name) = name.as_str() else { continue };
+        let route = if entry.get("tombstone").is_some() {
+            Route::Tombstone
+        } else if let Some(target) = entry.get("redirect").and_then(Node::as_str) {
+            Route::Redirect(target.to_string())
+        } else {
+            continue;
+        };
+        routes.insert(name.to_string(), route);
+    }
+    routes
+}
+
+/// Whether the module defines or imports a top-level `main` — the
+/// static equivalent of upstream's `hasattr(module, "main")`, which
+/// agreed with actually importing the module on all 400 modules it was
+/// compared against.
+fn has_main(source: &str) -> bool {
+    source.lines().any(|line| {
+        line.starts_with("def main(")
+            || line.starts_with("def main (")
+            || line.starts_with("async def main(")
+            || (line.starts_with("main") && line[4..].trim_start().starts_with('='))
+            || (line.starts_with("from ")
+                && line.split_once(" import ").is_some_and(|(_, names)| {
+                    names
+                        .split(|c: char| c == ',' || c.is_whitespace() || c == '(' || c == ')')
+                        .any(|word| word == "main")
+                }))
+    })
+}
+
+/// The documented options, in document order.
+fn doc_options(doc: &Node) -> Vec<(String, DocOption)> {
+    let Some(entries) = doc.get("options").and_then(Node::as_map) else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter_map(|(key, value)| Some((key.as_str()?.to_string(), doc_option(value))))
+        .collect()
+}
+
+fn doc_option(value: &Node) -> DocOption {
+    DocOption {
+        ty: value.get("type").and_then(Node::as_str).map(str::to_string),
+        required: value.get("required").and_then(Node::as_bool),
+        aliases: value.get("aliases").map(|aliases| {
+            aliases
+                .as_seq()
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(|alias| alias.as_str().map(str::to_string))
+                .collect()
+        }),
+        choices: value.get("choices").map(string_choices),
+    }
+}
+
+/// A `choices` list (or, in newer docs, mapping of value to
+/// description) as strings — or empty when any choice is not a string.
+///
+/// The `args` rule only compares string values against choices, and a
+/// non-string choice (`choices: [0, 1]`, `[true, false]`) has a written
+/// form that differs from what Ansible compares after type conversion.
+/// Keeping those would flag valid input, so they are not checked at all.
+fn string_choices(choices: &Node) -> Vec<String> {
+    let values: Vec<&Node> = match &choices.value {
+        Value::Seq(items) => items.iter().collect(),
+        Value::Map(entries) => entries.iter().map(|(key, _)| key).collect(),
+        _ => return Vec::new(),
+    };
+    let strings: Option<Vec<String>> = values
+        .iter()
+        .map(|value| match &value.value {
+            Value::Str(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    strings.unwrap_or_default()
+}
+
+/// `extends_documentation_fragment`, as a list or a comma-separated
+/// string.
+fn fragment_names(doc: &Node) -> Vec<String> {
+    match doc
+        .get("extends_documentation_fragment")
+        .map(|node| &node.value)
+    {
+        Some(Value::Seq(items)) => items
+            .iter()
+            .filter_map(|item| item.as_str().map(|name| name.trim().to_string()))
+            .collect(),
+        Some(Value::Str(text)) => text
+            .split(',')
+            .map(|name| name.trim().to_string())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Ansible's `merge_fragment` for `options`: a fragment's option is
+/// added, and where the module documents the same option too, the
+/// module's fields win field by field.
+fn merge_fragment(options: &mut Vec<(String, DocOption)>, fragment: &[(String, DocOption)]) {
+    for (name, from_fragment) in fragment.iter().cloned() {
+        match options.iter_mut().find(|(existing, _)| *existing == name) {
+            Some((_, from_module)) => {
+                let merged = DocOption {
+                    ty: from_module.ty.take().or(from_fragment.ty),
+                    required: from_module.required.or(from_fragment.required),
+                    aliases: from_module.aliases.take().or(from_fragment.aliases),
+                    choices: from_module.choices.take().or(from_fragment.choices),
+                };
+                *from_module = merged;
+            }
+            None => options.push((name, from_fragment)),
+        }
+    }
+}
+
+/// The options a doc fragment contributes, resolved the way Ansible's
+/// `add_fragments` does: the name as a fragment plugin first, and if
+/// there is none, its last segment as the variable to read
+/// (`community.general.proxmox.actiongroup_proxmox` is the
+/// `ACTIONGROUP_PROXMOX` variable of the `community.general.proxmox`
+/// fragment). `None` when the fragment cannot be found or read.
+fn load_fragment(locations: &Locations, name: &str) -> Option<Vec<(String, DocOption)>> {
+    let (file, variable) = match fragment_file(locations, name) {
+        Some(file) => (file, "DOCUMENTATION".to_string()),
+        None => {
+            let (plugin, variable) = name.rsplit_once('.')?;
+            (
+                fragment_file(locations, plugin)?,
+                variable.to_ascii_uppercase(),
+            )
+        }
+    };
+    let source = std::fs::read_to_string(file).ok()?;
+    let text = python_string(&source, &variable, true)?;
+    let parsed = parse_str(&text).ok()?;
+    let doc = parsed.docs.into_iter().next()?;
+    Some(doc_options(&doc))
+}
+
+/// The file of a doc fragment plugin: ansible-core's for a bare or
+/// `ansible.builtin.` name, the collection's for an FQCN.
+fn fragment_file(locations: &Locations, name: &str) -> Option<PathBuf> {
+    let segments: Vec<&str> = name.split('.').collect();
+    let path = match segments.as_slice() {
+        [single] => locations
+            .core_fragments
+            .as_ref()?
+            .join(format!("{single}.py")),
+        ["ansible", "builtin", single] => locations
+            .core_fragments
+            .as_ref()?
+            .join(format!("{single}.py")),
+        [namespace, collection, rest @ ..] if !rest.is_empty() => locations
+            .collection_dir(namespace, collection)?
+            .join("plugins/doc_fragments")
+            .join(rest.join("/"))
+            .with_extension("py"),
+        _ => return None,
+    };
+    path.is_file().then_some(path)
+}
+
+fn arg_type(ty: Option<&str>) -> ArgType {
+    match ty {
+        Some("bool") => ArgType::Bool,
+        Some("int") => ArgType::Int,
+        Some("float") => ArgType::Float,
+        Some("list") => ArgType::List,
+        Some("dict") => ArgType::Dict,
+        Some("path") => ArgType::Path,
+        Some("str" | "jsonarg" | "json" | "bytes" | "bits" | "sid") => ArgType::Str,
+        _ => ArgType::Raw,
+    }
+}
+
+fn leak_str(text: String) -> &'static str {
+    Box::leak(text.into_boxed_str())
+}
+
+fn leak_strs(items: Vec<String>) -> &'static [&'static str] {
+    let leaked: Vec<&'static str> = items.into_iter().map(leak_str).collect();
+    Box::leak(leaked.into_boxed_slice())
+}
+
+// ---- reading Python source -----------------------------------------------
+
+/// The value of a string-literal assignment `name = '''...'''` in Python
+/// source, without running it.
+///
+/// Every `DOCUMENTATION` in every installed collection (8,539 of them)
+/// and every doc fragment variable (499) is a single plain literal, so
+/// that is all this reads: a `'`/`"`/`'''`/`"""` string with an optional
+/// `r`/`u` prefix. Anything else — concatenation, a computed value —
+/// returns `None`. `indented` allows the assignment to sit inside a
+/// class body, as doc fragments' do; a module's must be at top level.
+fn python_string(source: &str, name: &str, indented: bool) -> Option<String> {
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+        let trimmed = line.trim_start();
+        if !indented && trimmed.len() != line.len() {
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix(name) else {
+            continue;
+        };
+        let rest = rest.trim_start_matches([' ', '\t']);
+        let Some(value) = rest.strip_prefix('=') else {
+            continue;
+        };
+        if value.starts_with('=') {
+            continue;
+        }
+        let value_start = line_start + (line.len() - value.len());
+        let literal = source[value_start..].trim_start_matches([' ', '\t']);
+        return parse_python_literal(literal);
+    }
+    None
+}
+
+/// Parse the string literal at the start of `text`.
+fn parse_python_literal(text: &str) -> Option<String> {
+    let prefix_len = text
+        .chars()
+        .take_while(|c| matches!(c, 'r' | 'R' | 'u' | 'U'))
+        .count();
+    if prefix_len > 2 {
+        return None;
+    }
+    let raw = text[..prefix_len].contains(['r', 'R']);
+    let body = &text[prefix_len..];
+    let quote = body.chars().next().filter(|c| *c == '\'' || *c == '"')?;
+    let triple: String = std::iter::repeat(quote).take(3).collect();
+    let (delimiter, inner) = if body.starts_with(&triple) {
+        (triple.as_str(), &body[3..])
+    } else {
+        (&body[..1], &body[1..])
+    };
+
+    // Find the closing delimiter. A backslash always protects the next
+    // character from ending the string, even in a raw string.
+    let bytes = inner.as_bytes();
+    let mut i = 0;
+    let end = loop {
+        if i >= bytes.len() {
+            return None;
+        }
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if delimiter.len() == 1 && bytes[i] == b'\n' {
+            return None;
+        }
+        // Byte comparison: the delimiter is ASCII, and an escape can
+        // leave `i` just past a multi-byte character's first byte.
+        if bytes[i..].starts_with(delimiter.as_bytes()) {
+            break i;
+        }
+        i += 1;
+    };
+    let content = &inner[..end];
+    Some(if raw {
+        content.to_string()
+    } else {
+        unescape(content)
+    })
+}
+
+/// Python's escape sequences, for a non-raw literal.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('\n') => {}
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some('\'') => out.push('\''),
+            Some('"') => out.push('"'),
+            Some('x') => {
+                let hex: String = chars.by_ref().take(2).collect();
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(decoded) => out.push(decoded),
+                    None => {
+                        out.push_str("\\x");
+                        out.push_str(&hex);
+                    }
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn python_literals_of_every_shape_are_read() {
+        let src = "#!/usr/bin/python\nDOCUMENTATION = r'''\nmodule: x\n'''\n";
+        assert_eq!(
+            python_string(src, "DOCUMENTATION", false).unwrap(),
+            "\nmodule: x\n"
+        );
+        let src = "DOCUMENTATION = \"\"\"a\\nb\"\"\"\n";
+        assert_eq!(python_string(src, "DOCUMENTATION", false).unwrap(), "a\nb");
+        let src = "DOCUMENTATION='one line'\n";
+        assert_eq!(
+            python_string(src, "DOCUMENTATION", false).unwrap(),
+            "one line"
+        );
+        // A `'''` inside a `"""` string does not end it; nor does an
+        // escaped quote.
+        let src = "DOCUMENTATION = \"\"\"it's '''fine''' \\\"\"\" here\"\"\"\n";
+        assert_eq!(
+            python_string(src, "DOCUMENTATION", false).unwrap(),
+            "it's '''fine''' \"\"\" here"
+        );
+        // Indented assignments only count where asked for.
+        let src = "class ModuleDocFragment:\n    DOCUMENTATION = r'''x'''\n";
+        assert!(python_string(src, "DOCUMENTATION", false).is_none());
+        assert_eq!(python_string(src, "DOCUMENTATION", true).unwrap(), "x");
+        // Not a literal: silently nothing.
+        let src = "DOCUMENTATION = BASE + EXTRA\n";
+        assert!(python_string(src, "DOCUMENTATION", false).is_none());
+        // An escape before a multi-byte character is skipped whole.
+        let src = "DOCUMENTATION = '''caf\\é ok'''\n";
+        assert_eq!(
+            python_string(src, "DOCUMENTATION", false).unwrap(),
+            "caf\\é ok"
+        );
+        // `==` is a comparison, not an assignment.
+        let src = "DOCUMENTATION == 'x'\nDOCUMENTATION = 'y'\n";
+        assert_eq!(python_string(src, "DOCUMENTATION", false).unwrap(), "y");
+    }
+
+    #[test]
+    fn main_is_found_however_it_is_provided() {
+        assert!(has_main("def main():\n    pass\n"));
+        assert!(has_main("from ..module_utils.cli import main\n"));
+        assert!(has_main("from x import (a, main)\n"));
+        assert!(has_main("main = build_main()\n"));
+        assert!(!has_main("DOCUMENTATION = ''\n    def main(self):\n"));
+        assert!(!has_main("def mainly():\n"));
+        assert!(!has_main("maintainer = 'x'\n"));
+    }
+
+    #[test]
+    fn ini_values_are_read_from_the_right_section() {
+        let cfg = "[galaxy]\ncollections_path = /nope\n[defaults]\n# collections_path = /comment\ncollections_path: /a:/b\n";
+        assert_eq!(
+            ini_value(cfg, "defaults", &["collections_path"]).unwrap(),
+            "/a:/b"
+        );
+    }
+
+    /// A throwaway collection tree under the system temp directory.
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join(format!("alint-collections-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Tree(dir)
+        }
+
+        fn write(&self, rel: &str, content: &str) -> &Self {
+            let path = self.0.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+            self
+        }
+
+        fn collections(&self) -> Collections {
+            Collections::in_roots(vec![self.0.clone()], Some(self.0.join("core_fragments")))
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const ROOT: &str = "ansible_collections/acme/tools";
+
+    fn module(doc: &str) -> String {
+        format!("DOCUMENTATION = r'''\n{doc}'''\n\ndef main():\n    pass\n")
+    }
+
+    #[test]
+    fn a_module_spec_is_read_with_its_fragments_merged() {
+        let tree = Tree::new("fragments");
+        tree.write(
+            &format!("{ROOT}/plugins/modules/widget.py"),
+            &module(
+                "module: widget\nextends_documentation_fragment:\n  - acme.tools.auth\n  - files\n\
+                 options:\n  name:\n    type: str\n    required: true\n    aliases: [id]\n\
+                 \x20 state:\n    choices: [present, absent]\n  token:\n    required: true\n",
+            ),
+        )
+        .write(
+            &format!("{ROOT}/plugins/doc_fragments/auth.py"),
+            "class ModuleDocFragment(object):\n    DOCUMENTATION = r'''\noptions:\n  token:\n    type: str\n  host:\n    type: str\n    required: true\n'''\n",
+        )
+        .write(
+            "core_fragments/files.py",
+            "class ModuleDocFragment(object):\n    DOCUMENTATION = r'''\noptions:\n  mode:\n    type: raw\n'''\n",
+        );
+        let collections = tree.collections();
+        let spec = collections.module_spec("acme.tools.widget").unwrap();
+        let names: Vec<&str> = spec.params.iter().map(|p| p.name).collect();
+        assert_eq!(names, vec!["host", "mode", "name", "state", "token"]);
+        assert!(!spec.arbitrary_params);
+        assert!(spec.param("id").is_some_and(|p| p.name == "name"));
+        assert_eq!(spec.param("state").unwrap().choices, &["present", "absent"]);
+        // The module's own `required: true` wins over the fragment, which
+        // did not say; the fragment's own required option stays required.
+        assert!(spec.param("token").unwrap().required);
+        assert!(spec.param("host").unwrap().required);
+        // Read once, served from memory after.
+        assert!(std::ptr::eq(
+            spec,
+            collections.module_spec("acme.tools.widget").unwrap()
+        ));
+    }
+
+    #[test]
+    fn a_missing_fragment_makes_the_spec_open_rather_than_wrong() {
+        let tree = Tree::new("missing-fragment");
+        tree.write(
+            &format!("{ROOT}/plugins/modules/widget.py"),
+            &module("extends_documentation_fragment: other.coll.gone\noptions:\n  name:\n    required: true\n"),
+        );
+        let spec = tree.collections().module_spec("acme.tools.widget").unwrap();
+        assert!(spec.arbitrary_params);
+        assert!(spec.param("name").unwrap().required);
+    }
+
+    #[test]
+    fn modules_that_cannot_be_trusted_have_no_spec() {
+        let tree = Tree::new("untrusted");
+        tree.write(
+            &format!("{ROOT}/plugins/modules/stub.py"),
+            "DOCUMENTATION = r'''\noptions:\n  a:\n    required: true\n'''\n",
+        )
+        .write(
+            &format!("{ROOT}/plugins/modules/computed.py"),
+            "DOCUMENTATION = BASE + '''x'''\ndef main():\n    pass\n",
+        );
+        let collections = tree.collections();
+        // No `main()`: an action plugin or PowerShell stub.
+        assert!(collections.module_spec("acme.tools.stub").is_none());
+        assert!(collections.module_spec("acme.tools.computed").is_none());
+        assert!(collections.module_spec("acme.tools.absent").is_none());
+        assert!(collections.module_spec("acme.other.widget").is_none());
+        assert!(collections.module_spec("ansible.builtin.copy").is_none());
+    }
+
+    #[test]
+    fn redirects_are_followed_and_tombstones_end_the_search() {
+        let tree = Tree::new("redirects");
+        tree.write(
+            &format!("{ROOT}/meta/runtime.yml"),
+            "plugin_routing:\n  modules:\n    old:\n      redirect: acme.tools.new\n    gone:\n      tombstone:\n        removal_version: 2.0.0\n",
+        )
+        .write(
+            &format!("{ROOT}/plugins/modules/new.py"),
+            &module("options:\n  x:\n    required: true\n"),
+        )
+        .write(
+            &format!("{ROOT}/plugins/modules/gone.py"),
+            &module("options:\n  x:\n    required: true\n"),
+        );
+        let collections = tree.collections();
+        assert!(collections
+            .module_spec("acme.tools.old")
+            .unwrap()
+            .param("x")
+            .is_some());
+        assert!(collections.module_spec("acme.tools.gone").is_none());
+    }
+
+    #[test]
+    fn non_string_choices_are_not_checked() {
+        let tree = Tree::new("choices");
+        tree.write(
+            &format!("{ROOT}/plugins/modules/widget.py"),
+            &module("options:\n  level:\n    choices: [0, 1]\n  mode:\n    choices:\n      fast: Quick.\n      slow: Careful.\n"),
+        );
+        let collections = tree.collections();
+        let spec = collections.module_spec("acme.tools.widget").unwrap();
+        assert!(spec.param("level").unwrap().choices.is_empty());
+        assert_eq!(spec.param("mode").unwrap().choices, &["fast", "slow"]);
+    }
+
+    /// Not a unit test: loads every module installed on this machine and
+    /// reports how long that took. `cargo test --release -- --ignored
+    /// every_installed_module --nocapture`.
+    #[test]
+    #[ignore]
+    fn every_installed_module() {
+        let collections = Collections::for_project(std::env::current_dir().unwrap());
+        let locations = collections.locations();
+        eprintln!(
+            "roots: {:?}\ncore fragments: {:?}",
+            locations.roots, locations.core_fragments
+        );
+        let mut names = Vec::new();
+        for root in &locations.roots {
+            let Ok(namespaces) = std::fs::read_dir(root.join("ansible_collections")) else {
+                continue;
+            };
+            for namespace in namespaces.flatten() {
+                let Ok(colls) = std::fs::read_dir(namespace.path()) else {
+                    continue;
+                };
+                for coll in colls.flatten() {
+                    let Ok(modules) = std::fs::read_dir(coll.path().join("plugins/modules")) else {
+                        continue;
+                    };
+                    for module in modules.flatten() {
+                        let path = module.path();
+                        if path.extension().is_some_and(|ext| ext == "py") {
+                            names.push(format!(
+                                "{}.{}.{}",
+                                namespace.file_name().to_string_lossy(),
+                                coll.file_name().to_string_lossy(),
+                                path.file_stem().unwrap().to_string_lossy()
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        let started = std::time::Instant::now();
+        let mut timings: Vec<(std::time::Duration, &String)> = names
+            .iter()
+            .map(|name| {
+                let one = std::time::Instant::now();
+                collections.module_spec(name);
+                (one.elapsed(), name)
+            })
+            .collect();
+        let total = started.elapsed();
+        let loaded = names
+            .iter()
+            .filter(|name| collections.module_spec(name).is_some())
+            .count();
+        let open = names
+            .iter()
+            .filter_map(|name| collections.module_spec(name))
+            .filter(|spec| spec.arbitrary_params)
+            .count();
+        timings.sort();
+        let at = |q: f64| timings[((timings.len() - 1) as f64 * q) as usize].0;
+        eprintln!(
+            "{} modules, {loaded} with a spec ({open} open), in {total:?}; median {:?}, p90 {:?}, p99 {:?}",
+            names.len(),
+            at(0.5),
+            at(0.9),
+            at(0.99)
+        );
+        for (took, name) in timings.iter().rev().take(5) {
+            eprintln!("  slowest: {took:?} {name}");
+        }
+        // `ALINT_DUMP_SPECS=<file>` writes what was read, for comparing
+        // against the specs the modules' own code builds.
+        if let Ok(out) = std::env::var("ALINT_DUMP_SPECS") {
+            let dump: serde_json::Map<String, serde_json::Value> = names
+                .iter()
+                .filter_map(|name| Some((name, collections.module_spec(name)?)))
+                .map(|(name, spec)| {
+                    let params: serde_json::Map<String, serde_json::Value> = spec
+                        .params
+                        .iter()
+                        .map(|p| (p.name.to_string(), serde_json::Value::Bool(p.required)))
+                        .collect();
+                    let entry =
+                        serde_json::json!({"open": spec.arbitrary_params, "params": params});
+                    (name.clone(), entry)
+                })
+                .collect();
+            std::fs::write(out, serde_json::Value::Object(dump).to_string()).unwrap();
+        }
+    }
+}

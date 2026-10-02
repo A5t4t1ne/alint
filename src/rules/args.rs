@@ -1,9 +1,13 @@
 //! `args` — module arguments checked against the module's own spec.
 //!
-//! The specs come from [`crate::ansible::argspecs`], a table generated
-//! from ansible-core and committed (see `tools/gen-argspecs.py`), so this
-//! runs without ansible installed. Only `ansible.builtin` is covered;
-//! anything else produces no findings at all rather than guesses.
+//! `ansible.builtin` specs come from [`crate::ansible::argspecs`], a
+//! table generated from ansible-core and committed (see
+//! `tools/gen-argspecs.py`), so they are checked without ansible
+//! installed. A module named by its FQCN from any other collection is
+//! checked against the collection installed on this machine, read by
+//! [`crate::ansible::collections`] — the same source ansible-lint uses.
+//! A module neither knows (not installed, unqualified, or one whose spec
+//! cannot be trusted) produces no findings at all rather than guesses.
 //!
 //! # Why the checks are asymmetric
 //!
@@ -31,7 +35,7 @@
 //!
 //! [validation]: https://github.com/ansible/ansible/blob/devel/lib/ansible/module_utils/common/validation.py
 
-use crate::ansible::argspecs::{self, ModuleSpec};
+use crate::ansible::argspecs::{self, ArgType, ModuleSpec};
 use crate::ansible::keywords::is_builtin_module;
 use crate::ansible::{Action, Task};
 use crate::config::Profile;
@@ -66,14 +70,19 @@ impl Rule for ArgsRule {
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
-        let Some(module) = builtin_module(action) else {
-            return;
-        };
-        if is_action_plugin(module) {
-            return;
-        }
-        let Some(spec) = argspecs::spec(module) else {
-            return;
+        let (spec, module) = if let Some(module) = builtin_module(action) {
+            if is_action_plugin(module) {
+                return;
+            }
+            let Some(spec) = argspecs::spec(module) else {
+                return;
+            };
+            (spec, module)
+        } else {
+            let Some(spec) = third_party_spec(action, ctx) else {
+                return;
+            };
+            (spec, action.module)
         };
 
         // `action:`/`local_action:` in mapping form carry the module name
@@ -109,6 +118,23 @@ fn builtin_module<'a>(action: &Action<'a>) -> Option<&'a str> {
     is_builtin_module(name).then_some(name)
 }
 
+/// The installed spec of a module named by a third-party FQCN.
+///
+/// Only a fully qualified name is looked up. An unqualified one could be
+/// any collection's, depending on the play's `collections:` keyword and
+/// on what is installed, and resolving it wrongly would check the task
+/// against some other module's spec. Action-plugin modules need no list
+/// here: the loader recognizes them by their missing `main()`.
+fn third_party_spec(action: &Action, ctx: &Ctx) -> Option<&'static ModuleSpec> {
+    if action.module.matches('.').count() < 2
+        || action.module.starts_with("ansible.builtin.")
+        || action.module.starts_with("ansible.legacy.")
+    {
+        return None;
+    }
+    ctx.file.collections?.module_spec(action.module)
+}
+
 /// Checks over the arguments actually written in the task.
 fn check_supplied(
     spec: &'static ModuleSpec,
@@ -140,18 +166,16 @@ fn check_supplied(
         }
 
         if !param.choices.is_empty() {
-            if let Value::Str(text) = &value.value {
-                if !param.choices.contains(&text.as_str()) {
-                    ctx.report(
-                        "args[choice]",
-                        value.span,
-                        format!(
-                            "`{name}` must be one of {} (found `{text}`)",
-                            param.choices.join(", ")
-                        ),
-                    );
-                    continue;
-                }
+            if let Some(invalid) = invalid_choice(param.ty, param.choices, value) {
+                ctx.report(
+                    "args[choice]",
+                    value.span,
+                    format!(
+                        "`{name}` must be one of {} (found `{invalid}`)",
+                        param.choices.join(", ")
+                    ),
+                );
+                continue;
             }
         }
 
@@ -162,6 +186,48 @@ fn check_supplied(
                 format!("`{name}` expects {expected}, which this value cannot convert to"),
             );
         }
+    }
+}
+
+/// The first value that is not among `choices`, if any — Ansible's
+/// `_validate_argument_values`, reproduced:
+///
+/// * For a `list` parameter every element must be a choice, and a string
+///   is a list too, split on commas the way `check_type_list` splits it
+///   (without trimming: `"a, b"` has the element `" b"`).
+/// * The strings `"True"`/`"False"` are accepted for a choice list
+///   holding exactly one boolean-like spelling of that value
+///   (`raid_reset_config: "True"` against `[true, false]` is `true`).
+///   Ansible does this to undo YAML turning such words into booleans.
+///
+/// Only string values are compared (see the module docs).
+fn invalid_choice<'v>(ty: ArgType, choices: &[&str], value: &'v Node) -> Option<&'v str> {
+    let invalid = |text: &'v str| (!choices.contains(&text)).then_some(text);
+    match (&value.value, ty) {
+        (Value::Str(text), ArgType::List) => text.split(',').find_map(invalid),
+        (Value::Str(text), _) => {
+            let boolean_spellings: &[&str] = match text.as_str() {
+                "True" => &["y", "yes", "on", "1", "true", "t"],
+                "False" => &["n", "no", "off", "0", "false", "f"],
+                _ => &[],
+            };
+            let overlap = choices
+                .iter()
+                .filter(|choice| boolean_spellings.contains(choice))
+                .count();
+            if overlap == 1 {
+                return None;
+            }
+            invalid(text)
+        }
+        (Value::Seq(items), ArgType::List) => items
+            .iter()
+            .filter(|item| !is_templated(item))
+            .find_map(|item| match &item.value {
+                Value::Str(text) => invalid(text),
+                _ => None,
+            }),
+        _ => None,
     }
 }
 
@@ -248,6 +314,35 @@ mod tests {
 
     fn ids(src: &str) -> Vec<String> {
         lint_tasks(src).into_iter().map(|(id, _)| id).collect()
+    }
+
+    #[test]
+    fn true_and_false_strings_resolve_to_a_lone_boolean_like_choice() {
+        use super::invalid_choice;
+        use crate::ansible::argspecs::ArgType;
+        use crate::yaml::Value;
+        let text = |s: &str| {
+            let mut node = crate::yaml::parse_str("x: placeholder\n").unwrap().docs[0]
+                .get("x")
+                .unwrap()
+                .clone();
+            node.value = Value::Str(s.to_string());
+            node
+        };
+        let choices = ["true", "false"];
+        assert_eq!(invalid_choice(ArgType::Str, &choices, &text("True")), None);
+        assert_eq!(invalid_choice(ArgType::Str, &choices, &text("False")), None);
+        // Only those two exact spellings get the benefit of the doubt...
+        assert_eq!(
+            invalid_choice(ArgType::Str, &choices, &text("TRUE")),
+            Some("TRUE")
+        );
+        // ...and only when exactly one choice could be meant.
+        let ambiguous = ["yes", "true", "no"];
+        assert_eq!(
+            invalid_choice(ArgType::Str, &ambiguous, &text("True")),
+            Some("True")
+        );
     }
 
     #[test]
@@ -459,5 +554,131 @@ mod tests {
     fn free_form_suppresses_the_required_check() {
         let src = "- name: Run\n  ansible.builtin.command: echo hi\n  changed_when: false\n";
         assert!(!has_rule(&lint_tasks(src), "args[missing]"));
+    }
+
+    // ---- third-party modules, read from an installed collection ------
+
+    mod third_party {
+        use std::path::PathBuf;
+        use std::sync::Arc;
+
+        use crate::ansible::collections::Collections;
+        use crate::config::Config;
+        use crate::rules::testutil::{lint, lint_with_config};
+
+        const WIDGET: &str = r#"DOCUMENTATION = r'''
+module: widget
+options:
+  name:
+    type: str
+    required: true
+    aliases: [id]
+  state:
+    type: str
+    choices: [present, absent]
+  features:
+    type: list
+    choices: [fast, safe]
+  count:
+    type: int
+'''
+
+def main():
+    pass
+"#;
+
+        /// A one-module collection, `acme.tools.widget`, installed under
+        /// a throwaway directory.
+        struct Installed(PathBuf);
+
+        impl Installed {
+            fn new(name: &str) -> Self {
+                let dir =
+                    std::env::temp_dir().join(format!("alint-args-{name}-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                let module = dir.join("ansible_collections/acme/tools/plugins/modules/widget.py");
+                std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+                std::fs::write(module, WIDGET).unwrap();
+                Installed(dir)
+            }
+
+            fn config(&self) -> Config {
+                Config {
+                    collections: Some(Arc::new(Collections::in_roots(vec![self.0.clone()], None))),
+                    ..Config::default()
+                }
+            }
+
+            fn ids(&self, task_body: &str) -> Vec<String> {
+                let src = format!("- name: T\n{task_body}");
+                lint_with_config("roles/r/tasks/main.yml", &src, &self.config())
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .filter(|id| id.starts_with("args"))
+                    .collect()
+            }
+        }
+
+        impl Drop for Installed {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[test]
+        fn an_installed_modules_spec_is_enforced() {
+            let installed = Installed::new("enforced");
+            assert!(installed
+                .ids("  acme.tools.widget:\n    name: a\n    state: present\n")
+                .is_empty());
+            // By alias, and a comma-separated list of valid choices.
+            assert!(installed
+                .ids("  acme.tools.widget:\n    id: a\n    features: fast,safe\n")
+                .is_empty());
+            assert_eq!(
+                installed.ids("  acme.tools.widget:\n    name: a\n    colour: red\n"),
+                vec!["args[unknown]"]
+            );
+            assert_eq!(
+                installed.ids("  acme.tools.widget:\n    state: present\n"),
+                vec!["args[missing]"]
+            );
+            assert_eq!(
+                installed.ids("  acme.tools.widget:\n    name: a\n    state: presnt\n"),
+                vec!["args[choice]"]
+            );
+            assert_eq!(
+                installed.ids("  acme.tools.widget:\n    name: a\n    features: [fast, slow]\n"),
+                vec!["args[choice]"]
+            );
+            assert_eq!(
+                installed.ids("  acme.tools.widget:\n    name: a\n    count: many\n"),
+                vec!["args[type]"]
+            );
+            // Split exactly as Ansible splits: no trimming.
+            assert_eq!(
+                installed.ids("  acme.tools.widget:\n    name: a\n    features: fast, safe\n"),
+                vec!["args[choice]"]
+            );
+        }
+
+        #[test]
+        fn anything_unknown_stays_silent() {
+            let installed = Installed::new("silent");
+            // Not installed.
+            assert!(installed
+                .ids("  acme.tools.gadget:\n    colour: red\n")
+                .is_empty());
+            assert!(installed
+                .ids("  other.coll.widget:\n    colour: red\n")
+                .is_empty());
+            // Unqualified: which collection it means depends on the play.
+            assert!(installed.ids("  widget:\n    colour: red\n").is_empty());
+            // No collections configured at all, as in every other test.
+            let src = "- name: T\n  acme.tools.widget:\n    colour: red\n";
+            assert!(!lint("roles/r/tasks/main.yml", src)
+                .iter()
+                .any(|(id, _)| id.starts_with("args")));
+        }
     }
 }

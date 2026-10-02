@@ -171,6 +171,13 @@ fn resolve_config(args: &Args) -> Result<Config, String> {
     // for them and a command line not mentioning them is not a request
     // to switch them back off.
     config.extra_checks |= args.extra;
+    // Third-party module specs are read from the collections installed
+    // for this project, lazily: nothing is looked at until a task names
+    // one.
+    let project_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    config.collections = Some(std::sync::Arc::new(
+        alint::ansible::collections::Collections::for_project(project_dir),
+    ));
     let profile = args.profile.as_deref().map(str::parse).transpose()?;
     Ok(config.merge_cli(profile, &args.skip_list, &args.warn_list, &args.enable_list))
 }

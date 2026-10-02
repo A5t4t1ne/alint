@@ -282,6 +282,7 @@ fn lint_source_as(
                 workspace,
                 extra_checks: config.extra_checks,
                 parse_failed,
+                collections: config.collections.as_deref(),
             };
             // `tags: [skip_ansible_lint]` opts a play or task out of
             // every rule that looks at structure. Filtering here rather
@@ -319,6 +320,7 @@ fn lint_source_as(
         workspace,
         extra_checks: config.extra_checks,
         parse_failed,
+        collections: config.collections.as_deref(),
     };
 
     let noqa_map = noqa::parse(content);

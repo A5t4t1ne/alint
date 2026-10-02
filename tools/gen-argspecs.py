@@ -117,10 +117,10 @@ def emit(modules, version):
 //!
 //! Vendoring this table is what lets the `args` rule check module
 //! arguments without alint ever depending on Python at lint time. Only
-//! `ansible.builtin` is covered: a third-party collection's modules are
-//! not in this table and are therefore never checked, which is the safe
-//! failure mode — a module we know nothing about produces no findings
-//! rather than guesses.
+//! `ansible.builtin` is covered here; other collections' modules are read
+//! from the installed collection at lint time instead (see
+//! `crate::ansible::collections`), and a module found in neither produces
+//! no findings rather than guesses.
 
 /// A parameter's declared type. Only the distinctions the `args` rule
 /// acts on are modelled; everything Ansible would coerce freely collapses

@@ -293,6 +293,11 @@ impl<W: Write> Server<W> {
         // where the only question is whether the line is wrong.
         let mut config = config.merge_cli(None, &[], &[], &[]);
         config.extra_checks = true;
+        // A fresh one on every reload, which is also how an editor picks
+        // up a collection upgraded while it was open.
+        config.collections = Some(std::sync::Arc::new(
+            crate::ansible::collections::Collections::for_project(root.clone()),
+        ));
         let rules = active_rules(config.profile, |id, tags| {
             config.extra_checks || config.is_enabled_extra(id, id, tags)
         });
