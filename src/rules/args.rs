@@ -71,7 +71,9 @@ impl Rule for ArgsRule {
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
         let (spec, module) = if let Some(module) = builtin_module(action) {
-            if is_action_plugin(module) {
+            if is_action_plugin(module)
+                || (!ctx.file.extra_checks && passes_through_an_action_plugin(module))
+            {
                 return;
             }
             let Some(spec) = argspecs::spec(module) else {
@@ -247,10 +249,17 @@ fn is_action_plugin(module: &str) -> bool {
 }
 
 /// Kept sorted for `binary_search`; a unit test enforces it.
+///
+/// `service` and `dnf` belong here for the same reason as `package`:
+/// their action plugin hands the task to whichever backend the host uses
+/// (`systemd`, `sysvinit`, `dnf5`, ...), and that backend decides which
+/// parameters are valid — `service: masked: false` is fine on a systemd
+/// host though `service` itself does not document `masked`.
 static ACTION_PLUGIN_MODULES: &[&str] = &[
     "add_host",
     "assert",
     "debug",
+    "dnf",
     "fail",
     "fetch",
     "gather_facts",
@@ -267,6 +276,7 @@ static ACTION_PLUGIN_MODULES: &[&str] = &[
     "raw",
     "reboot",
     "script",
+    "service",
     "set_fact",
     "set_stats",
     "shell",
@@ -274,6 +284,30 @@ static ACTION_PLUGIN_MODULES: &[&str] = &[
     "validate_argument_spec",
     "wait_for_connection",
 ];
+
+/// Modules ansible-lint does not validate either — they too have an
+/// action plugin, and it never reaches their `main()` — but whose action
+/// plugin passes the arguments through to the module itself, so the
+/// documented spec *is* the one that runs and a misspelled parameter is a
+/// real error. Checked under `--extra` only, since upstream never reports
+/// them. The set was measured, not inferred: one task per `ansible.builtin`
+/// module with a bogus parameter, run through ansible-lint, which flagged
+/// 38 of 71 modules — these, plus [`ACTION_PLUGIN_MODULES`], are the rest.
+/// Kept sorted for `binary_search`.
+static PASS_THROUGH_ACTION_PLUGIN_MODULES: &[&str] = &[
+    "assemble",
+    "async_status",
+    "command",
+    "copy",
+    "unarchive",
+    "uri",
+];
+
+fn passes_through_an_action_plugin(module: &str) -> bool {
+    PASS_THROUGH_ACTION_PLUGIN_MODULES
+        .binary_search(&module)
+        .is_ok()
+}
 
 /// `args[missing]`, guarded by everything that could supply a parameter
 /// from outside the task's own mapping.
@@ -310,7 +344,7 @@ fn check_required(
 
 #[cfg(test)]
 mod tests {
-    use crate::rules::testutil::{has_rule, lint_tasks};
+    use crate::rules::testutil::{has_rule, lint_tasks, lint_tasks_with_extras};
 
     fn ids(src: &str) -> Vec<String> {
         lint_tasks(src).into_iter().map(|(id, _)| id).collect()
@@ -345,9 +379,46 @@ mod tests {
         );
     }
 
+    /// The task from a real project: ansible-lint's own id in a `# noqa`
+    /// must silence alint's split variants of it.
+    #[test]
+    fn noqa_args_module_covers_every_args_variant() {
+        let src = "- name: Block\n  block:\n    - name: Make changes\n      ansible.builtin.lineinfile:  # noqa: args[module]\n        path: /etc/x.conf\n        regexp: \"{{ item.regexp }}\"\n        line: \"{{ item.line }}\"\n        loop:\n          - {regexp: a, line: b}\n";
+        assert!(!lint_tasks(src).iter().any(|(id, _)| id.starts_with("args")));
+        // Without it, the misplaced `loop` is reported: it is an argument
+        // of `lineinfile` here, not the task's loop.
+        let bare = src.replace("  # noqa: args[module]", "");
+        assert!(has_rule(&lint_tasks(&bare), "args[unknown]"));
+    }
+
+    /// `service` hands its arguments to the host's service manager;
+    /// `masked` is valid for `systemd`, so it is not reported — not even
+    /// under `--extra`.
+    #[test]
+    fn service_arguments_are_left_to_the_backend() {
+        let src = "- name: T\n  ansible.builtin.service:\n    name: auditd\n    state: started\n    masked: false\n";
+        assert!(!lint_tasks(src).iter().any(|(id, _)| id.starts_with("args")));
+        assert!(!lint_tasks_with_extras(src)
+            .iter()
+            .any(|(id, _)| id.starts_with("args")));
+    }
+
+    /// ansible-lint never validates `copy` (it has an action plugin), but
+    /// the plugin passes arguments straight to the module: a typo is a
+    /// real error, reported under `--extra`.
+    #[test]
+    fn pass_through_action_plugins_are_checked_only_under_extras() {
+        let src = "- name: T\n  ansible.builtin.copy:\n    src: a\n    dest: /b\n    mode: \"0644\"\n    colour: red\n";
+        assert!(!has_rule(&lint_tasks(src), "args[unknown]"));
+        assert!(has_rule(&lint_tasks_with_extras(src), "args[unknown]"));
+    }
+
     #[test]
     fn the_action_plugin_table_is_sorted_for_binary_search() {
         assert!(super::ACTION_PLUGIN_MODULES.windows(2).all(|w| w[0] < w[1]));
+        assert!(super::PASS_THROUGH_ACTION_PLUGIN_MODULES
+            .windows(2)
+            .all(|w| w[0] < w[1]));
     }
 
     /// `package` documents `state` as required, but the action plugin

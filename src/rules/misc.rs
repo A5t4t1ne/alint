@@ -85,9 +85,66 @@ impl Rule for IgnoreErrorsRule {
 
 pub struct PackageLatestRule;
 
+/// ansible-lint's package managers, entry for entry.
+///
+/// Upstream compares them against the module name *as written*, after
+/// dropping only an `ansible.builtin.`/`ansible.legacy.` prefix: a bare
+/// `pacman:` matches, `community.general.pacman:` does not (verified
+/// against ansible-lint). The second spelling is just as unpinned, so it
+/// is reported under `--extra`.
 const PACKAGE_MODULES: &[&str] = &[
-    "apk", "apt", "dnf", "dnf5", "homebrew", "pacman", "package", "pip", "yum", "zypper",
+    "apk",
+    "apt",
+    "bower",
+    "bundler",
+    "dnf",
+    "easy_install",
+    "gem",
+    "homebrew",
+    "jenkins_plugin",
+    "npm",
+    "openbsd_package",
+    "openbsd_pkg",
+    "package",
+    "pacman",
+    "pear",
+    "pip",
+    "pkg5",
+    "pkgutil",
+    "portage",
+    "slackpkg",
+    "sorcery",
+    "swdepot",
+    "win_chocolatey",
+    "yarn",
+    "yum",
+    "zypper",
 ];
+
+/// Package managers upstream's list does not know, reported under
+/// `--extra`.
+const EXTRA_PACKAGE_MODULES: &[&str] = &["dnf5"];
+
+/// Arguments that make `state: latest` deliberate rather than an
+/// unpinned install: an explicit version, or "only upgrade what is
+/// already installed" / "only download" — upstream exempts exactly these.
+const LATEST_EXEMPTING_ARGS: &[&str] = &["version", "update_only", "only_upgrade", "download_only"];
+
+/// The package manager a task invokes, if it is one this rule covers.
+fn package_manager(module: &str, extra: bool) -> Option<&str> {
+    let short = module
+        .strip_prefix("ansible.builtin.")
+        .or_else(|| module.strip_prefix("ansible.legacy."));
+    let name = match short {
+        Some(short) => short,
+        None if !module.contains('.') => module,
+        // Another collection's FQCN, which upstream never matches.
+        None if extra => module.rsplit('.').next()?,
+        None => return None,
+    };
+    (PACKAGE_MODULES.contains(&name) || (extra && EXTRA_PACKAGE_MODULES.contains(&name)))
+        .then_some(name)
+}
 
 impl Rule for PackageLatestRule {
     fn id(&self) -> &'static str {
@@ -108,7 +165,13 @@ impl Rule for PackageLatestRule {
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
-        if !PACKAGE_MODULES.contains(&action.short_module()) {
+        if package_manager(action.module, ctx.file.extra_checks).is_none() {
+            return;
+        }
+        if LATEST_EXEMPTING_ARGS
+            .iter()
+            .any(|name| action.arg(name).is_some_and(Node::py_truthy))
+        {
             return;
         }
         if let Some(state) = action.arg("state") {
@@ -642,7 +705,7 @@ impl Rule for OnlyBuiltinsRule {
 
 #[cfg(test)]
 mod tests {
-    use crate::rules::testutil::{has_rule, lint, lint_tasks};
+    use crate::rules::testutil::{has_rule, lint, lint_tasks, lint_tasks_with_extras};
 
     #[test]
     fn local_action_is_flagged() {
@@ -674,15 +737,38 @@ mod tests {
         assert!(!has_rule(&ok, "package-latest"));
     }
 
+    /// Upstream matches the module name as written: a bare `pacman:` is
+    /// flagged, `community.general.pacman:` is not — so alint reports the
+    /// latter only under `--extra`.
     #[test]
-    fn state_latest_is_flagged_for_third_party_package_managers() {
-        // pacman, zypper, homebrew and apk all ship in community.general,
-        // not ansible.builtin; `short_module()` must still resolve their
-        // FQCN form to match this rule's table.
-        let bad = lint_tasks(
-            "- name: T\n  community.general.pacman:\n    name: nginx\n    state: latest\n",
-        );
-        assert!(has_rule(&bad, "package-latest"));
+    fn third_party_package_managers_by_fqcn_are_extra() {
+        let fqcn = "- name: T\n  community.general.pacman:\n    name: nginx\n    state: latest\n";
+        assert!(!has_rule(&lint_tasks(fqcn), "package-latest"));
+        assert!(has_rule(&lint_tasks_with_extras(fqcn), "package-latest"));
+        let bare = "- name: T\n  pacman:\n    name: nginx\n    state: latest\n";
+        assert!(has_rule(&lint_tasks(bare), "package-latest"));
+    }
+
+    /// From a real project: upgrading only what is installed is the
+    /// point of `latest` there, and upstream exempts it.
+    #[test]
+    fn deliberate_latest_is_not_flagged() {
+        for exempting in [
+            "only_upgrade: true",
+            "update_only: true",
+            "download_only: true",
+            "version: 1.2.3",
+        ] {
+            let src = format!(
+                "- name: T\n  ansible.builtin.apt:\n    name: \"{{{{ pkgs }}}}\"\n    state: latest\n    {exempting}\n"
+            );
+            assert!(
+                !has_rule(&lint_tasks(&src), "package-latest"),
+                "{exempting}"
+            );
+        }
+        let src = "- name: T\n  ansible.builtin.apt:\n    name: x\n    state: latest\n    only_upgrade: false\n";
+        assert!(has_rule(&lint_tasks(src), "package-latest"));
     }
 
     #[test]

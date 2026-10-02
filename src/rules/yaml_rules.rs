@@ -30,8 +30,11 @@ impl Rule for YamlRule {
     }
 
     fn check_file(&self, file: &LintFile, ctx: &mut Ctx) {
-        // yamllint skips a file whose first line is exactly this.
-        if file.content.lines().next().is_some_and(is_disable_file) {
+        // yamllint skips a file whose first line is exactly this, and any
+        // file its config's `ignore:` names.
+        if file.content.lines().next().is_some_and(is_disable_file)
+            || file.yamllint.ignores(file.rel_path)
+        {
             return;
         }
         // Only a file that mentions yamllint can hold a directive; every
@@ -39,13 +42,19 @@ impl Rule for YamlRule {
         let mut directives = file.content.contains("yamllint").then(Directives::default);
 
         let yamllint = file.yamllint;
+        // GitHub Actions workflows key their triggers on `on:`, which YAML
+        // reads as a boolean; ansible-lint drops `truthy` for any file
+        // directly inside `.github/workflows/` for that reason.
+        let in_workflows = file.rel_path.rsplit_once('/').is_some_and(|(dir, _)| {
+            dir == ".github/workflows" || dir.ends_with("/.github/workflows")
+        });
         for warning in file.load_warnings {
             let allowed = match warning.octal_kind {
                 Some(OctalKind::Implicit) => yamllint.forbid_implicit_octal,
                 Some(OctalKind::Explicit) => yamllint.forbid_explicit_octal,
                 // key-duplicates has no off switch (see the doc comment
                 // on `YamllintConfig`); truthy does, via `.yamllint`.
-                None if warning.rule == "yaml[truthy]" => yamllint.truthy,
+                None if warning.rule == "yaml[truthy]" => yamllint.truthy && !in_workflows,
                 None => true,
             };
             if allowed {
@@ -889,6 +898,25 @@ b: 2
         assert_eq!(comment_lines(src), vec![5, 8, 12, 15, 17, 19, 20, 21]);
         let results = lint("roles/r/tasks/main.yml", src);
         assert!(!has_rule(&results, "yaml[trailing-spaces]"));
+    }
+
+    #[test]
+    fn truthy_is_not_reported_in_github_workflows() {
+        let src = "---\non:\n  push:\n";
+        assert!(!has_rule(
+            &lint(".github/workflows/ci.yml", src),
+            "yaml[truthy]"
+        ));
+        assert!(!has_rule(
+            &lint("sub/.github/workflows/ci.yml", src),
+            "yaml[truthy]"
+        ));
+        // Only directly inside it, as upstream checks the parent dir.
+        assert!(has_rule(
+            &lint(".github/workflows/x/ci.yml", src),
+            "yaml[truthy]"
+        ));
+        assert!(has_rule(&lint("ci.yml", src), "yaml[truthy]"));
     }
 
     #[test]

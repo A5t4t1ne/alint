@@ -146,6 +146,16 @@ there:
 #commented_out_default: 1
 ```
 
+A `.yamllint`'s `ignore:` (or `ignore-from-file:`) is honored the same
+way: files it names get no `yaml[*]` findings, as yamllint skips them.
+`truthy` is not reported for files directly in `.github/workflows/`,
+whose `on:` keys YAML would read as booleans — ansible-lint makes the
+same exception.
+
+ansible-lint's own ids work in `# noqa`, `skip_list` and `warn_list` too
+where alint splits one: `args[module]` covers `args[unknown]`,
+`args[choice]`, `args[type]` and `args[missing]`.
+
 ### Autofix
 
 `--fix` repairs findings whose correction is mechanical and unambiguous;
@@ -247,6 +257,10 @@ specific exclude list, rather than the "anything starting with a dot"
 default most directory walkers use. `.github/workflows/*.yml` is the
 case this makes a difference for: it stays in scope, matching upstream's
 own `DEFAULT_KINDS` entry for it.
+
+Besides `*.yml`/`*.yaml`, files named `.yamllint` and `.ansible-lint`
+are linted too (text-level `yaml[*]` checks only), as ansible-lint lints
+them.
 
 ### Severity
 
@@ -426,7 +440,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `risky-file-permissions` | creating modules need `mode`; `create: true` modules included |
 | `deprecated-local-action` | |
 | `ignore-errors` | exempt when `register` is used |
-| `package-latest` | `state: latest` on 10 package managers |
+| `package-latest` | `state: latest` on upstream's 26 package managers, exempt with `version`, `only_upgrade`, `update_only` or `download_only`; another collection's FQCN (`community.general.pacman`) and `dnf5` under `--extra` |
 | `latest` | `git`, `hg` — unpinned checkouts |
 | `partial-become` | play/block `become` inheritance tracked, no false positives |
 | `no-relative-paths` | `../` in copy/template `src` |
@@ -696,10 +710,14 @@ four guards.
 - Profile assignments approximate upstream's; a handful of rules sit in
   slightly different profiles.
 - `args` additionally skips the modules implemented as action plugins
-  (`package`, `template`, `set_fact`, the `include_*` family, ...), the
-  same way upstream does — their documented spec is not the one that
-  runs, so `package: name=htop` is complete despite the docs marking
-  `state` required.
+  (`package`, `service`, `dnf`, `template`, `set_fact`, the `include_*`
+  family, ...), the same way upstream does — their documented spec is
+  not the one that runs: `package: name=htop` is complete despite the
+  docs marking `state` required, and `service: masked: false` is valid on
+  a systemd host. Upstream also skips `copy`, `uri`, `unarchive`,
+  `assemble`, `command` and `async_status` (measured: it validates 38 of
+  the 71 builtin modules); their action plugins pass the arguments
+  straight through, so alint checks those under `--extra`.
 - Vault-encrypted files are skipped silently (upstream needs a vault
   password to do better; we never will at lint time).
 - Most yamllint checks beyond the ones listed above (indentation,
