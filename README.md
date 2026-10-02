@@ -294,13 +294,22 @@ one switch — `alint --extra`, or `extra_checks: true` in
 valid for both tools). **The language server enables them always**: an
 editor session is not being diffed against anything.
 
+What belongs here is what is good practice by Ansible's or YAML's own
+rules but goes unchecked by ansible-lint — never a project *policy*.
+`only-builtins` ("use nothing outside `ansible.builtin`") and
+`empty-string-compare` (a comparison style) are choices a project makes,
+so neither `--extra` nor the language server turns them on; only
+`enable_list` naming them does.
+
 | Under `--extra` | |
 |---|---|
 | `keyword` | play/task keywords against their declared types (`no_log: asdf`) |
+| `fqcn[action]` | unqualified *non*-builtin modules too (`ufw:` → `namespace.collection.ufw`); upstream reports only those its plugin loader resolves |
 | `command-instead-of-module` | nine more commands upstream's table omits — `firewall-cmd`, `apt`, `dnf`, `pip`, `iptables`, … |
 | `no-free-form` | the value form too (`debug: hello`), not just argument lists |
-| `literal-compare`, `empty-string-compare` | `changed_when:`/`failed_when:`/`until:` as well as `when:` |
+| `literal-compare` | `changed_when:`/`failed_when:`/`until:` as well as `when:` (and `empty-string-compare` likewise, once enabled) |
 | file classification | a bare list of task-shaped mappings is treated as a tasks file, wherever it lives |
+| reference following | from a single file: everything Ansible can reach, not only what ansible-lint follows (see above) |
 
 ## Editor integration (LSP)
 
@@ -422,7 +431,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `partial-become` | play/block `become` inheritance tracked, no false positives |
 | `no-relative-paths` | `../` in copy/template `src` |
 | `literal-compare` | `when: x == true` |
-| `empty-string-compare` | **opt-in**, as upstream — `when: x == ""` |
+| `empty-string-compare` | **opt-in**, as upstream (`enable_list` only, not `--extra`) — `when: x == ""` |
 | `no-jinja-when` | `{{ }}` inside `when` |
 | `key-order` | `task`, `play` — `name` first |
 | `no-handler` | `when:` testing only a change (`.changed`, `is changed`, `\|changed`, `['changed']`) outside a handlers file |
@@ -433,7 +442,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `keyword` | **opt-in** — `type`: play/task keywords (`no_log`, `check_mode`, `retries`…) against their declared types |
 | `galaxy` | `tags`, `tags-format`, `tags-length`, `tags-count`, `no-changelog`, `version-missing`, `no-runtime`, `no-repository`, `no-license`, `invalid-dependency-version` — a collection's `galaxy.yml` |
 | `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
-| `only-builtins` | **opt-in** — restrict actions to `ansible.builtin`/`ansible.legacy` |
+| `only-builtins` | **opt-in**, as upstream (`enable_list` only, not `--extra`) — restrict actions to `ansible.builtin`/`ansible.legacy` |
 
 Plus `load-failure` for unreadable/unparseable files.
 
@@ -532,8 +541,8 @@ task keywords sit alongside the module rather than within it, so they are
 invisible to it — `no_log: asdf` is a hard runtime failure that `args`
 never sees. `keyword[type]` closes that gap.
 
-It is **opt-in on the command line** (`--enable-list keyword`, or
-`enable_list: [keyword]` in `.ansible-lint`) because it is the one rule
+It is **opt-in on the command line** (`--extra`, `--enable-list keyword`,
+or `enable_list: [keyword]` in `.ansible-lint`) because it is the one rule
 here with no ansible-lint counterpart, and a default run that reports
 something upstream cannot report under any configuration is a run you
 can no longer diff against the reference implementation. **The language

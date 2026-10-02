@@ -303,7 +303,7 @@ fn active_rule_selection_is_respected_when_fixing() {
         profile: Some(alint::config::Profile::Min),
         ..Config::default()
     };
-    let rules = active_rules(config.profile, |_, _| false);
+    let rules = active_rules(config.profile, false, |_, _| false);
     let src = "- name: Install   \n  apt:\n    name: nginx";
     assert!(fix_source(PATH, src, &config, &rules).is_none());
 }

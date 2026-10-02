@@ -56,6 +56,12 @@ impl Rule for KeywordRule {
         None
     }
 
+    /// A keyword's type is Ansible's own declaration, not a matter of
+    /// taste — exactly what `--extra` is for.
+    fn in_extras(&self) -> bool {
+        true
+    }
+
     fn tags(&self) -> &'static [&'static str] {
         &["syntax"]
     }

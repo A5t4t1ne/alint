@@ -46,11 +46,11 @@ fn run(args: Args) -> Result<ExitCode, String> {
             .map_err(|e| format!("cannot configure thread pool: {e}"))?;
     }
 
-    // `--extra` turns on the opt-in rules as a group, which is the whole
-    // point of it: the checks with no ansible-lint counterpart are
-    // exactly the ones a default run withholds.
-    let rules = active_rules(config.profile, |id, tags| {
-        config.extra_checks || config.is_enabled_extra(id, id, tags)
+    // `--extra` turns on the opt-in rules that check against Ansible's
+    // own rules (see `Rule::in_extras`); policy rules such as
+    // `only-builtins` still need `enable_list`.
+    let rules = active_rules(config.profile, config.extra_checks, |id, tags| {
+        config.is_enabled_extra(id, id, tags)
     });
 
     let paths = if args.paths.is_empty() {

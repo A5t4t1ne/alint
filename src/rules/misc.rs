@@ -860,7 +860,7 @@ mod tests {
         // profile/enable_list; confirm the rule is excluded there without
         // an explicit enable.
         use crate::rules::active_rules;
-        let rules = active_rules(None, |_, _| false);
+        let rules = active_rules(None, false, |_, _| false);
         assert!(!rules.iter().any(|r| r.id() == "only-builtins"));
     }
 }
