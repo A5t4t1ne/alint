@@ -140,6 +140,10 @@ pub struct YamllintConfig {
     /// not touch it — so `true` is the right default both with and
     /// without a project `.yamllint`.
     pub truthy: bool,
+    /// yamllint's own `ignore:`/`ignore-from-file:` — files yamllint
+    /// does not check at all, so no `yaml[*]` finding is reported for
+    /// them (ansible-lint runs yamllint, which honors this).
+    pub ignore: Option<YamllintIgnore>,
 }
 
 /// yamllint's `comments` rule.
@@ -202,7 +206,57 @@ impl Default for YamllintConfig {
             empty_lines: Some(EmptyLines::default()),
             comments: Some(Comments::default()),
             truthy: true,
+            ignore: None,
         }
+    }
+}
+
+impl YamllintConfig {
+    /// Whether yamllint's `ignore:` excludes the file at `rel_path`.
+    pub fn ignores(&self, rel_path: &str) -> bool {
+        self.ignore
+            .as_ref()
+            .is_some_and(|ignore| ignore.matches(Path::new(rel_path)))
+    }
+}
+
+/// yamllint's ignore patterns, with the directory they are relative to.
+#[derive(Debug, Clone)]
+pub struct YamllintIgnore {
+    matcher: ignore::gitignore::Gitignore,
+    /// The config's directory, absolute, for paths given absolutely.
+    root: Option<PathBuf>,
+}
+
+impl YamllintIgnore {
+    fn matches(&self, path: &Path) -> bool {
+        // The matcher only takes paths under its root (it panics on
+        // anything else), so an absolute path is made relative to the
+        // config's directory first, and one outside it keeps just its
+        // components — a slash-free pattern like `vault.yml` still
+        // matches it by name, as yamllint's would.
+        let relative: PathBuf = if path.has_root() {
+            match self
+                .root
+                .as_deref()
+                .and_then(|root| path.strip_prefix(root).ok())
+            {
+                Some(inside) => inside.to_path_buf(),
+                None => path
+                    .components()
+                    .filter(|part| matches!(part, std::path::Component::Normal(_)))
+                    .collect(),
+            }
+        } else {
+            path.components()
+                .filter(|part| matches!(part, std::path::Component::Normal(_)))
+                .collect()
+        };
+        !relative.as_os_str().is_empty()
+            && self
+                .matcher
+                .matched_path_or_any_parents(&relative, false)
+                .is_ignore()
     }
 }
 
@@ -211,6 +265,12 @@ impl Default for YamllintConfig {
 /// variants) or a rule tag. Shared by `skip_list`/`warn_list`/
 /// `enable_list` matching here and by `# noqa` comment matching in
 /// [`crate::noqa`], so the two suppression mechanisms agree on syntax.
+///
+/// ansible-lint's own ids are honored where alint splits one of them:
+/// upstream's single `args[module]` is alint's `args[unknown]`,
+/// `args[choice]`, `args[type]` and `args[missing]`, so a `# noqa:
+/// args[module]` or `skip_list: [args[module]]` written for ansible-lint
+/// covers all four here too.
 pub fn id_matches(pattern: &str, full_id: &str, base_id: &str, tags: &[&str]) -> bool {
     pattern == full_id
         || pattern == base_id
@@ -218,6 +278,7 @@ pub fn id_matches(pattern: &str, full_id: &str, base_id: &str, tags: &[&str]) ->
             .strip_prefix(pattern)
             .is_some_and(|rest| rest.starts_with('['))
         || tags.contains(&pattern)
+        || (pattern == "args[module]" && base_id == "args")
 }
 
 impl Config {
@@ -380,6 +441,7 @@ pub fn load_yamllint(path: &Path) -> Result<YamllintConfig, ConfigError> {
         config.forbid_explicit_octal = false;
     }
 
+    config.ignore = yamllint_ignore(root, path);
     let Some(rules) = root.get("rules").and_then(Node::as_map) else {
         return Ok(config);
     };
@@ -403,6 +465,42 @@ pub fn load_yamllint(path: &Path) -> Result<YamllintConfig, ConfigError> {
         }
     }
     Ok(config)
+}
+
+/// yamllint's `ignore` (patterns as one multi-line string or a list) or
+/// `ignore-from-file` (one file name or a list, each holding patterns),
+/// as gitignore patterns. Files are matched relative to the directory the
+/// config sits in, which is the project root alint reads it from.
+fn yamllint_ignore(root: &Node, config_path: &Path) -> Option<YamllintIgnore> {
+    let base = config_path.parent().unwrap_or_else(|| Path::new("."));
+    let strings = |node: &Node| -> Vec<String> {
+        match &node.value {
+            Value::Str(text) => vec![text.clone()],
+            Value::Seq(items) => items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let texts: Vec<String> = match root.get("ignore") {
+        Some(ignore) => strings(ignore),
+        None => strings(root.get("ignore-from-file")?)
+            .iter()
+            .filter_map(|file| std::fs::read_to_string(base.join(file)).ok())
+            .collect(),
+    };
+    let lines: Vec<&str> = texts.iter().flat_map(|text| text.lines()).collect();
+    // Patterns are matched against paths relative to `base`; giving the
+    // builder an empty root keeps it from stripping anything itself.
+    let mut builder = ignore::gitignore::GitignoreBuilder::new("");
+    for line in &lines {
+        let _ = builder.add_line(None, line);
+    }
+    Some(YamllintIgnore {
+        matcher: builder.build().ok()?,
+        root: std::fs::canonicalize(base).ok(),
+    })
 }
 
 /// Apply a yamllint rule value (`false`/`disable`, `true`/`enable`, or a
@@ -556,6 +654,30 @@ mod tests {
         assert!(config.is_skipped("risky-shell-pipe", "risky-shell-pipe", &["risk"]));
         // "name" must not match "names[x]" by accident.
         assert!(!config.is_skipped("names[x]", "names", &[]));
+    }
+
+    /// yamllint's `ignore:`, as a list or a multi-line string; absolute
+    /// paths outside the config's directory must not panic.
+    #[test]
+    fn yamllint_ignore_patterns_are_honored() {
+        let dir = std::env::temp_dir().join(format!("alint-yl-ignore-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".yamllint");
+        for config in [
+            "extends: default\nignore:\n  - vault.yml\n  - /generated/\n",
+            "extends: default\nignore: |\n  vault.yml\n  /generated/\n",
+        ] {
+            std::fs::write(&path, config).unwrap();
+            let loaded = load_yamllint(&path).unwrap();
+            assert!(loaded.ignores("inventory/group_vars/all/vault.yml"));
+            assert!(loaded.ignores("vault.yml"));
+            assert!(loaded.ignores("generated/x.yml"));
+            assert!(!loaded.ignores("sub/generated/x.yml"));
+            assert!(!loaded.ignores("site.yml"));
+            assert!(loaded.ignores("/somewhere/else/vault.yml"));
+            assert!(!loaded.ignores("/somewhere/else/site.yml"));
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

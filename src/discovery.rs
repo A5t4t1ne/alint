@@ -227,11 +227,17 @@ fn is_always_excluded(name: &std::ffi::OsStr) -> bool {
     ALWAYS_EXCLUDED.iter().any(|excluded| name == *excluded)
 }
 
+/// Whether a walked file is YAML to lint: a `.yml`/`.yaml` file, or one
+/// of the two YAML config files ansible-lint lints too even though they
+/// have no extension (`DEFAULT_KINDS`: `**/{.ansible-lint,.yamllint}`).
+/// Only the text-level `yaml[*]` checks apply to those.
 fn has_yaml_extension(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|e| e.to_str()),
         Some("yml") | Some("yaml")
-    )
+    ) || path
+        .file_name()
+        .is_some_and(|name| name == ".yamllint" || name == ".ansible-lint")
 }
 
 /// Normalize a path for display and exclude matching: strip a leading
@@ -1191,6 +1197,27 @@ mod tests {
     /// walking a repository's own object store is desirable: it is large,
     /// its contents are not YAML in any meaningful sense, and a `.yml`
     /// blob living inside a loose git object would be pure noise.
+    /// ansible-lint lints its own and yamllint's config files as YAML.
+    #[test]
+    fn yaml_config_files_without_an_extension_are_linted() {
+        let project = Project::new("config-files");
+        project
+            .write(".yamllint", "extends: default\n")
+            .write("sub/.ansible-lint", "skip_list: []\n")
+            .write("sub/.yamllint.bak", "x\n")
+            .write("site.yml", "---\n");
+        let candidates = discover(std::slice::from_ref(&project.dir), &[], false);
+        let mut names: Vec<String> = candidates
+            .iter()
+            .map(|c| {
+                let rel = c.path.strip_prefix(&project.dir).unwrap();
+                rel.to_string_lossy().into_owned()
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, vec![".yamllint", "site.yml", "sub/.ansible-lint"]);
+    }
+
     #[test]
     fn dot_git_is_never_walked() {
         let project = Project::new("dot-git");
