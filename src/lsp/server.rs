@@ -298,8 +298,8 @@ impl<W: Write> Server<W> {
         config.collections = Some(std::sync::Arc::new(
             crate::ansible::collections::Collections::for_project(root.clone()),
         ));
-        let rules = active_rules(config.profile, |id, tags| {
-            config.extra_checks || config.is_enabled_extra(id, id, tags)
+        let rules = active_rules(config.profile, config.extra_checks, |id, tags| {
+            config.is_enabled_extra(id, id, tags)
         });
         self.config = config;
         self.rules = rules;

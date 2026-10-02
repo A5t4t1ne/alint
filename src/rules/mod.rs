@@ -139,9 +139,23 @@ pub trait Rule: Sync {
     fn description(&self) -> &'static str;
 
     /// Weakest profile that includes this rule. `None` marks an opt-in
-    /// rule, enabled only through `enable_list`.
+    /// rule, enabled through `enable_list` — or by `--extra`, when
+    /// [`Rule::in_extras`] says so.
     fn profile(&self) -> Option<Profile> {
         Some(Profile::Basic)
+    }
+
+    /// Whether `--extra` turns this opt-in rule on.
+    ///
+    /// `--extra` is for checks that are good practice by Ansible's or
+    /// YAML's own rules but that ansible-lint does not make — a keyword
+    /// holding the wrong type, say. It is not for project *policies*:
+    /// `only-builtins` ("use nothing outside ansible.builtin") or a
+    /// house style like `empty-string-compare` are choices a project
+    /// makes, so those stay off until its `enable_list` names them, even
+    /// under `--extra` and in the editor.
+    fn in_extras(&self) -> bool {
+        false
     }
 
     fn tags(&self) -> &'static [&'static str] {
@@ -198,9 +212,11 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &meta::MetaRuntimeRule,
 ];
 
-/// Rules active under the given profile/enable_list selection.
+/// Rules active under the given profile/enable_list selection, plus the
+/// opt-in rules `--extra` covers when `extra_checks` is set.
 pub fn active_rules(
     profile: Option<Profile>,
+    extra_checks: bool,
     is_enabled_extra: impl Fn(&str, &[&str]) -> bool,
 ) -> Vec<&'static dyn Rule> {
     REGISTRY
@@ -214,7 +230,9 @@ pub fn active_rules(
                 // Opt-in rules need an explicit enable.
                 (_, None) => false,
             };
-            by_profile || is_enabled_extra(rule.id(), rule.tags())
+            by_profile
+                || (extra_checks && rule.in_extras())
+                || is_enabled_extra(rule.id(), rule.tags())
         })
         .collect()
 }

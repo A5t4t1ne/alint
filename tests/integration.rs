@@ -13,7 +13,7 @@ fn demo_dir() -> PathBuf {
 }
 
 fn lint_demo(config: &Config) -> alint::runner::Summary {
-    let rules = active_rules(config.profile, |id, tags| {
+    let rules = active_rules(config.profile, config.extra_checks, |id, tags| {
         config.is_enabled_extra(id, id, tags)
     });
     let candidates = discover(&[demo_dir()], &config.exclude_paths, false);
@@ -110,7 +110,7 @@ fn exclude_paths_prunes_files() {
         ..Config::default()
     };
     // Discover manually: candidate count differs from lint_demo's assert.
-    let rules = active_rules(config.profile, |_, _| false);
+    let rules = active_rules(config.profile, false, |_, _| false);
     let candidates = discover(&[PathBuf::from("demo")], &config.exclude_paths, false);
     // Depending on CWD the rel path may not start with demo/; only check
     // when it does (cargo test runs from the manifest dir, so it does).
@@ -155,7 +155,7 @@ fn collection_layout_checks_read_the_directory() {
     std::fs::write(dir.join("galaxy.yml"), manifest).unwrap();
 
     let config = Config::default();
-    let rules = active_rules(None, |_, _| false);
+    let rules = active_rules(None, false, |_, _| false);
     let hit = |summary: &alint::runner::Summary, id: &str| {
         summary.violations.iter().any(|v| v.rule == id)
     };
@@ -209,28 +209,47 @@ fn rules_of(summary: &alint::runner::Summary) -> Vec<&str> {
 #[test]
 fn the_only_upstream_less_rule_is_opt_in() {
     let default_config = Config::default().merge_cli(None, &[], &[], &[]);
-    let default_rules = active_rules(default_config.profile, |id, tags| {
-        default_config.is_enabled_extra(id, id, tags)
-    });
+    let default_rules = active_rules(
+        default_config.profile,
+        default_config.extra_checks,
+        |id, tags| default_config.is_enabled_extra(id, id, tags),
+    );
     assert!(
         !default_rules.iter().any(|rule| rule.id() == "keyword"),
         "`keyword` has no ansible-lint equivalent and must stay opt-in"
     );
 
-    // `--extra` turns on the opt-in rules as a group.
+    // `--extra` turns on the opt-in rules that check Ansible's own rules.
     let extras = Config {
         extra_checks: true,
         ..Config::default()
     }
     .merge_cli(None, &[], &[], &[]);
-    let extra_rules = active_rules(extras.profile, |id, tags| {
-        extras.extra_checks || extras.is_enabled_extra(id, id, tags)
+    let extra_rules = active_rules(extras.profile, extras.extra_checks, |id, tags| {
+        extras.is_enabled_extra(id, id, tags)
     });
     assert!(extra_rules.iter().any(|rule| rule.id() == "keyword"));
+    // Project policies are not among them: `--extra` must not start
+    // demanding builtins-only or a comparison style nobody chose.
+    for policy in ["only-builtins", "empty-string-compare"] {
+        assert!(
+            !extra_rules.iter().any(|rule| rule.id() == policy),
+            "`{policy}` is a project choice; only enable_list may turn it on"
+        );
+    }
+    let chosen = Config {
+        extra_checks: true,
+        ..Config::default()
+    }
+    .merge_cli(None, &[], &[], &["only-builtins".to_string()]);
+    let chosen_rules = active_rules(chosen.profile, chosen.extra_checks, |id, tags| {
+        chosen.is_enabled_extra(id, id, tags)
+    });
+    assert!(chosen_rules.iter().any(|rule| rule.id() == "only-builtins"));
 
     // ...and so does asking for it by name.
     let enabled = Config::default().merge_cli(None, &[], &[], &["keyword".to_string()]);
-    let enabled_rules = active_rules(enabled.profile, |id, tags| {
+    let enabled_rules = active_rules(enabled.profile, enabled.extra_checks, |id, tags| {
         enabled.is_enabled_extra(id, id, tags)
     });
     assert!(enabled_rules.iter().any(|rule| rule.id() == "keyword"));
@@ -248,16 +267,18 @@ fn the_only_upstream_less_rule_is_opt_in() {
 #[test]
 fn upstream_opt_in_rules_are_opt_in() {
     let default_config = Config::default().merge_cli(None, &[], &[], &[]);
-    let default_rules = active_rules(default_config.profile, |id, tags| {
-        default_config.is_enabled_extra(id, id, tags)
-    });
+    let default_rules = active_rules(
+        default_config.profile,
+        default_config.extra_checks,
+        |id, tags| default_config.is_enabled_extra(id, id, tags),
+    );
     let src = "- name: T\n  ansible.builtin.ping:\n  when: x == \"\"\n";
     let path = "roles/r/tasks/main.yml";
     assert!(lint_source(path, src, &default_config, &default_rules).is_empty());
 
     let enabled =
         Config::default().merge_cli(None, &[], &[], &["empty-string-compare".to_string()]);
-    let enabled_rules = active_rules(enabled.profile, |id, tags| {
+    let enabled_rules = active_rules(enabled.profile, enabled.extra_checks, |id, tags| {
         enabled.is_enabled_extra(id, id, tags)
     });
     assert!(lint_source(path, src, &enabled, &enabled_rules)
@@ -272,7 +293,7 @@ fn upstream_opt_in_rules_are_opt_in() {
 #[test]
 fn argument_findings_are_warnings_under_the_default_config() {
     let config = Config::default().merge_cli(None, &[], &[], &[]);
-    let rules = active_rules(config.profile, |id, tags| {
+    let rules = active_rules(config.profile, config.extra_checks, |id, tags| {
         config.is_enabled_extra(id, id, tags)
     });
     let out = lint_source(
