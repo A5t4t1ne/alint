@@ -429,7 +429,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `run-once` | `run_once` combined with `strategy: free` |
 | `jinja` | `spacing` — `{{var}}` vs `{{ var }}` |
 | `var-naming` | `pattern`, `no-keyword` (Python keywords), `no-reserved` (play/task keywords and Jinja globals), `read-only` (inventory/loop/play context), `no-role-prefix` — vars files, play/task vars, `roles:` entries, `set_fact`, `register` |
-| `args` | `unknown`, `choice`, `type`, `missing` — checked against a vendored `ansible.builtin` argument-spec table |
+| `args` | `unknown`, `choice`, `type`, `missing` — `ansible.builtin` from a vendored spec table, other collections from what is installed |
 | `keyword` | **opt-in** — `type`: play/task keywords (`no_log`, `check_mode`, `retries`…) against their declared types |
 | `galaxy` | `tags`, `tags-format`, `tags-length`, `tags-count`, `no-changelog`, `version-missing`, `no-runtime`, `no-repository`, `no-license`, `invalid-dependency-version` — a collection's `galaxy.yml` |
 | `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
@@ -451,11 +451,46 @@ ansible-core and **committed**, so linting still needs no Python:
 python3 tools/gen-argspecs.py > src/ansible/argspecs.rs   # dev-time only
 ```
 
-Only `ansible.builtin` is covered. A module from any other collection is
-not in the table and is therefore **never checked** — that is the
-deliberate failure mode: a module alint knows nothing about produces no
-findings rather than guesses. A third-party FQCN whose last segment
-happens to match a builtin (`some.other.service`) is rejected too.
+That table covers `ansible.builtin`. A module from **any other
+collection**, named by its FQCN (`community.general.ufw`), is checked
+against that collection **as installed on this machine** — the same
+source ansible-lint's own `args` rule uses, found the same way Ansible
+finds it, and without running Python:
+
+- **Where:** the project's `collections/`, then `ANSIBLE_COLLECTIONS_PATH`
+  (or `collections_path` from `ansible.cfg`, or Ansible's default
+  `~/.ansible/collections:/usr/share/ansible/collections`), then the
+  `site-packages` of the Python that `ansible-lint`/`ansible` run on —
+  read from those scripts' `#!` line, which is where the `ansible`
+  package installs its collections. A project that *is* a collection
+  (`galaxy.yml` in the working directory) resolves its own modules too,
+  and `meta/runtime.yml` redirects are followed.
+- **What:** the module's `DOCUMENTATION` block, with the doc fragments it
+  extends merged in exactly as `ansible-doc` merges them. ansible-lint
+  instead imports the module and runs its `main()` — which executes
+  third-party code, and merely importing some modules writes log files
+  into the working directory. Measured across every module installed on
+  the development machine, the documentation and the spec the code really
+  builds agree for 99.8% of modules (7,459 of 7,476); the few exceptions
+  are collections whose docs mark a parameter required that the code
+  does not, which can produce a false `args[missing]`.
+- **Not checked:** the conditional parts of a spec (`required_if`,
+  `required_one_of`, `required_together`), which exist only as code. And
+  anything alint cannot resolve stays silent, as for builtins: a module
+  that is not installed, an unqualified name (which collection it means
+  depends on the play's `collections:`), a module with no `main()` (an
+  action plugin or a PowerShell module's stub; ansible-lint skips those
+  too). A doc fragment that cannot be found leaves the module's other
+  checks on but turns off `args[unknown]` for it, since some of its
+  options are then unknown.
+- **Cost:** nothing is read until a task names a third-party module, and
+  each module is read once per run — 0.15 ms median, 1.9 ms at the 99th
+  percentile. There is deliberately **no cache file**: checking that a
+  cached spec is still current costs about as much as reading the module
+  again, so a cache would add state on disk to save a few milliseconds.
+
+A third-party FQCN whose last segment happens to match a builtin
+(`some.other.service`) is never checked against the builtin's spec.
 
 The checks are deliberately asymmetric, because Ansible coerces arguments
 far more freely than its documented types suggest and a naive check flags
@@ -473,7 +508,11 @@ working playbooks:
   unquoted `yes` to a boolean before alint sees it, so `apt: upgrade:
   yes` arrives as a bool while the spec lists the *string* `"yes"`;
   comparing those would flag valid input. The misspellings worth catching
-  are strings anyway.
+  are strings anyway. Ansible's own leniencies are mirrored: a list
+  parameter's string is split on commas (untrimmed, as Ansible splits it)
+  and each element checked, and `"True"`/`"False"` count as the one
+  boolean-like spelling among the choices (`"True"` against `[true,
+  false]` is fine).
 - **Templated values are skipped entirely** — `state: "{{ desired }}"`
   has no knowable type or content.
 - **`args[missing]` stands down** whenever a parameter could arrive from
@@ -638,11 +677,13 @@ four guards.
   (`roles/<name>/...`). Upstream additionally checks that the directory
   really holds a role; alint does not stat the filesystem for this, so a
   non-role directory called `roles/something/` would be treated as one.
-- `args` covers upstream's `args[module]` for `ansible.builtin` only, and
-  splits it into four variants (`unknown`, `choice`, `type`, `missing`)
-  so each can be skipped independently. Upstream validates against every
-  installed collection by loading ansible-core at runtime; alint uses a
-  committed table and stays silent on modules it does not have.
+- `args` splits upstream's `args[module]` into four variants (`unknown`,
+  `choice`, `type`, `missing`) so each can be skipped independently, and
+  reports every problem in a task where upstream reports only the first
+  (Ansible stops validating at the first error). Upstream reports nothing
+  for a task whose first error is a type or choice error on a templated
+  value, even if the task also has an unknown or missing parameter;
+  alint still reports those, since Ansible would reject the task.
 - Profile assignments approximate upstream's; a handful of rules sit in
   slightly different profiles.
 - `args` additionally skips the modules implemented as action plugins
@@ -701,9 +742,11 @@ Worth knowing before you rely on it:
   different house style has to skip the rule outright. (Supporting it
   means either taking a regex dependency or accepting a restricted
   pattern subset — alint has no regex engine by design.)
-- **`args` covers `ansible.builtin` only**, from a table generated at
-  ansible-core 2.21.2. Other collections are never checked, and nothing
-  currently detects that the table has gone stale.
+- **`args`' builtin table is generated** at ansible-core 2.21.2, and
+  nothing currently detects that it has gone stale. Third-party modules
+  are only checked when named by FQCN, and only as far as their
+  documentation describes them (see [Module argument
+  checking](#module-argument-checking-args)).
 - **`meta-runtime`'s supported-version list ages.** It names
   ansible-core branches literally, so it goes stale the moment upstream
   retires one. `supported_ansible_also` is the escape hatch until the

@@ -453,6 +453,7 @@ fn handler_items(rel_path: &str, content: &str) -> Vec<Item> {
             parse_failed: false,
             role: role_of(rel_path),
             workspace: Workspace::default(),
+            collections: None,
         };
         for task in tasks(&file) {
             if !task.is_handler {

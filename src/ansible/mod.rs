@@ -2,6 +2,7 @@
 //! play/task extraction and static vocabulary (keywords, builtin modules).
 
 pub mod argspecs;
+pub mod collections;
 pub mod file;
 pub mod keyword_types;
 pub mod keywords;

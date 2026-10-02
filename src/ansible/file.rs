@@ -63,6 +63,10 @@ pub struct LintFile<'a> {
     /// need to know where a scalar starts and ends do not, and on a file
     /// that is not YAML they would be reading someone else's syntax.
     pub parse_failed: bool,
+    /// Installed collections, for checking third-party module arguments;
+    /// `None` where none should be consulted. See
+    /// [`crate::config::Config::collections`].
+    pub collections: Option<&'a crate::ansible::collections::Collections>,
 }
 
 /// Filesystem context for the handful of checks that must ask about
