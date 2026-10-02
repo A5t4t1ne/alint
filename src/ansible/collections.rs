@@ -467,14 +467,34 @@ fn python_site_dirs() -> Vec<PathBuf> {
         // `<prefix>/bin/python3` — a virtualenv's python is a symlink to
         // the system one, so this is deliberately not canonicalized.
         if let Some(prefix) = interpreter.parent().and_then(Path::parent) {
-            if !prefixes.iter().any(|known| known == prefix) {
-                prefixes.push(prefix.to_path_buf());
-            }
+            prefixes.push(prefix.to_path_buf());
         }
     }
+    // An activated environment whose `bin/` is not on `PATH` (some editors
+    // and IDEs set the variable only) — after the scripts' own
+    // interpreters, which are what ansible-lint itself runs on.
+    for variable in ["VIRTUAL_ENV", "CONDA_PREFIX"] {
+        if let Some(prefix) = std::env::var_os(variable).filter(|v| !v.is_empty()) {
+            prefixes.push(PathBuf::from(prefix));
+        }
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    site_dirs(&prefixes, home.as_deref())
+}
 
+/// The `site-packages`/`dist-packages` directories that exist for the
+/// given Python installation prefixes, then the user site directories
+/// under `home`: Linux's `~/.local/lib/python3.X/site-packages` and
+/// macOS's `~/Library/Python/3.X/lib/python/site-packages` (where
+/// `pip install --user` puts packages for python.org's Python).
+fn site_dirs(prefixes: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    for prefix in &prefixes {
+    let mut seen_prefixes: Vec<&PathBuf> = Vec::new();
+    for prefix in prefixes {
+        if seen_prefixes.contains(&prefix) {
+            continue;
+        }
+        seen_prefixes.push(prefix);
         for lib in ["lib", "lib64"] {
             for version in python_version_dirs(&prefix.join(lib)) {
                 dirs.push(version.join("site-packages"));
@@ -486,9 +506,27 @@ fn python_site_dirs() -> Vec<PathBuf> {
             dirs.push(version.join("dist-packages"));
         }
     }
-    if let Ok(home) = std::env::var("HOME") {
-        for version in python_version_dirs(&Path::new(&home).join(".local/lib")) {
+    if let Some(home) = home {
+        for version in python_version_dirs(&home.join(".local/lib")) {
             dirs.push(version.join("site-packages"));
+        }
+        if let Ok(entries) = std::fs::read_dir(home.join("Library/Python")) {
+            let mut versions: Vec<PathBuf> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.starts_with("3."))
+                })
+                .collect();
+            versions.sort();
+            versions.reverse();
+            dirs.extend(
+                versions
+                    .into_iter()
+                    .map(|version| version.join("lib/python/site-packages")),
+            );
         }
     }
     dirs.retain(|dir| dir.is_dir());
@@ -526,15 +564,59 @@ fn which(program: &str) -> Option<PathBuf> {
 fn shebang_interpreter(script: &Path) -> Option<PathBuf> {
     use std::io::{BufRead, BufReader};
     let file = std::fs::File::open(script).ok()?;
+    let mut reader = BufReader::new(file).take(2048);
     let mut first = String::new();
-    BufReader::new(file).take(512).read_line(&mut first).ok()?;
+    reader.read_line(&mut first).ok()?;
     let mut words = first.strip_prefix("#!")?.split_whitespace();
     let program = PathBuf::from(words.next()?);
     if program.file_name().is_some_and(|name| name == "env") {
         let target = words.find(|word| !word.starts_with('-'))?;
         return which(target);
     }
+    // pip (distlib) and uv fall back to a `/bin/sh` wrapper when the
+    // interpreter's path holds a space or is too long for a `#!` line
+    // (127 bytes on Linux, 512 on macOS) — a virtualenv under
+    // `~/My Projects/`, say. The real interpreter is on the next line:
+    //
+    //     #!/bin/sh
+    //     '''exec' "/path with spaces/bin/python" "$0" "$@"
+    //     ' '''
+    if program.file_name().is_some_and(|name| name == "sh") {
+        let mut second = String::new();
+        reader.read_line(&mut second).ok()?;
+        return sh_wrapper_interpreter(&second);
+    }
     Some(program)
+}
+
+/// The interpreter from the `'''exec' <python> "$0" "$@"` line of a
+/// `/bin/sh` script wrapper: double-quoted (distlib, when the path has a
+/// space), single-quoted, or bare (distlib, when it is merely long).
+/// distlib also writes `/usr/bin/env "<python>"` for an env-based
+/// interpreter, which is resolved through `PATH` like a plain `env`.
+fn sh_wrapper_interpreter(line: &str) -> Option<PathBuf> {
+    let rest = line.trim_start().strip_prefix("'''exec' ")?.trim_start();
+    let (word, rest) = take_shell_word(rest)?;
+    if Path::new(&word)
+        .file_name()
+        .is_some_and(|name| name == "env")
+    {
+        let (target, _) = take_shell_word(rest.trim_start())?;
+        return which(&target).or_else(|| Some(PathBuf::from(target)));
+    }
+    Some(PathBuf::from(word))
+}
+
+/// One shell word: a `"…"` or `'…'` quoted string, or a bare run of
+/// non-space characters. Returns it and the text after it.
+fn take_shell_word(text: &str) -> Option<(String, &str)> {
+    let quote = text.chars().next()?;
+    if quote == '"' || quote == '\'' {
+        let end = text[1..].find(quote)? + 1;
+        return Some((text[1..end].to_string(), &text[end + 1..]));
+    }
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    (end > 0).then(|| (text[..end].to_string(), &text[end..]))
 }
 
 /// `(namespace, name)` of the collection whose root is `dir`, from its
@@ -1030,6 +1112,93 @@ mod tests {
         assert!(!has_main("DOCUMENTATION = ''\n    def main(self):\n"));
         assert!(!has_main("def mainly():\n"));
         assert!(!has_main("maintainer = 'x'\n"));
+    }
+
+    /// The scripts pip and uv write, in each of their shapes.
+    #[test]
+    fn the_interpreter_is_read_from_every_script_shape() {
+        let tree = Tree::new("shebangs");
+        let read = |name: &str, script: &str| {
+            tree.write(name, script);
+            shebang_interpreter(&tree.0.join(name))
+        };
+        assert_eq!(
+            read("plain", "#!/opt/venv/bin/python3\nimport sys\n"),
+            Some(PathBuf::from("/opt/venv/bin/python3"))
+        );
+        // distlib's wrapper for a path with a space: double-quoted.
+        assert_eq!(
+            read(
+                "spaced",
+                "#!/bin/sh\n'''exec' \"/home/me/My Projects/venv/bin/python\" \"$0\" \"$@\"\n' '''\n"
+            ),
+            Some(PathBuf::from("/home/me/My Projects/venv/bin/python"))
+        );
+        // Single-quoted, as uv writes it.
+        assert_eq!(
+            read(
+                "single",
+                "#!/bin/sh\n'''exec' '/home/me/My Projects/venv/bin/python' \"$0\" \"$@\"\n' '''\n"
+            ),
+            Some(PathBuf::from("/home/me/My Projects/venv/bin/python"))
+        );
+        // distlib's wrapper for a path that is merely too long: bare.
+        let long = format!("/very/{}/bin/python", "deep/".repeat(30));
+        assert_eq!(
+            read(
+                "long",
+                &format!("#!/bin/sh\n'''exec' {long} \"$0\" \"$@\"\n' '''\n")
+            ),
+            Some(PathBuf::from(&long))
+        );
+        // An ordinary shell script is not a Python wrapper.
+        assert_eq!(read("shell", "#!/bin/sh\necho hello\n"), None);
+    }
+
+    /// From a script in a virtualenv under a directory with a space all
+    /// the way to that virtualenv's `site-packages`, plus both user site
+    /// layouts — Linux's and macOS's — under a home directory.
+    #[test]
+    fn site_packages_are_found_for_spaced_venvs_and_user_sites() {
+        let tree = Tree::new("site dirs");
+        let venv = tree.0.join("My Projects/venv");
+        tree.write(
+            "My Projects/venv/bin/ansible-lint",
+            &format!(
+                "#!/bin/sh\n'''exec' \"{}\" \"$0\" \"$@\"\n' '''\n",
+                venv.join("bin/python").display()
+            ),
+        )
+        .write(
+            "My Projects/venv/lib/python3.12/site-packages/ansible/modules/ping.py",
+            "",
+        )
+        .write("home/.local/lib/python3.11/site-packages/x.py", "")
+        .write("home/Library/Python/3.12/lib/python/site-packages/x.py", "");
+
+        let interpreter = shebang_interpreter(&venv.join("bin/ansible-lint")).unwrap();
+        let prefix = interpreter
+            .parent()
+            .and_then(Path::parent)
+            .unwrap()
+            .to_path_buf();
+        assert_eq!(prefix, venv);
+
+        let home = tree.0.join("home");
+        // The same prefix twice (say, from both a script and VIRTUAL_ENV)
+        // is listed once; a prefix that does not exist adds nothing.
+        let dirs = site_dirs(
+            &[prefix.clone(), prefix, tree.0.join("nowhere")],
+            Some(&home),
+        );
+        assert_eq!(
+            dirs,
+            vec![
+                venv.join("lib/python3.12/site-packages"),
+                home.join(".local/lib/python3.11/site-packages"),
+                home.join("Library/Python/3.12/lib/python/site-packages"),
+            ]
+        );
     }
 
     #[test]
