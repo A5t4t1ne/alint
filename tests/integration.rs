@@ -286,13 +286,27 @@ fn upstream_opt_in_rules_are_opt_in() {
         .any(|v| v.rule == "empty-string-compare"));
 }
 
+/// `config` with builtin module specs read from the hand-written fixture
+/// standing in for ansible-core (`tests/fixtures/ansible_core`), so these
+/// tests do not depend on what the machine running them has installed.
+fn with_fixture_core(config: Config) -> Config {
+    let core =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ansible_core/ansible");
+    Config {
+        collections: Some(std::sync::Arc::new(
+            alint::ansible::collections::Collections::in_roots(Vec::new(), Some(core)),
+        )),
+        ..config
+    }
+}
+
 /// `args` is `experimental` upstream, which puts it in the default
 /// `warn_list` — so the same findings appear, but a run carrying only
 /// those still passes. Getting this wrong is the difference between
 /// "same findings" and "fails everyone's CI".
 #[test]
 fn argument_findings_are_warnings_under_the_default_config() {
-    let config = Config::default().merge_cli(None, &[], &[], &[]);
+    let config = with_fixture_core(Config::default()).merge_cli(None, &[], &[], &[]);
     let rules = active_rules(config.profile, config.extra_checks, |id, tags| {
         config.is_enabled_extra(id, id, tags)
     });
@@ -310,7 +324,12 @@ fn argument_findings_are_warnings_under_the_default_config() {
 
     // A project that sets its own `warn_list` drops upstream's default
     // and gets errors instead — again, exactly as ansible-lint does.
-    let strict = Config::default().merge_cli(None, &[], &["yaml[line-length]".to_string()], &[]);
+    let strict = with_fixture_core(Config::default()).merge_cli(
+        None,
+        &[],
+        &["yaml[line-length]".to_string()],
+        &[],
+    );
     let out = lint_source(
         "roles/r/tasks/main.yml",
         "- name: T\n  ansible.builtin.apt:\n    name: nginx\n    asdf: true\n",

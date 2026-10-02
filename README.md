@@ -467,20 +467,21 @@ argument spec: misspelled parameters (`nmae:`), invalid choices
 (`state: presnt`), values that cannot convert to the declared type, and
 missing required parameters.
 
-The specs live in `src/ansible/argspecs.rs` — a table generated from
-ansible-core and **committed**, so linting still needs no Python:
+The specs are read at lint time from what is **installed on this
+machine** — the same source ansible-lint's own `args` rule uses — and
+without running Python: `ansible.builtin` modules from the installed
+ansible-core, a module from **any other collection**, named by its FQCN
+(`community.general.ufw`), from that collection. alint ships no copy of
+any module's documentation, and its checks always describe the versions
+actually installed. Without ansible-core, builtin arguments simply go
+unchecked (and the editor offers no argument completions); every other
+check is unaffected.
 
-```console
-python3 tools/gen-argspecs.py > src/ansible/argspecs.rs   # dev-time only
-```
+Both are found the way Ansible finds them:
 
-That table covers `ansible.builtin`. A module from **any other
-collection**, named by its FQCN (`community.general.ufw`), is checked
-against that collection **as installed on this machine** — the same
-source ansible-lint's own `args` rule uses, found the same way Ansible
-finds it, and without running Python:
-
-- **Where:** the project's `collections/`, then `ANSIBLE_COLLECTIONS_PATH`
+- **Where:** ansible-core in the `site-packages` of the Python that
+  `ansible-lint`/`ansible` run on (read from those scripts' `#!` line).
+  Collections in the project's `collections/`, then `ANSIBLE_COLLECTIONS_PATH`
   (or `collections_path` from `ansible.cfg`, or Ansible's default
   `~/.ansible/collections:/usr/share/ansible/collections`), then the
   `site-packages` of the Python that `ansible-lint`/`ansible` run on —
@@ -546,7 +547,9 @@ working playbooks:
   `set_fact` takes any fact name and `add_host` any host variable.
 
 Validated against every `EXAMPLES` block ansible-core ships (71 modules,
-author-written): zero `args[*]` findings.
+author-written): zero `args[*]` findings. Read at lint time, the 71
+builtin specs match what `ansible-doc` reports for every name, type,
+required flag, alias and choice.
 
 ### Keyword type checking (`keyword`)
 
@@ -599,7 +602,7 @@ src/
 ├── ansible/       semantics: file-kind classification, play/task extraction
 │                  (block/rescue/always flattening, become inheritance,
 │                  action detection incl. action:/local_action: forms)
-│                  + argspecs.rs — generated ansible.builtin argument specs
+│                  + argspecs.rs — module argument spec types
 │                  + collections.rs — third-party specs from installed
 │                    collections, read lazily without Python
 ├── rules/         static registry of stateless Rule impls + per-rule tests
@@ -776,8 +779,8 @@ Worth knowing before you rely on it:
   different house style has to skip the rule outright. (Supporting it
   means either taking a regex dependency or accepting a restricted
   pattern subset — alint has no regex engine by design.)
-- **`args`' builtin table is generated** at ansible-core 2.21.2, and
-  nothing currently detects that it has gone stale. Third-party modules
+- **`args` needs what it checks against to be installed**: ansible-core
+  for builtin modules, the collection for the rest. Third-party modules
   are only checked when named by FQCN, and only as far as their
   documentation describes them (see [Module argument
   checking](#module-argument-checking-args)).
@@ -811,9 +814,8 @@ Worth knowing before you rely on it:
 short version, in order of leverage:
 
 **Infrastructure.** There is no CI yet, which matters most for
-`argspecs.rs` and `keyword_types.rs`: both are generated, and nothing
-detects drift when a new ansible-core adds modules, parameters or
-keywords. The performance claims above also have no benchmark backing
+`keyword_types.rs`: it is generated, and nothing detects drift when a
+new ansible-core adds keywords. The performance claims above also have no benchmark backing
 them.
 
 **Editor experience.** Advertising `source.fixAll` would give "fix all

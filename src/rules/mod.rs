@@ -242,11 +242,38 @@ pub(crate) mod testutil {
     //! Shared helper for rule unit tests: lint a snippet through the full
     //! per-file pipeline and return `(full_id, line)` pairs.
 
+    use std::path::PathBuf;
+    use std::sync::{Arc, OnceLock};
+
+    use crate::ansible::collections::Collections;
     use crate::config::Config;
     use crate::runner::lint_source;
 
+    /// A stand-in for ansible-core: hand-written fixture modules under
+    /// `tests/fixtures/ansible_core`, declaring just the options the tests
+    /// rely on — so builtin `args` checks are tested without depending on
+    /// what is installed on the machine running them.
+    pub fn fixture_collections() -> Arc<Collections> {
+        static FIXTURE: OnceLock<Arc<Collections>> = OnceLock::new();
+        FIXTURE
+            .get_or_init(|| {
+                let core = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/ansible_core/ansible");
+                Arc::new(Collections::in_roots(Vec::new(), Some(core)))
+            })
+            .clone()
+    }
+
+    /// The default config, with the fixture ansible-core.
+    pub fn default_config() -> Config {
+        Config {
+            collections: Some(fixture_collections()),
+            ..Config::default()
+        }
+    }
+
     pub fn lint(path: &str, src: &str) -> Vec<(String, u32)> {
-        lint_with_config(path, src, &Config::default())
+        lint_with_config(path, src, &default_config())
     }
 
     pub fn lint_with_config(path: &str, src: &str, config: &Config) -> Vec<(String, u32)> {
@@ -266,7 +293,7 @@ pub(crate) mod testutil {
     pub fn lint_tasks_with_extras(src: &str) -> Vec<(String, u32)> {
         let config = Config {
             extra_checks: true,
-            ..Config::default()
+            ..default_config()
         };
         lint_with_config("roles/test/tasks/main.yml", src, &config)
     }

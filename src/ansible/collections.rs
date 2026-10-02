@@ -60,8 +60,11 @@ use crate::yaml::{parse_str, Node, Value};
 /// guard against a redirect cycle in a broken `meta/runtime.yml`.
 const MAX_REDIRECTS: usize = 5;
 
-/// Documented "options" that are not real parameters; see the same list
-/// in `tools/gen-argspecs.py`.
+/// Documented "options" that are not real parameters. Ansible's docs use
+/// these to describe the free-form string a module accepts instead of (or
+/// alongside) a mapping, e.g. `command: echo hi`. alint models that as
+/// `Action::free_form`, so carrying them as parameters would both invent
+/// arguments nobody passes and hide genuinely unknown ones.
 const PSEUDO_PARAMS: &[&str] = &["free_form", "free-form", "key_value"];
 
 /// Where installed collections are, and the specs read from them so far.
@@ -72,6 +75,8 @@ pub struct Collections {
     project_dir: PathBuf,
     locations: OnceLock<Locations>,
     modules: Memo<String, Option<&'static ModuleSpec>>,
+    /// `ansible.builtin` specs by short name, read from ansible-core.
+    builtins: Memo<String, Option<&'static ModuleSpec>>,
     /// Each collection's `plugin_routing.modules`, by collection
     /// directory. Parsed once: a large collection's `meta/runtime.yml`
     /// is tens of kilobytes, and re-reading it for every module was most
@@ -132,8 +137,10 @@ struct Locations {
     /// The collection being linted, when the project is a collection
     /// checkout: `("namespace.name", its directory)`.
     own: Option<(String, PathBuf)>,
-    /// `ansible/plugins/doc_fragments` of the installed ansible-core.
-    core_fragments: Option<PathBuf>,
+    /// The installed ansible-core's `ansible` package directory: its
+    /// `modules/` hold the `ansible.builtin` modules, its
+    /// `plugins/doc_fragments/` the fragments their docs extend.
+    core: Option<PathBuf>,
 }
 
 impl Collections {
@@ -144,12 +151,13 @@ impl Collections {
     }
 
     /// Look collections up only in the given directories (each one
-    /// containing `ansible_collections/`), ignoring the environment.
-    pub fn in_roots(roots: Vec<PathBuf>, core_fragments: Option<PathBuf>) -> Self {
+    /// containing `ansible_collections/`), and ansible-core in `core` (an
+    /// `ansible` package directory), ignoring the environment.
+    pub fn in_roots(roots: Vec<PathBuf>, core: Option<PathBuf>) -> Self {
         let locations = Locations {
             roots,
             own: None,
-            core_fragments,
+            core,
         };
         Self::with_locations(PathBuf::new(), Some(locations))
     }
@@ -163,6 +171,7 @@ impl Collections {
             project_dir,
             locations: cell,
             modules: Memo::new(),
+            builtins: Memo::new(),
             routing: Memo::new(),
             fragments: Memo::new(),
         }
@@ -183,6 +192,26 @@ impl Collections {
         self.modules.get_or_load(&fqcn.to_string(), || {
             self.load_module(fqcn, 0)
                 .map(|spec| &*Box::leak(Box::new(spec)))
+        })
+    }
+
+    /// The spec of an `ansible.builtin` module, by its short name, read
+    /// from the installed ansible-core the same way a collection's module
+    /// is read — or `None` when ansible-core is not found, so the checks
+    /// that need it stay silent.
+    ///
+    /// Unlike [`Collections::module_spec`], a module without a `main()` is
+    /// read too: the editor completes `debug:`'s arguments, and the `args`
+    /// rule keeps its own list of the builtin action plugins it skips.
+    pub fn builtin_spec(&self, short: &str) -> Option<&'static ModuleSpec> {
+        self.builtins.get_or_load(&short.to_string(), || {
+            let core = self.locations().core.as_ref()?;
+            let source =
+                std::fs::read_to_string(core.join("modules").join(format!("{short}.py"))).ok()?;
+            let mut spec = self.spec_from_source(short, &source)?;
+            // Open by design: any fact name, any host variable.
+            spec.arbitrary_params |= matches!(short, "set_fact" | "add_host");
+            Some(&*Box::leak(Box::new(spec)))
         })
     }
 
@@ -222,17 +251,15 @@ impl Locations {
         let mut roots = vec![project_dir.join("collections")];
         roots.extend(configured_paths(project_dir));
 
-        let mut core_fragments = None;
+        // ansible-core is looked for whether or not Python's path is
+        // searched for collections: that switch is about collections.
+        let sites = python_site_dirs();
+        let core = sites
+            .iter()
+            .map(|site| site.join("ansible"))
+            .find(|core| core.join("modules").is_dir());
         if scan_sys_path() {
-            for site in python_site_dirs() {
-                if core_fragments.is_none() {
-                    let fragments = site.join("ansible/plugins/doc_fragments");
-                    if fragments.is_dir() {
-                        core_fragments = Some(fragments);
-                    }
-                }
-                roots.push(site);
-            }
+            roots.extend(sites);
         }
 
         let mut seen = std::collections::HashSet::new();
@@ -257,11 +284,7 @@ impl Locations {
         let own = collection_identity(project_dir)
             .map(|(namespace, name)| (format!("{namespace}.{name}"), project_dir.to_path_buf()));
 
-        Locations {
-            roots,
-            own,
-            core_fragments,
-        }
+        Locations { roots, own, core }
     }
 
     /// The directory of an installed collection.
@@ -585,7 +608,13 @@ impl Collections {
         if !has_main(&source) {
             return None;
         }
-        let doc_text = python_string(&source, "DOCUMENTATION", false)?;
+        self.spec_from_source(fqcn, &source)
+    }
+
+    /// A module's spec from its source: the `DOCUMENTATION` block with the
+    /// doc fragments it extends merged in.
+    fn spec_from_source(&self, name: &str, source: &str) -> Option<ModuleSpec> {
+        let doc_text = python_string(source, "DOCUMENTATION", false)?;
         let parsed = parse_str(&doc_text).ok()?;
         let doc = parsed.docs.into_iter().next()?;
 
@@ -611,7 +640,7 @@ impl Collections {
             .collect();
         params.sort_by_key(|param| param.name);
         Some(ModuleSpec {
-            name: leak_str(fqcn.to_string()),
+            name: leak_str(name.to_string()),
             // A module with no documented parameters tells us nothing, and
             // one missing a fragment's share is not fully known; in both
             // cases no argument can be called unknown.
@@ -789,13 +818,10 @@ fn load_fragment(locations: &Locations, name: &str) -> Option<Vec<(String, DocOp
 fn fragment_file(locations: &Locations, name: &str) -> Option<PathBuf> {
     let segments: Vec<&str> = name.split('.').collect();
     let path = match segments.as_slice() {
-        [single] => locations
-            .core_fragments
+        [single] | ["ansible", "builtin", single] => locations
+            .core
             .as_ref()?
-            .join(format!("{single}.py")),
-        ["ansible", "builtin", single] => locations
-            .core_fragments
-            .as_ref()?
+            .join("plugins/doc_fragments")
             .join(format!("{single}.py")),
         [namespace, collection, rest @ ..] if !rest.is_empty() => locations
             .collection_dir(namespace, collection)?
@@ -1035,7 +1061,7 @@ mod tests {
         }
 
         fn collections(&self) -> Collections {
-            Collections::in_roots(vec![self.0.clone()], Some(self.0.join("core_fragments")))
+            Collections::in_roots(vec![self.0.clone()], Some(self.0.join("ansible")))
         }
     }
 
@@ -1067,7 +1093,7 @@ mod tests {
             "class ModuleDocFragment(object):\n    DOCUMENTATION = r'''\noptions:\n  token:\n    type: str\n  host:\n    type: str\n    required: true\n'''\n",
         )
         .write(
-            "core_fragments/files.py",
+            "ansible/plugins/doc_fragments/files.py",
             "class ModuleDocFragment(object):\n    DOCUMENTATION = r'''\noptions:\n  mode:\n    type: raw\n'''\n",
         );
         let collections = tree.collections();
@@ -1144,6 +1170,43 @@ mod tests {
         assert!(collections.module_spec("acme.tools.gone").is_none());
     }
 
+    /// Builtin specs come from the `ansible` package directory: its
+    /// `modules/`, with fragments from its `plugins/doc_fragments/`.
+    /// Exercised against the hand-written fixture standing in for it.
+    #[test]
+    fn builtin_specs_are_read_from_ansible_core() {
+        let collections = crate::rules::testutil::fixture_collections();
+        let apt = collections.builtin_spec("apt").expect("apt");
+        assert!(apt.param("name").is_some());
+        assert!(apt.param("pkg").is_some(), "found by alias");
+        assert!(apt.param("no_such_parameter").is_none());
+        assert!(apt.param("state").unwrap().choices.contains(&"present"));
+        assert!(!apt.arbitrary_params);
+        assert!(collections.builtin_spec("not_a_module").is_none());
+        // A pseudo-option describing the free-form string is not a
+        // parameter.
+        let command = collections.builtin_spec("command").expect("command");
+        assert!(command.param("free_form").is_none());
+        assert!(command.param("chdir").is_some());
+        // Open by design.
+        for open in ["set_fact", "add_host"] {
+            assert!(
+                collections.builtin_spec(open).unwrap().arbitrary_params,
+                "{open}"
+            );
+        }
+        // Required flags survive, and ansible-core's own fragments merge in.
+        let file = collections.builtin_spec("file").expect("file");
+        assert!(file.param("path").unwrap().required);
+        assert!(file.param("mode").is_some(), "from the `files` fragment");
+    }
+
+    #[test]
+    fn without_ansible_core_builtins_have_no_spec() {
+        let collections = Collections::in_roots(Vec::new(), None);
+        assert!(collections.builtin_spec("apt").is_none());
+    }
+
     #[test]
     fn non_string_choices_are_not_checked() {
         let tree = Tree::new("choices");
@@ -1166,8 +1229,8 @@ mod tests {
         let collections = Collections::for_project(std::env::current_dir().unwrap());
         let locations = collections.locations();
         eprintln!(
-            "roots: {:?}\ncore fragments: {:?}",
-            locations.roots, locations.core_fragments
+            "roots: {:?}\nansible-core: {:?}",
+            locations.roots, locations.core
         );
         let mut names = Vec::new();
         for root in &locations.roots {
