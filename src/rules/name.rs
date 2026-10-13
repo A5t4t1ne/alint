@@ -1,8 +1,9 @@
 //! `name` — plays and tasks should be named, and named well.
 //!
-//! Variants: `name[play]`, `name[missing]`, `name[casing]`, `name[template]`.
+//! Variants: `name[play]`, `name[missing]`, `name[casing]`,
+//! `name[template]`, and the opt-in `name[prefix]`.
 
-use crate::ansible::{Play, Task};
+use crate::ansible::{FileKind, Play, Task};
 use crate::config::Profile;
 use crate::rules::{Ctx, Rule};
 use crate::yaml::Node;
@@ -26,39 +27,82 @@ impl Rule for NameRule {
         &["idiom"]
     }
 
+    /// An `import_playbook` entry is a play to Ansible, and takes a
+    /// `name` like any other; upstream reports it unnamed too.
     fn check_play(&self, play: &Play, ctx: &mut Ctx) {
-        if play.is_playbook_import() {
-            return;
-        }
         match play.get("name") {
             None => ctx.report("name[play]", play.node.span, "All plays should be named"),
-            Some(name) => check_name_quality(name, ctx),
+            Some(name) => check_name_quality(name, name.as_str().unwrap_or_default(), ctx),
         }
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        match task.get("name") {
-            None => ctx.report("name[missing]", task.span(), "All tasks should be named"),
-            Some(name) => check_name_quality(name, ctx),
+        let Some(name) = task.get("name") else {
+            ctx.report("name[missing]", task.span(), "All tasks should be named");
+            return;
+        };
+        let Some(text) = name.as_str() else { return };
+        let mut effective = text;
+        if let Some(prefix) = expected_prefix(ctx) {
+            match text.strip_prefix(prefix.as_str()) {
+                Some(rest) => effective = rest,
+                None if ctx.file.options.name_prefix_enabled => {
+                    ctx.report(
+                        "name[prefix]",
+                        name.span,
+                        format!("Task name should start with '{prefix}'"),
+                    );
+                    return;
+                }
+                None => {}
+            }
         }
+        check_name_quality(name, effective, ctx);
     }
 }
 
-fn check_name_quality(name: &Node, ctx: &mut Ctx) {
+/// The prefix a task name in this file is expected to start with:
+/// `task_name_prefix` (by default `"{stem} | "`) applied to each part of
+/// the file's stem — its name, preceded by its directory unless that is
+/// `tasks` itself — so `tasks/install.yml` wants `install | ` and
+/// `tasks/setup/users.yml` wants `setup | users | `. Only tasks files
+/// other than a `main` have one, as upstream has it.
+fn expected_prefix(ctx: &Ctx) -> Option<String> {
+    if ctx.file.kind != FileKind::Tasks {
+        return None;
+    }
+    let path = std::path::Path::new(ctx.file.rel_path);
+    let stem = path.file_stem()?.to_str()?;
+    let dir = path
+        .parent()
+        .and_then(|dir| dir.file_name())
+        .and_then(|dir| dir.to_str())
+        .filter(|dir| !dir.starts_with("tasks"));
+    if dir.is_none() && stem == "main" {
+        return None;
+    }
+    let template = ctx.file.options.task_name_prefix();
+    Some(
+        dir.into_iter()
+            .chain(std::iter::once(stem))
+            .map(|part| template.replace("{stem}", part))
+            .collect(),
+    )
+}
+
+/// Casing is judged on `effective` — the name without its expected
+/// prefix — and template placement on the whole name.
+fn check_name_quality(name: &Node, effective: &str, ctx: &mut Ctx) {
     let Some(text) = name.as_str() else { return };
 
-    // Casing: names should start with an uppercase letter. Names that
-    // start with a template cannot be judged statically, so skip them.
-    if !text.starts_with("{{") {
-        if let Some(first) = text.chars().next() {
-            if first.is_lowercase() {
-                ctx.report(
-                    "name[casing]",
-                    name.span,
-                    "All names should start with an uppercase letter",
-                );
-            }
-        }
+    // Names should start with an uppercase letter; one that starts with
+    // anything but a letter (a template, a digit) is not judged.
+    if effective.chars().next().is_some_and(char::is_lowercase) {
+        ctx.report(
+            "name[casing]",
+            name.span,
+            "All names should start with an uppercase letter",
+        );
     }
 
     // Templates are only allowed at the end of the name, so that the
@@ -107,6 +151,68 @@ mod tests {
         );
         assert!(has_rule(&results, "name[play]"));
         assert!(has_rule(&results, "name[missing]"));
+    }
+
+    #[test]
+    fn an_unnamed_playbook_import_is_an_unnamed_play() {
+        let src = "- ansible.builtin.import_playbook: other.yml\n- name: Named\n  ansible.builtin.import_playbook: other.yml\n";
+        let results = lint("site.yml", src);
+        assert_eq!(
+            results.iter().filter(|(id, _)| id == "name[play]").count(),
+            1
+        );
+    }
+
+    /// With `name[prefix]` enabled, a task in `tasks/install.yml` must be
+    /// named `install | ...`, and a missing prefix is reported instead of
+    /// the casing; the casing is judged after the prefix either way.
+    #[test]
+    fn task_name_prefixes_follow_upstream() {
+        use crate::config::Config;
+        use crate::rules::testutil::{default_config, lint_with_config};
+        let enabled = Config {
+            enable_list: vec!["name[prefix]".to_string()],
+            ..default_config()
+        }
+        .merge_cli(None, &[], &[], &[]);
+        let ids = |path: &str, src: &str, config: &Config| -> Vec<String> {
+            lint_with_config(path, src, config)
+                .into_iter()
+                .map(|(id, _)| id)
+                .filter(|id| id.starts_with("name"))
+                .collect()
+        };
+        let lower = "- name: install it\n  ansible.builtin.ping:\n";
+        let prefixed = "- name: install | Do it\n  ansible.builtin.ping:\n";
+        let prefixed_lower = "- name: install | do it\n  ansible.builtin.ping:\n";
+        let path = "roles/r/tasks/install.yml";
+        assert_eq!(ids(path, lower, &enabled), ["name[prefix]"]);
+        assert!(ids(path, prefixed, &enabled).is_empty());
+        assert_eq!(ids(path, prefixed_lower, &enabled), ["name[casing]"]);
+        // Not enabled: the prefix is still stripped when present.
+        let default = default_config();
+        assert_eq!(ids(path, lower, &default), ["name[casing]"]);
+        assert!(ids(path, prefixed, &default).is_empty());
+        // `main` and nested directories.
+        assert!(ids(
+            "roles/r/tasks/main.yml",
+            "- name: Do it\n  ansible.builtin.ping:\n",
+            &enabled
+        )
+        .is_empty());
+        assert!(ids(
+            "roles/r/tasks/setup/users.yml",
+            "- name: setup | users | Add\n  ansible.builtin.ping:\n",
+            &enabled
+        )
+        .is_empty());
+        // Handlers have no prefix.
+        assert!(ids(
+            "roles/r/handlers/extra.yml",
+            "- name: Restart\n  ansible.builtin.ping:\n",
+            &enabled
+        )
+        .is_empty());
     }
 
     #[test]

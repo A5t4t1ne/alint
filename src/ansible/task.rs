@@ -26,7 +26,13 @@ impl<'a> Play<'a> {
     /// `- import_playbook:` entries are plays syntactically but carry no
     /// hosts/tasks; several rules skip them.
     pub fn is_playbook_import(&self) -> bool {
-        self.node.has("import_playbook")
+        [
+            "import_playbook",
+            "ansible.builtin.import_playbook",
+            "ansible.legacy.import_playbook",
+        ]
+        .iter()
+        .any(|key| self.node.has(key))
     }
 }
 
@@ -151,13 +157,6 @@ impl<'a> Action<'a> {
 pub struct Task<'a> {
     pub node: &'a Node,
     pub is_handler: bool,
-    /// `become` set on an enclosing play or block (used by `partial-become`
-    /// to avoid false positives when privilege escalation is inherited).
-    pub become_inherited: bool,
-    /// Whether the enclosing play sets `strategy: free` (used by
-    /// `run-once`, since `run_once` combined with the free strategy is a
-    /// well-known Ansible gotcha: the "one host" is not deterministic).
-    pub play_strategy_free: bool,
     /// Whether `module_defaults` is set on this task or anything
     /// enclosing it. Defaults supply module parameters that are nowhere
     /// in the task's own text, so `args[missing]` must stay quiet when
@@ -179,6 +178,13 @@ impl<'a> Task<'a> {
     pub fn span(&self) -> Span {
         self.node.span
     }
+
+    /// Whether the task's `args:` is not a mapping but, typically, a
+    /// template (`args: "{{ copy_vars }}"`) — the module's arguments
+    /// then exist only at runtime, and no rule can say what they are.
+    pub fn has_runtime_args(&self) -> bool {
+        self.get("args").is_some_and(|args| args.as_map().is_none())
+    }
 }
 
 /// Sections of a play that contain tasks, with their handler-ness.
@@ -198,25 +204,16 @@ pub fn tasks<'a>(file: &LintFile<'a>) -> Vec<Task<'a>> {
     match file.kind {
         FileKind::Playbook => {
             for play in plays(file) {
-                let play_become = play.get("become").is_some_and(Node::truthy);
-                let strategy_free = play.get("strategy").and_then(Node::as_str) == Some("free");
                 let play_defaults = play.get("module_defaults").is_some();
                 for (section, is_handler) in PLAY_TASK_SECTIONS {
                     if let Some(seq) = play.get(section) {
-                        collect_tasks(
-                            seq,
-                            is_handler,
-                            play_become,
-                            strategy_free,
-                            play_defaults,
-                            &mut out,
-                        );
+                        collect_tasks(seq, is_handler, play_defaults, &mut out);
                     }
                 }
             }
         }
-        FileKind::Tasks => collect_tasks(root, false, false, false, false, &mut out),
-        FileKind::Handlers => collect_tasks(root, true, false, false, false, &mut out),
+        FileKind::Tasks => collect_tasks(root, false, false, &mut out),
+        FileKind::Handlers => collect_tasks(root, true, false, &mut out),
         _ => {}
     }
     out
@@ -225,19 +222,13 @@ pub fn tasks<'a>(file: &LintFile<'a>) -> Vec<Task<'a>> {
 fn collect_tasks<'a>(
     seq: &'a Node,
     is_handler: bool,
-    inherit_become: bool,
-    strategy_free: bool,
     inherit_module_defaults: bool,
     out: &mut Vec<Task<'a>>,
 ) {
     let Some(items) = seq.as_seq() else { return };
     for item in items {
         let Some(map) = item.as_map() else { continue };
-        let become_here = item
-            .get("become")
-            .map(Node::truthy)
-            .unwrap_or(inherit_become);
-        // Unlike `become`, defaults only ever accumulate: an inner
+        // Defaults only ever accumulate: an inner
         // `module_defaults` adds to the enclosing one rather than
         // replacing it, so presence anywhere up the chain counts.
         let defaults_here = inherit_module_defaults || item.has("module_defaults");
@@ -253,22 +244,13 @@ fn collect_tasks<'a>(
         out.push(Task {
             node: item,
             is_handler,
-            become_inherited: inherit_become,
-            play_strategy_free: strategy_free,
             module_defaults_in_scope: defaults_here,
             action: detect_action(map),
         });
         if is_block {
             for section in ["block", "rescue", "always"] {
                 if let Some(inner) = item.get(section) {
-                    collect_tasks(
-                        inner,
-                        is_handler,
-                        become_here,
-                        strategy_free,
-                        defaults_here,
-                        out,
-                    );
+                    collect_tasks(inner, is_handler, defaults_here, out);
                 }
             }
         }
@@ -475,6 +457,7 @@ mod tests {
             load_warnings: &parsed.warnings,
             yamllint: &yamllint,
             supported_ansible_also: &[],
+            options: &crate::config::RuleOptions::DEFAULT,
             extra_checks: false,
             parse_failed: false,
             role: role_of(path),
@@ -485,7 +468,7 @@ mod tests {
     }
 
     #[test]
-    fn playbook_tasks_flatten_blocks_and_track_become() {
+    fn playbook_tasks_flatten_blocks() {
         let src = "\
 - hosts: all
   become: true
@@ -510,7 +493,6 @@ mod tests {
             // Four real tasks plus the block itself, which is a task as
             // far as the keyword rules are concerned.
             assert_eq!(tasks.len(), 5);
-            assert!(tasks.iter().all(|t| t.become_inherited));
             assert!(tasks[4].is_handler);
 
             // The block carries no module, so the action-based rules

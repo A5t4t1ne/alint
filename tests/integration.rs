@@ -34,7 +34,7 @@ fn demo_project_produces_expected_findings() {
         "name[template]",
         "fqcn[action-core]",
         "package-latest",
-        "partial-become",
+        "partial-become[task]",
         "risky-shell-pipe",
         "jinja[spacing]",
         "var-naming[pattern]",

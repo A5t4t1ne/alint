@@ -7,6 +7,7 @@
 use crate::ansible::Task;
 use crate::config::Profile;
 use crate::rules::{Ctx, Rule};
+use crate::yaml::{Node, Value};
 
 pub struct JinjaSpacingRule;
 
@@ -28,80 +29,111 @@ impl Rule for JinjaSpacingRule {
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        task.node.walk_strings(&mut |node, text| {
-            if has_bad_jinja_spacing(text) {
-                ctx.report(
-                    "jinja[spacing]",
-                    node.span,
-                    "Jinja2 spacing could be improved: use `{{ var }}` not `{{var}}`",
-                );
+        // A block's tasks are tasks of their own and are checked as such;
+        // walking into them from the block too would report each string
+        // twice.
+        let entries = task.node.as_map().unwrap_or(&[]);
+        for (key, value) in entries {
+            let nested = key.as_str().is_some_and(|key| {
+                matches!(key.rsplit('.').next(), Some("block" | "rescue" | "always"))
+            });
+            if nested {
+                continue;
             }
-        });
+            walk_values(value, &mut |node, text| {
+                if has_bad_jinja_spacing(text) {
+                    ctx.report(
+                        "jinja[spacing]",
+                        node.span,
+                        "Jinja2 spacing could be improved: use `{{ var }}` not `{{var}}`",
+                    );
+                }
+            });
+        }
     }
 }
 
+/// Every string value under `node` — mapping keys are names, not
+/// templates, and upstream does not look at them either.
+fn walk_values(node: &Node, f: &mut impl FnMut(&Node, &str)) {
+    match &node.value {
+        Value::Str(text) => f(node, text),
+        Value::Seq(items) => items.iter().for_each(|item| walk_values(item, f)),
+        Value::Map(entries) => entries.iter().for_each(|(_, v)| walk_values(v, f)),
+        _ => {}
+    }
+}
+
+/// Whether some `{{ ... }}` expression lacks a space just inside one of
+/// its delimiters (after an optional `-`/`+` whitespace-control mark).
+///
+/// Each expression is scanned for its *own* closing `}}`: one inside a
+/// string literal (`{{ '}}' }}`) or closing a nested dict (`{{ {'a':
+/// {'b': 1}} }}`) does not end it. An expression that never closes is
+/// not a spacing problem but an invalid template, and is left alone.
 fn has_bad_jinja_spacing(text: &str) -> bool {
     let bytes = text.as_bytes();
-    // Depth of dict/set literal braces opened inside the current template
-    // expression (e.g. `combine({'a': {'b': 1}})`). A `}` while this is
-    // above zero closes a nested literal, not the template's own `}}` —
-    // without this, closing two nested dicts back-to-back produces a
-    // literal `}}` that would otherwise be mistaken for (or missed as)
-    // the expression's real closing delimiter.
-    let mut dict_openings: u32 = 0;
     let mut i = 0;
     while i + 1 < bytes.len() {
-        if bytes[i] == b'{' {
-            if bytes[i + 1] != b'{' {
-                // A lone `{` opens a dict/set literal, not a template.
-                dict_openings += 1;
-                i += 1;
-                continue;
-            }
-            // Skip `{{{` runs (raw braces, not a template).
-            if i + 2 < bytes.len() && bytes[i + 2] == b'{' {
-                i += 3;
-                continue;
-            }
-            // After `{{` (and an optional whitespace-control `-`) there
-            // must be whitespace.
-            let mut j = i + 2;
-            if j < bytes.len() && bytes[j] == b'-' {
-                j += 1;
-            }
-            match bytes.get(j) {
-                Some(b) if !b.is_ascii_whitespace() => return true,
-                None => return true, // dangling `{{` at end of string
-                _ => {}
-            }
-            i = j;
-        } else if bytes[i] == b'}' {
-            if dict_openings > 0 {
-                // Closes a nested dict/set literal, not the expression.
-                dict_openings -= 1;
-                i += 1;
-                continue;
-            }
-            if bytes[i + 1] != b'}' {
-                i += 1;
-                continue;
-            }
-            // Before `}}` (and an optional `-`) there must be whitespace.
-            let mut j = i; // index just past the char preceding `}}`
-            if j > 0 && bytes[j - 1] == b'-' {
-                j -= 1;
-            }
-            match j.checked_sub(1).map(|k| bytes[k]) {
-                Some(b) if !b.is_ascii_whitespace() && b != b'{' => return true,
-                None => return true, // string starts with `}}`
-                _ => {}
-            }
-            i += 2;
+        if !(bytes[i] == b'{' && bytes[i + 1] == b'{') {
+            i += 1;
             continue;
         }
-        i += 1;
+        // Skip `{{{` runs (raw braces, not a template).
+        if bytes.get(i + 2) == Some(&b'{') {
+            i += 3;
+            continue;
+        }
+        let mut start = i + 2;
+        if matches!(bytes.get(start), Some(b'-' | b'+')) {
+            start += 1;
+        }
+        let Some(close) = expression_end(bytes, start) else {
+            return false;
+        };
+        let opens_well = bytes.get(start).is_some_and(u8::is_ascii_whitespace);
+        let mut end = close;
+        if end > start && matches!(bytes[end - 1], b'-' | b'+') {
+            end -= 1;
+        }
+        let closes_well = end > start && bytes[end - 1].is_ascii_whitespace();
+        if !(opens_well && closes_well) {
+            return true;
+        }
+        i = close + 2;
     }
     false
+}
+
+/// The index of the `}}` that closes an expression whose body starts at
+/// `start`, skipping string literals and bracketed literals.
+fn expression_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut k = start;
+    while k < bytes.len() {
+        let c = bytes[k];
+        if let Some(q) = quote {
+            if c == b'\\' {
+                k += 2;
+                continue;
+            }
+            if c == q {
+                quote = None;
+            }
+            k += 1;
+            continue;
+        }
+        match c {
+            b'\'' | b'"' => quote = Some(c),
+            b'{' | b'[' | b'(' => depth += 1,
+            b'}' if depth == 0 && bytes.get(k + 1) == Some(&b'}') => return Some(k),
+            b'}' | b']' | b')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        k += 1;
+    }
+    None
 }
 
 #[cfg(test)]
@@ -118,6 +150,18 @@ mod tests {
         assert!(!has_bad_jinja_spacing("{{- var -}}"));
         assert!(!has_bad_jinja_spacing("no templates here"));
         assert!(!has_bad_jinja_spacing("literal {{ a }} and {{ b }}"));
+        assert!(has_bad_jinja_spacing("{{ a }} and {{b}}"));
+        assert!(has_bad_jinja_spacing("{{[a, b]}}"));
+    }
+
+    /// Delimiters inside string literals are text, not delimiters.
+    #[test]
+    fn quoted_braces_are_not_delimiters() {
+        assert!(!has_bad_jinja_spacing("{{ '{{' }} name {{ '}}' }}"));
+        assert!(!has_bad_jinja_spacing("{{ \"}}\" }}"));
+        assert!(has_bad_jinja_spacing("{{ '{{' }} name {{' }}' }}"));
+        // Unterminated: an invalid template, not a spacing problem.
+        assert!(!has_bad_jinja_spacing("{{ a"));
     }
 
     #[test]

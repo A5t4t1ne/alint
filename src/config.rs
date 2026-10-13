@@ -62,6 +62,33 @@ impl fmt::Display for Profile {
 /// default rather than adding to it.
 pub const DEFAULT_WARN_LIST: &[&str] = &["experimental", "jinja[spacing]", "fqcn[deep]"];
 
+/// Settings of individual rules, under the keys ansible-lint reads them
+/// from. Every field is optional so the default is a constant the tests
+/// and the editor can point at.
+#[derive(Debug, Default, Clone)]
+pub struct RuleOptions {
+    /// `task_name_prefix`, the template `name[prefix]` builds the prefix
+    /// of a tasks file's task names from; `None` is upstream's default,
+    /// `"{stem} | "`.
+    pub task_name_prefix: Option<String>,
+    /// Whether `name[prefix]` is in `enable_list`. It decides more than
+    /// whether that finding is shown: upstream reports a missing prefix
+    /// *instead of* judging the name's casing, but only when the check
+    /// is enabled.
+    pub name_prefix_enabled: bool,
+}
+
+impl RuleOptions {
+    pub const DEFAULT: RuleOptions = RuleOptions {
+        task_name_prefix: None,
+        name_prefix_enabled: false,
+    };
+
+    pub fn task_name_prefix(&self) -> &str {
+        self.task_name_prefix.as_deref().unwrap_or("{stem} | ")
+    }
+}
+
 /// Fully resolved configuration the runner works from (file + CLI merged;
 /// CLI wins where both specify a value, lists are concatenated).
 #[derive(Debug, Default)]
@@ -98,6 +125,8 @@ pub struct Config {
     /// The directory of the config file this came from: `exclude_paths`
     /// are relative to it, not to where alint runs.
     pub config_dir: Option<PathBuf>,
+    /// Settings individual rules take from `.ansible-lint`.
+    pub rule_options: RuleOptions,
 }
 
 /// The subset of a project's `.yamllint` file that alint's own `yaml[*]`
@@ -324,6 +353,20 @@ impl Config {
         if self.warn_list.is_empty() {
             self.warn_list = DEFAULT_WARN_LIST.iter().map(|s| s.to_string()).collect();
         }
+        // Retired ids keep meaning the rules they were renamed to.
+        for list in [
+            &mut self.skip_list,
+            &mut self.warn_list,
+            &mut self.enable_list,
+        ] {
+            for id in list.iter_mut() {
+                if let Some(current) = crate::noqa::current_tag(id) {
+                    *id = current.to_string();
+                }
+            }
+        }
+        self.rule_options.name_prefix_enabled =
+            self.enable_list.iter().any(|id| id == "name[prefix]");
         self
     }
 }
@@ -415,6 +458,10 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     config.warn_list = string_list(root.get("warn_list"));
     config.enable_list = string_list(root.get("enable_list"));
     config.supported_ansible_also = string_list(root.get("supported_ansible_also"));
+    config.rule_options.task_name_prefix = root
+        .get("task_name_prefix")
+        .and_then(Node::as_str)
+        .map(str::to_string);
     // alint's own key: ansible-lint ignores unknown keys, so a shared
     // config file stays valid for both tools.
     config.extra_checks = root

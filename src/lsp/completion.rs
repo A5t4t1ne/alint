@@ -472,6 +472,7 @@ fn handler_items(rel_path: &str, content: &str) -> Vec<Item> {
             load_warnings: &parsed.warnings,
             yamllint: &yamllint,
             supported_ansible_also: &[],
+            options: &crate::config::RuleOptions::DEFAULT,
             extra_checks: false,
             parse_failed: false,
             role: role_of(rel_path),

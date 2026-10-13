@@ -61,6 +61,9 @@ impl Rule for RiskyFilePermissionsRule {
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
+        if task.has_runtime_args() {
+            return;
+        }
         let short = action.short_module();
 
         let create_flag = CREATE_FLAG_MODULES.iter().find(|(m, _)| *m == short);
@@ -198,6 +201,13 @@ fn is_invalid_permission(mode: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::rules::testutil::{has_rule, lint_tasks};
+
+    /// `args: "{{ copy_vars }}"`: the arguments exist only at runtime.
+    #[test]
+    fn templated_args_are_not_judged() {
+        let src = "- name: T\n  action: ansible.builtin.copy\n  args: \"{{ copy_vars }}\"\n";
+        assert!(!has_rule(&lint_tasks(src), "risky-file-permissions"));
+    }
 
     /// `key=value` arguments are arguments: a directory created in
     /// free-form style without `mode=` is as risky as the dict form.

@@ -27,6 +27,90 @@ use std::collections::HashMap;
 use crate::config::id_matches;
 use crate::yaml::Span;
 
+/// Rule ids ansible-lint has retired, and what each is called now
+/// (upstream's `RENAMED_TAGS`): the numeric ids of old releases and a
+/// handful of renamed rules. A `# noqa` or `skip_list` written with one
+/// still means the rule it was renamed to.
+pub const RENAMED_TAGS: &[(&str, &str)] = &[
+    ("102", "no-jinja-when"),
+    ("104", "deprecated-bare-vars"),
+    ("105", "deprecated-module"),
+    ("106", "role-name"),
+    ("202", "risky-octal"),
+    ("203", "no-tabs"),
+    ("205", "playbook-extension"),
+    ("206", "jinja[spacing]"),
+    ("207", "jinja[invalid]"),
+    ("208", "risky-file-permissions"),
+    ("301", "no-changed-when"),
+    ("302", "deprecated-command-syntax"),
+    ("303", "command-instead-of-module"),
+    ("304", "inline-env-var"),
+    ("305", "command-instead-of-shell"),
+    ("306", "risky-shell-pipe"),
+    ("401", "latest[git]"),
+    ("402", "latest[hg]"),
+    ("403", "package-latest"),
+    ("404", "no-relative-paths"),
+    ("501", "partial-become"),
+    ("502", "name[missing]"),
+    ("503", "no-handler"),
+    ("504", "deprecated-local-action"),
+    ("505", "missing-import"),
+    ("601", "literal-compare"),
+    ("602", "empty-string-compare"),
+    ("702", "meta-no-tags"),
+    ("703", "meta-incorrect"),
+    ("704", "meta-video-links"),
+    ("911", "syntax-check"),
+    ("deprecated-command-syntax", "no-free-form"),
+    ("fqcn-builtins", "fqcn[action-core]"),
+    ("git-latest", "latest[git]"),
+    ("hg-latest", "latest[hg]"),
+    ("no-jinja-nesting", "jinja[invalid]"),
+    ("no-loop-var-prefix", "loop-var-prefix"),
+    ("unnamed-task", "name[missing]"),
+    ("var-spacing", "jinja[spacing]"),
+];
+
+/// The current name of a rule id that may be a retired one.
+pub fn current_tag(tag: &str) -> Option<&'static str> {
+    RENAMED_TAGS
+        .iter()
+        .find(|(old, _)| *old == tag)
+        .map(|(_, new)| *new)
+}
+
+/// Retired ids used in `# noqa` comments: `(line, old, new)`.
+pub fn outdated_tags(content: &str) -> Vec<(u32, String, &'static str)> {
+    let mut found = Vec::new();
+    for (idx, line) in content.lines().enumerate() {
+        if let Some((_, Directive::Rules(_))) = find_directive(line) {
+            for id in raw_ids(line) {
+                if let Some(new) = current_tag(id) {
+                    found.push((idx as u32 + 1, id.to_string(), new));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The rule ids of a line's directive, as written.
+fn raw_ids(line: &str) -> Vec<&str> {
+    let Some(start) = line.find("# noqa").or_else(|| line.find("#noqa")) else {
+        return Vec::new();
+    };
+    let after = &line[start..];
+    let after = &after[after.find("noqa").map_or(0, |i| i + 4)..];
+    after
+        .trim_start()
+        .trim_start_matches(':')
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 pub enum Directive {
     /// Suppress every finding on the line.
@@ -107,7 +191,7 @@ pub fn find_directive(line: &str) -> Option<(usize, Directive)> {
                     .split(|c: char| c == ',' || c.is_whitespace())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
-                    .map(str::to_string)
+                    .map(|id| current_tag(id).unwrap_or(id).to_string())
                     .collect();
                 let directive = if ids.is_empty() {
                     Directive::All
