@@ -85,7 +85,7 @@ pub struct Collections {
     routing: Memo<PathBuf, Arc<Routing>>,
     /// ansible-core's own routing table (`config/ansible_builtin_runtime
     /// .yml`): where the modules that left ansible-core went.
-    builtin_routing: OnceLock<Arc<Routing>>,
+    builtin_routing: OnceLock<RoutingText>,
     /// Action names resolved to the FQCN of what Ansible would run.
     resolved: Memo<String, Option<Arc<str>>>,
     /// Doc fragments by name; most modules of a collection share theirs.
@@ -239,18 +239,17 @@ impl Collections {
     }
 
     /// ansible-core's routing table, empty without ansible-core.
-    fn builtin_routing(&self) -> &Routing {
+    fn builtin_routing(&self) -> &RoutingText {
         self.builtin_routing.get_or_init(|| {
-            let routing = self
+            let content = self
                 .locations()
                 .core
                 .as_ref()
                 .and_then(|core| {
                     std::fs::read_to_string(core.join("config/ansible_builtin_runtime.yml")).ok()
                 })
-                .map(|content| scan_routing(&content).unwrap_or_else(|| parse_routing(&content)))
                 .unwrap_or_default();
-            Arc::new(routing)
+            RoutingText::new(content)
         })
     }
 
@@ -294,12 +293,11 @@ impl Collections {
             }
             let routing = self.builtin_routing();
             return match routing
-                .action
-                .get(short)
-                .or_else(|| routing.modules.get(short))?
+                .get("action", short)
+                .or_else(|| routing.get("modules", short))?
             {
                 Route::Tombstone => None,
-                Route::Redirect(target) => self.resolve_inner(target, depth + 1),
+                Route::Redirect(target) => self.resolve_inner(&target, depth + 1),
             };
         }
 
@@ -567,14 +565,20 @@ fn ini_value(content: &str, section: &str, keys: &[&str]) -> Option<String> {
 /// plus the user site directory, in that order.
 fn python_site_dirs() -> Vec<PathBuf> {
     let mut prefixes: Vec<PathBuf> = Vec::new();
+    let mut versions: Vec<(PathBuf, String)> = Vec::new();
     for tool in ["ansible-lint", "ansible", "ansible-playbook"] {
         let Some(interpreter) = which(tool).and_then(|script| shebang_interpreter(&script)) else {
             continue;
         };
         // `<prefix>/bin/python3` — a virtualenv's python is a symlink to
-        // the system one, so this is deliberately not canonicalized.
+        // the system one, so the prefix is deliberately not canonicalized.
         if let Some(prefix) = interpreter.parent().and_then(Path::parent) {
             prefixes.push(prefix.to_path_buf());
+            // The symlink's target does name the version, which spares
+            // listing a `/usr/lib` of thousands of entries to find it.
+            if let Some(version) = python_version_of(&interpreter) {
+                versions.push((prefix.to_path_buf(), version));
+            }
         }
     }
     // An activated environment whose `bin/` is not on `PATH` (some editors
@@ -586,7 +590,15 @@ fn python_site_dirs() -> Vec<PathBuf> {
         }
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    site_dirs(&prefixes, home.as_deref())
+    site_dirs(&prefixes, &versions, home.as_deref())
+}
+
+/// `python3.12` for an interpreter that is, or links to, `python3.12`.
+fn python_version_of(interpreter: &Path) -> Option<String> {
+    let real = interpreter.canonicalize().ok()?;
+    let name = real.file_name()?.to_str()?;
+    let digits = name.strip_prefix("python3.")?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| name.to_string())
 }
 
 /// The `site-packages`/`dist-packages` directories that exist for the
@@ -594,7 +606,14 @@ fn python_site_dirs() -> Vec<PathBuf> {
 /// under `home`: Linux's `~/.local/lib/python3.X/site-packages` and
 /// macOS's `~/Library/Python/3.X/lib/python/site-packages` (where
 /// `pip install --user` puts packages for python.org's Python).
-fn site_dirs(prefixes: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
+///
+/// `known_versions` names the Python version of a prefix when its
+/// interpreter said so; other prefixes have their `lib` listed instead.
+fn site_dirs(
+    prefixes: &[PathBuf],
+    known_versions: &[(PathBuf, String)],
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut seen_prefixes: Vec<&PathBuf> = Vec::new();
     for prefix in prefixes {
@@ -602,14 +621,22 @@ fn site_dirs(prefixes: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
             continue;
         }
         seen_prefixes.push(prefix);
+        let known = known_versions
+            .iter()
+            .find(|(known, _)| known == prefix)
+            .map(|(_, version)| version.as_str());
+        let versions_under = |lib: &Path| match known {
+            Some(version) => vec![lib.join(version)],
+            None => python_version_dirs(lib),
+        };
         for lib in ["lib", "lib64"] {
-            for version in python_version_dirs(&prefix.join(lib)) {
+            for version in versions_under(&prefix.join(lib)) {
                 dirs.push(version.join("site-packages"));
                 dirs.push(version.join("dist-packages"));
             }
         }
         dirs.push(prefix.join("lib/python3/dist-packages"));
-        for version in python_version_dirs(&prefix.join("local/lib")) {
+        for version in versions_under(&prefix.join("local/lib")) {
             dirs.push(version.join("dist-packages"));
         }
     }
@@ -647,12 +674,13 @@ fn python_version_dirs(lib: &Path) -> Vec<PathBuf> {
     };
     let mut dirs: Vec<PathBuf> = entries
         .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
                 .is_some_and(|name| name.starts_with("python3"))
         })
+        .map(|entry| entry.path())
         .collect();
     dirs.sort();
     dirs.reverse();
@@ -887,64 +915,117 @@ fn parse_routing(content: &str) -> Routing {
     }
 }
 
-/// [`parse_routing`] for ansible-core's own routing table, without
-/// building a tree: the file is 370 KB of one fixed, machine-tidy shape
-/// (two-space indents, one entry per key), and a run that only wants a
-/// handful of names out of it should not pay for parsing all of it.
-/// `None` if the text is not in that shape, so the caller falls back to
-/// the YAML parser.
-fn scan_routing(content: &str) -> Option<Routing> {
-    let mut routing = Routing::default();
-    let mut in_routing = false;
-    let mut seen_routing = false;
-    let mut section: Option<&mut HashMap<String, Route>> = None;
-    let mut entry: Option<String> = None;
-    for line in content.lines() {
-        let text = line.trim();
-        if text.is_empty() || text.starts_with('#') {
-            continue;
-        }
-        if line.contains('\t') {
-            return None;
-        }
-        let indent = line.len() - line.trim_start().len();
-        match indent {
-            0 => {
-                in_routing = text == "plugin_routing:";
-                seen_routing |= in_routing;
-                section = None;
-                entry = None;
+/// ansible-core's own routing table, looked up a name at a time in its
+/// text rather than parsed: the file is 370 KB of one fixed, tidy shape
+/// (two-space indents, one entry per key), and a run that wants a few
+/// names out of it should not pay for all 3,800. Text in any other shape
+/// is parsed after all.
+/// An entry's name, and where its fields start, as byte offsets.
+type RoutingEntry = (std::ops::Range<usize>, usize);
+
+struct RoutingText {
+    content: String,
+    /// Each wanted section's entries: `(name, where its fields start)`,
+    /// sorted by name, as byte ranges into `content`.
+    sections: Vec<(&'static str, Vec<RoutingEntry>)>,
+    parsed: Option<Routing>,
+}
+
+impl RoutingText {
+    fn new(content: String) -> Self {
+        let mut sections: Vec<(&'static str, Vec<RoutingEntry>)> = Vec::new();
+        let mut shaped = !content.contains('\t');
+        let mut in_routing = false;
+        let mut current: Option<usize> = None;
+        let mut offset = 0;
+        for line in content.split_inclusive('\n') {
+            let start = offset;
+            offset += line.len();
+            let text = line.trim();
+            if text.is_empty() || text.starts_with('#') {
+                continue;
             }
-            2 if in_routing => {
-                section = match text {
-                    "modules:" => Some(&mut routing.modules),
-                    "action:" => Some(&mut routing.action),
-                    _ => None,
-                };
-                entry = None;
-            }
-            4 if section.is_some() => {
-                entry = text
-                    .strip_suffix(':')
-                    .map(|name| super::splitter::unquote(name).to_string());
-            }
-            6 => {
-                let (Some(routes), Some(name)) = (section.as_deref_mut(), entry.as_ref()) else {
-                    continue;
-                };
-                if text.starts_with("tombstone:") {
-                    routes.insert(name.clone(), Route::Tombstone);
-                } else if let Some(target) = text.strip_prefix("redirect:") {
-                    if !matches!(routes.get(name), Some(Route::Tombstone)) {
-                        let target = super::splitter::unquote(target.trim());
-                        routes.insert(name.clone(), Route::Redirect(target.to_string()));
-                    }
+            let indent = line.len() - line.trim_start().len();
+            match indent {
+                0 => {
+                    in_routing = text == "plugin_routing:";
+                    current = None;
                 }
+                2 if in_routing => {
+                    current = match text {
+                        "modules:" => Some("modules"),
+                        "action:" => Some("action"),
+                        _ => None,
+                    }
+                    .map(|name| {
+                        sections.push((name, Vec::new()));
+                        sections.len() - 1
+                    });
+                }
+                4 => {
+                    let Some(index) = current else { continue };
+                    let Some(name) = text.strip_suffix(':') else {
+                        shaped = false;
+                        continue;
+                    };
+                    let name = super::splitter::unquote(name);
+                    let name_start = start + line.find(name).unwrap_or(indent);
+                    sections[index]
+                        .1
+                        .push((name_start..name_start + name.len(), offset));
+                }
+                _ => {}
             }
-            _ => {}
+        }
+        for (_, entries) in &mut sections {
+            entries.sort_by(|a, b| content[a.0.clone()].cmp(&content[b.0.clone()]));
+        }
+        shaped &= !sections.is_empty() || content.is_empty();
+        let parsed = (!shaped).then(|| parse_routing(&content));
+        RoutingText {
+            content,
+            sections,
+            parsed,
         }
     }
-    seen_routing.then_some(routing)
+
+    fn get(&self, section: &str, name: &str) -> Option<Route> {
+        if let Some(parsed) = &self.parsed {
+            let routes = if section == "action" {
+                &parsed.action
+            } else {
+                &parsed.modules
+            };
+            return routes.get(name).cloned();
+        }
+        let (_, entries) = self.sections.iter().find(|(s, _)| *s == section)?;
+        let index = entries
+            .binary_search_by(|(range, _)| self.content[range.clone()].cmp(name))
+            .ok()?;
+        let mut route = None;
+        for line in self.content[entries[index].1..].split('\n') {
+            let indent = line.len() - line.trim_start().len();
+            let field = line.trim();
+            if field.is_empty() || field.starts_with('#') {
+                continue;
+            }
+            if indent <= 4 {
+                break;
+            }
+            if indent != 6 {
+                continue;
+            }
+            if field.starts_with("tombstone:") {
+                route = Some(Route::Tombstone);
+            } else if let Some(target) = field.strip_prefix("redirect:") {
+                if route.is_none() {
+                    let target = super::splitter::unquote(target.trim());
+                    route = Some(Route::Redirect(target.to_string()));
+                }
+            }
+        }
+        route
+    }
 }
 
 /// Whether the module defines or imports a top-level `main` — the
@@ -1373,6 +1454,7 @@ mod tests {
         // is listed once; a prefix that does not exist adds nothing.
         let dirs = site_dirs(
             &[prefix.clone(), prefix, tree.0.join("nowhere")],
+            &[],
             Some(&home),
         );
         assert_eq!(
@@ -1610,15 +1692,30 @@ mod tests {
     }
 
     #[test]
-    fn the_fast_routing_scan_agrees_with_the_parser() {
-        let content = "# comment\nplugin_routing:\n  connection:\n    x:\n      redirect: a.b.x\n  modules:\n    a:\n      redirect: ns.c.a\n    b:\n      tombstone:\n        removal_date: \"2020-01-01\"\n      redirect: ns.c.b\n    'c':\n      deprecation:\n        removal_version: \"2.0\"\n      redirect: \"ns.c.c\"\n  action:\n    d:\n      redirect: ns.c.d\nimport_redirection:\n  modules:\n    e:\n      redirect: nowhere\n";
-        let scanned = scan_routing(content).unwrap();
+    fn the_routing_text_lookup_agrees_with_the_parser() {
+        let content = "# comment\nplugin_routing:\n  connection:\n    x:\n      redirect: a.b.x\n  modules:\n    a:\n      redirect: ns.c.a\n    b:\n      tombstone:\n        removal_date: \"2020-01-01\"\n      redirect: ns.c.b\n    ab:\n      deprecation:\n        removal_version: \"2.0\"\n      redirect: \"ns.c.ab\"\n    plain:\n      deprecation:\n        removal_version: \"2.0\"\n  action:\n    d:\n      redirect: ns.c.d\nimport_redirection:\n  modules:\n    e:\n      redirect: nowhere\n";
+        let text = RoutingText::new(content.to_string());
+        assert!(
+            text.parsed.is_none(),
+            "the tidy shape is looked up, not parsed"
+        );
         let parsed = parse_routing(content);
-        assert_eq!(scanned.modules, parsed.modules);
-        assert_eq!(scanned.action, parsed.action);
-        assert_eq!(scanned.modules.len(), 3);
-        assert_eq!(scanned.modules.get("b"), Some(&Route::Tombstone));
-        assert!(scan_routing("not: routing\n").is_none());
+        for (section, routes) in [("modules", &parsed.modules), ("action", &parsed.action)] {
+            for name in ["a", "b", "ab", "plain", "d", "e", "x", "missing"] {
+                assert_eq!(
+                    text.get(section, name),
+                    routes.get(name).cloned(),
+                    "{section} {name}"
+                );
+            }
+        }
+        // Anything else is parsed.
+        let flow =
+            RoutingText::new("plugin_routing: {modules: {a: {redirect: n.c.a}}}\n".to_string());
+        assert_eq!(
+            flow.get("modules", "a"),
+            Some(Route::Redirect("n.c.a".into()))
+        );
     }
 
     #[test]

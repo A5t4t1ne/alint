@@ -81,16 +81,44 @@ const DEFAULT_KINDS: &[(Kind, &str)] = &[
 /// The kind upstream gives `rel_path` (`/`-separated, relative to the
 /// project), from its path alone.
 pub fn kind_of_path(rel_path: &str) -> Kind {
-    DEFAULT_KINDS
+    let path: Vec<&str> = rel_path
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    compiled()
         .iter()
-        .find(|(_, pattern)| glob_match(pattern, rel_path))
+        .find(|(_, alternatives)| {
+            alternatives
+                .iter()
+                .any(|segments| match_segments(segments, &path))
+        })
         .map_or(Kind::Yaml, |(kind, _)| *kind)
+}
+
+/// The table with every brace alternative expanded and split into
+/// segments, once per process.
+fn compiled() -> &'static [(Kind, Vec<Vec<String>>)] {
+    static COMPILED: std::sync::OnceLock<Vec<(Kind, Vec<Vec<String>>)>> =
+        std::sync::OnceLock::new();
+    COMPILED.get_or_init(|| {
+        DEFAULT_KINDS
+            .iter()
+            .map(|(kind, pattern)| {
+                let alternatives = expand_braces(pattern)
+                    .iter()
+                    .map(|p| p.split('/').map(str::to_string).collect())
+                    .collect();
+                (*kind, alternatives)
+            })
+            .collect()
+    })
 }
 
 /// `wcmatch`-style glob match with `GLOBSTAR | BRACE | DOTGLOB`: `**` as
 /// a whole segment matches any number of segments (none included),
 /// `{a,b}` alternatives, `*`/`?` within a segment, dotfiles matched like
 /// anything else.
+#[cfg(test)]
 fn glob_match(pattern: &str, path: &str) -> bool {
     expand_braces(pattern).iter().any(|pattern| {
         let pattern: Vec<&str> = pattern.split('/').collect();
@@ -120,13 +148,15 @@ fn expand_braces(pattern: &str) -> Vec<String> {
         .collect()
 }
 
-fn match_segments(pattern: &[&str], path: &[&str]) -> bool {
+fn match_segments<S: AsRef<str>>(pattern: &[S], path: &[&str]) -> bool {
     match pattern.split_first() {
         None => path.is_empty(),
-        Some((&"**", rest)) => (0..=path.len()).any(|skip| match_segments(rest, &path[skip..])),
+        Some((first, rest)) if first.as_ref() == "**" => {
+            (0..=path.len()).any(|skip| match_segments(rest, &path[skip..]))
+        }
         Some((segment, rest)) => match path.split_first() {
             Some((name, path_rest)) => {
-                match_segment(segment.as_bytes(), name.as_bytes())
+                match_segment(segment.as_ref().as_bytes(), name.as_bytes())
                     && match_segments(rest, path_rest)
             }
             None => false,

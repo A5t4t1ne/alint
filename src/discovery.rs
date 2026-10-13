@@ -74,6 +74,8 @@ pub fn discover_in(
     let mut tracer = Tracer {
         collector: &mut collector,
         traced: HashSet::new(),
+        role_dirs: HashMap::new(),
+        roles_followed: HashSet::new(),
         extended,
     };
     for path in &explicit_files {
@@ -86,15 +88,27 @@ pub fn discover_in(
     // lints it as one — it keeps a file once per kind it was reached as —
     // so the references are traced here too, for the kinds they imply.
     // A file that cannot reference anything is not even parsed for it.
+    // Reading them is the expensive part, and independent per file, so
+    // it happens in parallel; following what was read is quick.
+    use rayon::prelude::*;
+    let read: Vec<(&PathBuf, Vec<Reference>)> = walked_files
+        .par_iter()
+        .filter(|path| {
+            std::fs::read_to_string(path).is_ok_and(|content| {
+                ["import", "include", "roles"]
+                    .iter()
+                    .any(|word| content.contains(word))
+            })
+        })
+        .map(|path| (path, references(path, None, extended)))
+        .collect();
+    // Every walked file is traced here, so a role reference reaching one
+    // need not read it again.
     for path in &walked_files {
-        let may_reference = std::fs::read_to_string(path).is_ok_and(|content| {
-            ["import", "include", "roles"]
-                .iter()
-                .any(|word| content.contains(word))
-        });
-        if may_reference {
-            tracer.trace(path, None);
-        }
+        tracer.traced.insert((display_path(path), None));
+    }
+    for (_, found) in read {
+        tracer.follow_all(found);
     }
 
     let mut out = collector.out;
@@ -142,6 +156,23 @@ impl Excluder {
     /// itself reads `Docs/`. A path outside the patterns' root is not
     /// excluded by them.
     fn matches(&self, path: &Path) -> bool {
+        if self.matcher.is_empty() {
+            return false;
+        }
+        // The usual case, a plain relative path under the directory the
+        // patterns belong to, needs no path arithmetic.
+        if self.root == self.cwd
+            && path.is_relative()
+            && !path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            let relative = path.strip_prefix(".").unwrap_or(path);
+            return self
+                .matcher
+                .matched_path_or_any_parents(relative, false)
+                .is_ignore();
+        }
         let absolute = if path.is_absolute() {
             normalize(path)
         } else {
@@ -165,6 +196,9 @@ struct Collector {
     /// upstream resolves symlinks before it compares, so they are linted
     /// once, under the name they were first found by.
     seen: HashMap<PathBuf, usize>,
+    /// The working directory with symlinks resolved, which walked paths
+    /// (relative to it, or absolute) are keyed under.
+    real_root: PathBuf,
     /// Directories already walked in full, so a role referenced from
     /// several places is not re-walked once per reference.
     walked_dirs: HashSet<PathBuf>,
@@ -174,7 +208,9 @@ struct Collector {
 
 impl Collector {
     fn new(excludes: Excluder) -> Self {
+        let cwd = std::env::current_dir().unwrap_or_default();
         Collector {
+            real_root: cwd.canonicalize().unwrap_or(cwd),
             seen: HashMap::new(),
             walked_dirs: HashSet::new(),
             out: Vec::new(),
@@ -191,11 +227,28 @@ impl Collector {
     /// the same file seen first by the directory walk and then through
     /// an `import_tasks` is a tasks file, as upstream lints it.
     fn push(&mut self, path: PathBuf, force: bool, kind_hint: Option<FileKind>) -> bool {
+        self.push_as(path, force, kind_hint, true)
+    }
+
+    /// [`Self::push`], with the symlink resolution optional: a file the
+    /// directory walk found is where it says it is (the walk follows no
+    /// links), so its location is known without asking the filesystem.
+    fn push_as(
+        &mut self,
+        path: PathBuf,
+        force: bool,
+        kind_hint: Option<FileKind>,
+        resolve_links: bool,
+    ) -> bool {
         let rel = display_path(&path);
         if !force && self.excludes.matches(&path) {
             return false;
         }
-        let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+        let real = if resolve_links {
+            path.canonicalize().unwrap_or_else(|_| path.clone())
+        } else {
+            self.real_root.join(normalize(&path))
+        };
         if let Some(&index) = self.seen.get(&real) {
             let existing = &mut self.out[index];
             let by_path = classify_like_ansible_lint(&existing.rel_path, None);
@@ -221,9 +274,18 @@ impl Collector {
     /// walked before returns nothing: its files were handled then.
     fn walk_dir(&mut self, dir: &Path) -> Vec<PathBuf> {
         let mut found = Vec::new();
-        if !self.walked_dirs.insert(dir.to_path_buf()) {
+        // A directory inside one already walked has nothing new in it —
+        // the common case of a playbook's roles under the directory
+        // being linted.
+        let absolute = normalize(&self.excludes.cwd.join(dir));
+        if self
+            .walked_dirs
+            .iter()
+            .any(|walked| absolute.starts_with(walked))
+        {
             return found;
         }
+        self.walked_dirs.insert(absolute);
         let walker = WalkBuilder::new(dir)
             .follow_links(false)
             // The `ignore` crate's own default treats every dotfile and
@@ -247,10 +309,11 @@ impl Collector {
                 continue;
             }
             let path = entry.into_path();
-            if !self.excludes.matches(&path) {
-                found.push(path.clone());
+            if self.excludes.matches(&path) {
+                continue;
             }
-            self.push(path, false, None);
+            found.push(path.clone());
+            self.push_as(path, true, None, false);
         }
         found
     }
@@ -401,62 +464,108 @@ struct Tracer<'c> {
     /// other, a tasks file including itself), while still tracing a
     /// file again when a reference reaches it as something new.
     traced: HashSet<(String, Option<FileKind>)>,
+    /// Role names already looked up from a directory, and where (or
+    /// whether) they were found.
+    role_dirs: HashMap<(PathBuf, String), Option<PathBuf>>,
+    /// Role directories already followed.
+    roles_followed: HashSet<PathBuf>,
     extended: bool,
 }
 
-impl Tracer<'_> {
-    /// Trace one file. `hint` is the kind its reference implied, if any;
-    /// otherwise its kind is worked out from its path and content.
-    fn trace(&mut self, path: &Path, hint: Option<FileKind>) {
-        let rel = display_path(path);
-        if !self.traced.insert((rel.clone(), hint)) {
-            return;
-        }
-        let Ok(content) = std::fs::read_to_string(path) else {
-            return;
-        };
-        let Ok(parsed) = parse_str(&content) else {
-            return;
-        };
-        let dir = path.parent().unwrap_or_else(|| Path::new(""));
+/// One reference found in a file: what to follow, from where, and as
+/// what kind of file.
+enum Reference {
+    File {
+        dir: PathBuf,
+        target: String,
+        hint: Option<FileKind>,
+    },
+    Role {
+        dir: PathBuf,
+        name: String,
+    },
+}
 
-        for root in &parsed.docs {
-            let kind = hint.unwrap_or_else(|| {
-                if self.extended {
-                    classify(&rel, Some(root))
-                } else {
-                    classify_like_ansible_lint(&rel, Some(root))
-                }
-            });
-            let traced_kinds: &[FileKind] = if self.extended {
-                &[FileKind::Playbook, FileKind::Tasks, FileKind::Handlers]
+/// The references in one file, read the way upstream reads them (see
+/// [`Tracer`]). A pure function of the file, so that many files can be
+/// read in parallel before anything is followed.
+fn references(path: &Path, hint: Option<FileKind>, extended: bool) -> Vec<Reference> {
+    let mut found = Vec::new();
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return found;
+    };
+    let Ok(parsed) = parse_str(&content) else {
+        return found;
+    };
+    let rel = display_path(path);
+    let dir = path.parent().unwrap_or_else(|| Path::new(""));
+    let reader = ReferenceReader {
+        dir,
+        extended,
+        found: &mut found,
+    };
+    let mut reader = reader;
+
+    for root in &parsed.docs {
+        let kind = hint.unwrap_or_else(|| {
+            if extended {
+                classify(&rel, Some(root))
             } else {
-                &[FileKind::Playbook, FileKind::Tasks]
-            };
-            if !traced_kinds.contains(&kind) {
-                continue;
+                classify_like_ansible_lint(&rel, Some(root))
             }
-            // A playbook's entries are plays and a tasks file's are
-            // tasks, but upstream reads both the same way: each entry's
-            // keys, looked up in one table.
-            for entry in root.as_seq().unwrap_or(&[]) {
-                for (key, value) in entry.as_map().unwrap_or(&[]) {
-                    if let Some(key) = key.as_str() {
-                        self.entry_key(dir, key, value, kind);
-                    }
+        });
+        let traced_kinds: &[FileKind] = if extended {
+            &[FileKind::Playbook, FileKind::Tasks, FileKind::Handlers]
+        } else {
+            &[FileKind::Playbook, FileKind::Tasks]
+        };
+        if !traced_kinds.contains(&kind) {
+            continue;
+        }
+        // A playbook's entries are plays and a tasks file's are tasks,
+        // but upstream reads both the same way: each entry's keys,
+        // looked up in one table.
+        for entry in root.as_seq().unwrap_or(&[]) {
+            for (key, value) in entry.as_map().unwrap_or(&[]) {
+                if let Some(key) = key.as_str() {
+                    reader.entry_key(key, value, kind);
                 }
-                if self.extended && kind != FileKind::Playbook {
-                    // A tasks file's own tasks, searched the way a
-                    // playbook's task lists are.
-                    self.task(dir, entry, kind);
-                }
+            }
+            if extended && kind != FileKind::Playbook {
+                // A tasks file's own tasks, searched the way a playbook's
+                // task lists are.
+                reader.task(entry, kind);
             }
         }
+    }
+    found
+}
+
+struct ReferenceReader<'a> {
+    dir: &'a Path,
+    extended: bool,
+    found: &'a mut Vec<Reference>,
+}
+
+impl ReferenceReader<'_> {
+    fn file(&mut self, target: &str, hint: Option<FileKind>) {
+        self.found.push(Reference::File {
+            dir: self.dir.to_path_buf(),
+            target: target.to_string(),
+            hint,
+        });
+    }
+
+    fn role(&mut self, name: &str) {
+        self.found.push(Reference::Role {
+            dir: self.dir.to_path_buf(),
+            name: name.to_string(),
+        });
     }
 
     /// One key of a play (or of a tasks file's task): upstream's
     /// `play_children` dispatch table.
-    fn entry_key(&mut self, dir: &Path, key: &str, value: &Node, parent: FileKind) {
+    fn entry_key(&mut self, key: &str, value: &Node, parent: FileKind) {
         match key {
             "tasks" | "pre_tasks" | "post_tasks" | "handlers" | "block" => {
                 // What an include in this list reaches, which decides
@@ -472,20 +581,20 @@ impl Tracer<'_> {
                     _ => FileKind::Unknown,
                 };
                 for task in value.as_seq().unwrap_or(&[]) {
-                    self.task(dir, task, reached);
+                    self.task(task, reached);
                 }
             }
             "roles" | "dependencies" => {
                 for entry in value.as_seq().unwrap_or(&[]) {
                     if let Some(name) = role_name(entry) {
-                        self.role(name, dir);
+                        self.role(name);
                     }
                 }
             }
             "vars_files" if self.extended => {
                 for entry in value.as_seq().unwrap_or(&[]) {
                     if let Some(target) = entry.as_str() {
-                        self.follow(dir, target, None);
+                        self.file(target, None);
                     }
                 }
             }
@@ -498,7 +607,7 @@ impl Tracer<'_> {
                     parent
                 };
                 if let Some(target) = include_target(value) {
-                    self.follow(dir, target, Some(reached));
+                    self.file(target, Some(reached));
                 }
             }
             _ => {}
@@ -508,11 +617,12 @@ impl Tracer<'_> {
     /// One task of a task list (`taskshandlers_children`): an include,
     /// else a role import, else a block to search in turn. `reached` is
     /// the kind an include here leads to.
-    fn task(&mut self, dir: &Path, task: &Node, reached: FileKind) {
+    fn task(&mut self, task: &Node, reached: FileKind) {
         let hint = Some(reached);
+        let extended = self.extended;
         let includes = INCLUSION_ACTIONS
             .iter()
-            .chain(LEGACY_INCLUSION_ACTIONS.iter().filter(|_| self.extended));
+            .chain(LEGACY_INCLUSION_ACTIONS.iter().filter(|_| extended));
         for action in includes {
             if let Some(args) = task.get(action) {
                 if let Some(target) = include_target(args) {
@@ -521,7 +631,7 @@ impl Tracer<'_> {
                     } else {
                         hint
                     };
-                    self.follow(dir, target, hint);
+                    self.file(target, hint);
                 }
                 return;
             }
@@ -529,7 +639,7 @@ impl Tracer<'_> {
         for action in ROLE_ACTIONS {
             if let Some(args) = task.get(action) {
                 if let Some(name) = args.get("name").and_then(Node::as_str) {
-                    self.role(name, dir);
+                    self.role(name);
                 }
                 return;
             }
@@ -537,15 +647,40 @@ impl Tracer<'_> {
         if self.extended {
             for action in INCLUDE_VARS_ACTIONS {
                 if let Some(target) = task.get(action).and_then(include_target) {
-                    self.follow(dir, target, None);
+                    self.file(target, None);
                 }
             }
         }
         if task.has("block") {
             for section in ["block", "rescue", "always"] {
                 for inner in task.get(section).and_then(Node::as_seq).unwrap_or(&[]) {
-                    self.task(dir, inner, reached);
+                    self.task(inner, reached);
                 }
+            }
+        }
+    }
+}
+
+impl Tracer<'_> {
+    /// Trace one file. `hint` is the kind its reference implied, if any;
+    /// otherwise its kind is worked out from its path and content.
+    fn trace(&mut self, path: &Path, hint: Option<FileKind>) {
+        let rel = display_path(path);
+        // Reached as the kind its path already says it is: the same
+        // reading as without the hint, and done once.
+        let hint = hint.filter(|kind| *kind != classify_like_ansible_lint(&rel, None));
+        if !self.traced.insert((rel, hint)) {
+            return;
+        }
+        let found = references(path, hint, self.extended);
+        self.follow_all(found);
+    }
+
+    fn follow_all(&mut self, found: Vec<Reference>) {
+        for reference in found {
+            match reference {
+                Reference::File { dir, target, hint } => self.follow(&dir, &target, hint),
+                Reference::Role { dir, name } => self.role(&name, &dir),
             }
         }
     }
@@ -566,9 +701,22 @@ impl Tracer<'_> {
             None if name.contains('.') => return,
             None => name,
         };
-        let Some(role_dir) = find_role_dir(dir, local_name) else {
+        let key = (dir.to_path_buf(), local_name.to_string());
+        let found = match self.role_dirs.get(&key) {
+            Some(found) => found.clone(),
+            None => {
+                let found = find_role_dir(dir, local_name);
+                self.role_dirs.insert(key, found.clone());
+                found
+            }
+        };
+        let Some(role_dir) = found else {
             return;
         };
+        // A role already followed has nothing new to give.
+        if !self.roles_followed.insert(role_dir.clone()) {
+            return;
+        }
         let files = if self.extended {
             self.collector.walk_dir(&role_dir)
         } else {
