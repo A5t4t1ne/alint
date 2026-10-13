@@ -84,16 +84,13 @@ fn replace_delimited(text: &str, open: &str, close: &str, placeholder: &str) -> 
     out
 }
 
-/// The command line the shell rules judge: the free-form string or
-/// `cmd`, with a list-valued `cmd` joined by spaces the way upstream's
-/// `get_cmd_args` joins it, and Jinja masked out.
-fn shell_command_line<'a>(action: &Action<'a>) -> Option<Cow<'a, str>> {
-    if let Some(text) = action.command_text() {
-        return Some(unjinja(text));
-    }
-    let items = action.arg("cmd")?.as_seq()?;
-    let joined: Vec<&str> = items.iter().filter_map(Node::as_str).collect();
-    Some(Cow::Owned(unjinja(&joined.join(" ")).into_owned()))
+/// The command line the shell rules judge — [`command_line`] with Jinja
+/// masked out.
+fn shell_command_line<'a>(action: &'a Action<'_>) -> Option<Cow<'a, str>> {
+    Some(match command_line(action)? {
+        Cow::Borrowed(text) => unjinja(text),
+        Cow::Owned(text) => Cow::Owned(unjinja(&text).into_owned()),
+    })
 }
 
 /// Leading `VAR=value` environment assignments in a command line.
@@ -456,16 +453,62 @@ impl Rule for InlineEnvVarRule {
         if action.short_module() != "command" {
             return;
         }
-        let Some(text) = action.command_text() else {
+        // Upstream's test, as written: the first word of the command
+        // line holds an `=` (`FOO=bar prog`), or the task passes the
+        // module something it does not take — which, for a command, is
+        // usually an environment variable written as a parameter.
+        let Some(first) = command_line(action)
+            .and_then(|line| line.split_whitespace().next().map(str::to_string))
+        else {
             return;
         };
-        if leading_env_assignment(text).is_some() {
+        let unexpected = action
+            .params()
+            .and_then(Node::as_map)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(|(key, _)| key.as_str())
+            .any(|key| !COMMAND_PARAMS.contains(&key));
+        if unexpected || first.contains('=') {
             ctx.report(
                 "inline-env-var",
                 action.key_span,
                 "Use the `environment:` keyword instead of setting variables inline in `command`",
             );
         }
+    }
+}
+
+/// The parameters `command` takes (upstream's `expected_args`).
+const COMMAND_PARAMS: &[&str] = &[
+    "argv",
+    "chdir",
+    "creates",
+    "executable",
+    "expand_argument_vars",
+    "removes",
+    "stdin",
+    "stdin_add_newline",
+    "strip_empty_ends",
+    "cmd",
+];
+
+/// The command line as upstream's `get_cmd_args` reads it: `cmd` — a
+/// list joined with spaces — or else the free-form command.
+fn command_line<'a>(action: &'a Action<'_>) -> Option<Cow<'a, str>> {
+    match action.arg("cmd") {
+        Some(cmd) => match &cmd.value {
+            crate::yaml::Value::Str(text) => Some(Cow::Borrowed(text.as_str())),
+            crate::yaml::Value::Seq(items) => Some(Cow::Owned(
+                items
+                    .iter()
+                    .filter_map(Node::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )),
+            _ => None,
+        },
+        None => action.raw_params().map(Cow::Borrowed),
     }
 }
 
@@ -502,17 +545,10 @@ impl Rule for NoChangedWhenRule {
         if task.get("changed_when").is_some() {
             return;
         }
-        // `creates`/`removes` already make the task idempotent — whether
-        // written as module arguments or in the task's own `args:`
-        // mapping, which is where a free-form command has to put them.
-        // (ansible-lint merges `args:` into the action before looking,
-        // so both spellings count there too.)
-        let in_args = |name: &str| task.get("args").and_then(|args| args.get(name)).is_some();
-        if action.has_param("creates")
-            || action.has_param("removes")
-            || in_args("creates")
-            || in_args("removes")
-        {
+        // `creates`/`removes` already make the task idempotent — however
+        // they are written: as module arguments, inline in the command
+        // line (`creates=/x echo hi`), or in the task's own `args:`.
+        if action.has_param("creates") || action.has_param("removes") {
             return;
         }
         // Fire-and-forget: nothing is waiting on the result, so there is
@@ -626,6 +662,42 @@ fn line_sets_pipefail(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::rules::testutil::{has_rule, lint_tasks};
+
+    /// Upstream's test: the first word of the command holds an `=`, or
+    /// `command` is passed something it does not take. `creates=` and
+    /// friends inline are parameters, not environment variables.
+    #[test]
+    fn inline_env_var_follows_upstream() {
+        let flagged = |src: &str| has_rule(&lint_tasks(src), "inline-env-var");
+        assert!(flagged(
+            "- name: T\n  ansible.builtin.command: FOO=bar prog\n  changed_when: false\n"
+        ));
+        assert!(!flagged(
+            "- name: T\n  ansible.builtin.command: creates=/x echo hi\n"
+        ));
+        assert!(!flagged(
+            "- name: T\n  ansible.builtin.command: echo hi chdir=/tmp\n  changed_when: false\n"
+        ));
+        assert!(!flagged("- name: T\n  ansible.builtin.command:\n    cmd: echo hi\n    chdir: /tmp\n  changed_when: false\n"));
+        assert!(flagged("- name: T\n  ansible.builtin.command:\n    cmd: echo hi\n    FOO: bar\n  changed_when: false\n"));
+        assert!(flagged(
+            "- name: T\n  ansible.builtin.command:\n    cmd: [A=1, prog]\n  changed_when: false\n"
+        ));
+    }
+
+    #[test]
+    fn inline_parameters_count_for_no_changed_when() {
+        let flagged = |src: &str| has_rule(&lint_tasks(src), "no-changed-when");
+        assert!(!flagged(
+            "- name: T\n  ansible.builtin.command: creates=/x echo hi\n"
+        ));
+        assert!(!flagged(
+            "- name: T\n  ansible.builtin.command: echo hi\n  args:\n    removes: /x\n"
+        ));
+        assert!(flagged(
+            "- name: T\n  ansible.builtin.command: echo creates\n"
+        ));
+    }
 
     #[test]
     fn shell_without_shell_features_is_flagged() {

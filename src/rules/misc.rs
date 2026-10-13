@@ -708,6 +708,20 @@ mod tests {
     use crate::rules::testutil::{has_rule, lint, lint_tasks, lint_tasks_with_extras};
 
     #[test]
+    fn package_latest_reads_free_form_arguments() {
+        let flagged = |src: &str| has_rule(&lint_tasks(src), "package-latest");
+        assert!(flagged(
+            "- name: T\n  ansible.builtin.pip: name=pymongo state=latest\n"
+        ));
+        assert!(!flagged(
+            "- name: T\n  ansible.builtin.pip: name=pymongo state=present\n"
+        ));
+        assert!(!flagged(
+            "- name: T\n  ansible.builtin.apt: name=x state=latest only_upgrade=yes\n"
+        ));
+    }
+
+    #[test]
     fn local_action_is_flagged() {
         let bad = lint_tasks(
             "- name: T\n  local_action: ansible.builtin.command echo hi\n  changed_when: false\n",

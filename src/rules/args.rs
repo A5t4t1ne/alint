@@ -34,7 +34,6 @@
 //! [validation]: https://github.com/ansible/ansible/blob/devel/lib/ansible/module_utils/common/validation.py
 
 use crate::ansible::argspecs::{ArgType, ModuleSpec};
-use crate::ansible::keywords::is_builtin_module;
 use crate::ansible::{Action, Task};
 use crate::config::Profile;
 use crate::rules::coerce::{is_templated, uncoercible};
@@ -68,21 +67,17 @@ impl Rule for ArgsRule {
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
-        let (spec, module) = if let Some(module) = builtin_module(action) {
-            if is_action_plugin(module)
-                || (!ctx.file.extra_checks && passes_through_an_action_plugin(module))
-            {
-                return;
-            }
-            let Some(spec) = ctx.file.collections.and_then(|c| c.builtin_spec(module)) else {
-                return;
-            };
-            (spec, module)
-        } else {
-            let Some(spec) = third_party_spec(action, ctx) else {
-                return;
-            };
-            (spec, action.module)
+        // `args: "{{ x }}"` supplies the whole argument set at runtime;
+        // upstream skips such a task outright, and so does alint.
+        if task
+            .get("args")
+            .and_then(Node::as_str)
+            .is_some_and(|text| text.contains("{{") || text.contains("{%"))
+        {
+            return;
+        }
+        let Some((spec, module)) = module_spec(action, ctx) else {
+            return;
         };
 
         // `action:`/`local_action:` in mapping form carry the module name
@@ -90,41 +85,51 @@ impl Rule for ArgsRule {
         // parameter of the module.
         let action_form = task.get("action").is_some() || task.get("local_action").is_some();
 
-        if let Some(args) = action.args {
+        if let Some(args) = action.params() {
             check_supplied(spec, module, args, action_form, ctx);
         }
         check_required(task, action, spec, module, ctx);
     }
 }
 
-/// The short name of the `ansible.builtin` module a task invokes, if it
-/// invokes one at all.
+/// The spec to check a task against, and the name to call the module
+/// by — or `None` when there is nothing trustworthy to check against.
 ///
-/// Deliberately stricter than [`Action::short_module`]: that resolves a
-/// handful of third-party FQCNs to bare names for rule tables keyed on
-/// them, which is the wrong reading here. A collection's own `service`
-/// module has nothing to do with `ansible.builtin.service`, and checking
-/// one against the other's spec would invent findings — so a name that is
-/// still qualified after stripping the `ansible.` prefixes is rejected.
-fn builtin_module<'a>(action: &Action<'a>) -> Option<&'a str> {
-    let name = action
-        .module
-        .strip_prefix("ansible.builtin.")
-        .or_else(|| action.module.strip_prefix("ansible.legacy."))
-        .unwrap_or(action.module);
-    if name.contains('.') {
-        return None;
+/// The action is resolved the way ansible-lint resolves it (see
+/// [`crate::ansible::collections::Collections::resolve_action`]), so an
+/// unqualified `mysql_user` is checked as the `community.mysql.mysql_user`
+/// it is routed to, and `ansible.builtin.seboolean` as the
+/// `ansible.posix.seboolean` it became. Without ansible-core there is
+/// nothing to resolve against, and only a third-party module named by its
+/// FQCN can still be checked.
+fn module_spec<'a>(action: &Action<'a>, ctx: &Ctx) -> Option<(&'static ModuleSpec, &'a str)> {
+    let collections = ctx.file.collections?;
+    if !collections.has_core() {
+        return third_party_spec(action, ctx).map(|spec| (spec, action.module));
     }
-    is_builtin_module(name).then_some(name)
+    let target = collections.resolve_action(action.module)?;
+    match target.strip_prefix("ansible.builtin.") {
+        Some(short) => {
+            if is_action_plugin(short)
+                || (!ctx.file.extra_checks && passes_through_an_action_plugin(short))
+            {
+                return None;
+            }
+            let spec = collections.builtin_spec(short)?;
+            // `spec.name` is the short name, leaked for the run.
+            Some((spec, spec.name))
+        }
+        None => Some((collections.module_spec(&target)?, action.module)),
+    }
 }
 
-/// The installed spec of a module named by a third-party FQCN.
+/// The installed spec of a module named by a third-party FQCN, for when
+/// there is no ansible-core to resolve a name against.
 ///
 /// Only a fully qualified name is looked up. An unqualified one could be
-/// any collection's, depending on the play's `collections:` keyword and
-/// on what is installed, and resolving it wrongly would check the task
-/// against some other module's spec. Action-plugin modules need no list
-/// here: the loader recognizes them by their missing `main()`.
+/// any collection's, and without ansible-core's routing table there is
+/// no telling which. Action-plugin modules need no list here: the loader
+/// recognizes them by their missing `main()`.
 fn third_party_spec(action: &Action, ctx: &Ctx) -> Option<&'static ModuleSpec> {
     if action.module.matches('.').count() < 2
         || action.module.starts_with("ansible.builtin.")
@@ -316,16 +321,22 @@ fn check_required(
     module: &str,
     ctx: &mut Ctx,
 ) {
-    // `args:` merges a mapping in at runtime; `module_defaults` supplies
-    // values from the play or an enclosing block; a free-form string is
-    // the module's own shorthand for its main parameter. In each case the
-    // task text simply does not show what was provided, so requiring
-    // anything here would be guessing.
-    if task.get("args").is_some() || task.module_defaults_in_scope || action.free_form.is_some() {
+    // A templated `args:` resolves to a mapping only at runtime;
+    // `module_defaults` supplies values from the play or an enclosing
+    // block; a free-form word that is not `key=value` is the module's own
+    // shorthand for its main parameter. In each case the task text simply
+    // does not show what was provided, so requiring anything here would
+    // be guessing. (An `args:` *mapping* is merged into the parameters,
+    // as Ansible merges it, and so is checked like the rest.)
+    let templated_args = task.get("args").is_some_and(|args| args.as_map().is_none());
+    if templated_args || task.module_defaults_in_scope || action.raw_params().is_some() {
         return;
     }
-    let supplied = action.args.and_then(Node::as_map).unwrap_or(&[]);
+    let supplied = action.params().and_then(Node::as_map).unwrap_or(&[]);
     for param in spec.params.iter().filter(|param| param.required) {
+        if is_documented_but_conditional(module, param.name, action) {
+            continue;
+        }
         let present = supplied
             .iter()
             .filter_map(|(key, _)| key.as_str())
@@ -340,9 +351,87 @@ fn check_required(
     }
 }
 
+/// Parameters a builtin module's documentation marks required that its
+/// code only requires sometimes — found by running every ansible-core
+/// module with no arguments and comparing what it demands against its
+/// documentation. `git` is the one: `dest` may be left out with
+/// `clone: false`, which only checks an existing repository.
+fn is_documented_but_conditional(module: &str, param: &str, action: &Action) -> bool {
+    match (module, param) {
+        ("git", "dest") => action
+            .arg("clone")
+            .is_some_and(|clone| !clone.truthy() && !is_templated(clone)),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::rules::testutil::{has_rule, lint_tasks, lint_tasks_with_extras};
+
+    /// `apt: pkg=x state=installed` is checked like its dict form.
+    #[test]
+    fn free_form_arguments_are_checked() {
+        assert!(has_rule(
+            &lint_tasks("- name: T\n  ansible.builtin.apt: name=x state=installed\n"),
+            "args[choice]"
+        ));
+        assert!(has_rule(
+            &lint_tasks("- name: T\n  ansible.builtin.apt: name=x colour=red\n"),
+            "args[unknown]"
+        ));
+        assert!(
+            !lint_tasks("- name: T\n  ansible.builtin.apt: name=x state=present\n")
+                .iter()
+                .any(|(id, _)| id.starts_with("args"))
+        );
+    }
+
+    /// `args:` is merged into the module's arguments, so what it supplies
+    /// is supplied, and what it misspells is misspelled.
+    #[test]
+    fn the_args_keyword_is_merged() {
+        let src = "- name: T\n  ansible.builtin.git:\n    version: v1\n  args:\n    repo: x\n    dest: /y\n";
+        assert!(!lint_tasks(src).iter().any(|(id, _)| id.starts_with("args")));
+        let src = "- name: T\n  ansible.builtin.git:\n    repo: x\n    dest: /y\n  args:\n    colour: red\n";
+        assert!(has_rule(&lint_tasks(src), "args[unknown]"));
+        // A templated `args:` hides everything, as upstream skips it.
+        let src =
+            "- name: T\n  ansible.builtin.git:\n    colour: red\n  args: \"{{ git_args }}\"\n";
+        assert!(!lint_tasks(src).iter().any(|(id, _)| id.starts_with("args")));
+    }
+
+    /// A short name routed to a collection is checked against that
+    /// collection's module, as upstream checks it.
+    #[test]
+    fn routed_names_are_checked_against_where_they_lead() {
+        assert!(has_rule(
+            &lint_tasks("- name: T\n  widget: name=x state=bogus\n"),
+            "args[choice]"
+        ));
+        assert!(has_rule(
+            &lint_tasks("- name: T\n  acme.tools.old_widget:\n    state: present\n"),
+            "args[missing]"
+        ));
+        assert!(has_rule(
+            &lint_tasks("- name: T\n  ansible.builtin.widget:\n    name: x\n    colour: red\n"),
+            "args[unknown]"
+        ));
+    }
+
+    /// `git` documents `dest` as required, but `clone: false` only
+    /// inspects an existing checkout and needs none.
+    #[test]
+    fn git_needs_no_dest_without_cloning() {
+        let missing = |src: &str| has_rule(&lint_tasks(src), "args[missing]");
+        assert!(missing("- name: T\n  ansible.builtin.git:\n    repo: x\n"));
+        assert!(!missing(
+            "- name: T\n  ansible.builtin.git:\n    repo: x\n    clone: false\n"
+        ));
+        assert!(!missing(
+            "- name: T\n  ansible.builtin.git: repo=x clone=no\n"
+        ));
+    }
 
     fn ids(src: &str) -> Vec<String> {
         lint_tasks(src).into_iter().map(|(id, _)| id).collect()
@@ -633,7 +722,7 @@ mod tests {
 
         use crate::ansible::collections::Collections;
         use crate::config::Config;
-        use crate::rules::testutil::{lint, lint_with_config};
+        use crate::rules::testutil::lint_with_config;
 
         const WIDGET: &str = r#"DOCUMENTATION = r'''
 module: widget
@@ -743,11 +832,13 @@ def main():
                 .is_empty());
             // Unqualified: which collection it means depends on the play.
             assert!(installed.ids("  widget:\n    colour: red\n").is_empty());
-            // No collections configured at all, as in every other test.
-            let src = "- name: T\n  acme.tools.widget:\n    colour: red\n";
-            assert!(!lint("roles/r/tasks/main.yml", src)
-                .iter()
-                .any(|(id, _)| id.starts_with("args")));
+            // No collections configured at all.
+            let src = "- name: T\n  acme.tools.gadget:\n    colour: red\n";
+            assert!(
+                !lint_with_config("roles/r/tasks/main.yml", src, &Config::default())
+                    .iter()
+                    .any(|(id, _)| id.starts_with("args"))
+            );
         }
     }
 }

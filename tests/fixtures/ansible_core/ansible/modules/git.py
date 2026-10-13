@@ -13,6 +13,8 @@ options:
     required: true
   version:
     type: str
+  clone:
+    type: bool
 '''
 
 

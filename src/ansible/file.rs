@@ -7,7 +7,7 @@ use crate::yaml::{LoadWarning, Node};
 
 /// What role a YAML file plays in an Ansible project. Determines which
 /// rules apply and how the document is interpreted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileKind {
     Playbook,
     /// A tasks file (`roles/*/tasks/*.yml` or a bare list of tasks).

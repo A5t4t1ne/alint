@@ -5,10 +5,13 @@
 //! (zero-copy), so building them costs a handful of small allocations per
 //! file.
 
+use std::borrow::Cow;
+
 use crate::yaml::{Node, Span, Value};
 
 use super::file::{FileKind, LintFile};
 use super::keywords::{is_builtin_module, is_task_keyword};
+use super::splitter;
 
 /// A play inside a playbook.
 pub struct Play<'a> {
@@ -50,11 +53,21 @@ pub struct Action<'a> {
     pub module: &'a str,
     /// Span of the key naming the module — the natural diagnostic anchor.
     pub key_span: Span,
-    /// Argument mapping for dict-form invocations. For `action:`/
-    /// `local_action:` map form this includes the `module` entry itself.
+    /// Argument mapping for dict-form invocations, as written. For the
+    /// `action:`/`local_action:` map form this includes the `module`
+    /// entry itself. Rules asking about parameters want [`Action::params`],
+    /// which also sees `key=value` arguments and the task's `args:`.
     pub args: Option<&'a Node>,
-    /// Free-form argument string, e.g. `command: echo hi`.
+    /// Free-form argument string as written, e.g. `command: echo hi` or
+    /// the part of `action: copy src=a dest=b` after the module name.
     pub free_form: Option<&'a str>,
+    /// The arguments as Ansible's `ModuleArgsParser` sees them, when they
+    /// differ from `args`: `key=value` pairs parsed out of the free-form
+    /// string and the task's `args:` mapping merged in.
+    normalized: Option<Node>,
+    /// What is left of the free-form string once its `key=value` pairs
+    /// are taken out (Ansible's `_raw_params`).
+    raw_params: Option<Cow<'a, str>>,
 }
 
 impl<'a> Action<'a> {
@@ -100,31 +113,37 @@ impl<'a> Action<'a> {
         }
     }
 
-    pub fn arg(&self, name: &str) -> Option<&'a Node> {
-        self.args?.get(name)
+    /// The module's arguments the way Ansible hands them to it: the
+    /// dict form as written, or the `key=value` pairs of a free-form
+    /// string, with the task's `args:` mapping merged underneath.
+    pub fn params(&self) -> Option<&Node> {
+        self.normalized.as_ref().or(self.args)
     }
 
-    /// Whether a parameter is present in either dict args or as a
-    /// `name=value` pair inside the free-form string.
+    pub fn arg(&self, name: &str) -> Option<&Node> {
+        self.params()?.get(name)
+    }
+
+    /// Whether a parameter is passed, in whichever form.
     pub fn has_param(&self, name: &str) -> bool {
-        if self.arg(name).is_some() {
-            return true;
-        }
-        match self.free_form {
-            Some(text) => text.split_whitespace().any(|token| {
-                token
-                    .strip_prefix(name)
-                    .is_some_and(|rest| rest.starts_with('='))
-            }),
-            None => false,
-        }
+        self.arg(name).is_some()
     }
 
-    /// The command text for command-ish modules: the free-form string or
-    /// the `cmd` argument.
-    pub fn command_text(&self) -> Option<&'a str> {
-        self.free_form
-            .or_else(|| self.arg("cmd").and_then(|n| n.as_str()))
+    /// The free-form part of the arguments that is not a `key=value`
+    /// pair (Ansible's `_raw_params`): the command line of `command`,
+    /// the file name of `include_tasks`.
+    pub fn raw_params(&self) -> Option<&str> {
+        self.raw_params.as_deref()
+    }
+
+    /// The command text for command-ish modules: the `cmd` argument, or
+    /// else the free-form command line — without the `creates=`-style
+    /// parameters that may ride along in it — the way upstream's
+    /// `get_cmd_args` picks it.
+    pub fn command_text(&self) -> Option<&str> {
+        self.arg("cmd")
+            .and_then(Node::as_str)
+            .or_else(|| self.raw_params())
     }
 }
 
@@ -259,62 +278,182 @@ fn collect_tasks<'a>(
 /// Find the module invocation in a task mapping: either the first key that
 /// is not a task keyword, or the `action:`/`local_action:` forms.
 fn detect_action<'a>(map: &'a [(Node, Node)]) -> Option<Action<'a>> {
+    // The task's `args:` keyword: a mapping is merged underneath the
+    // module's own arguments (which win on a clash), as Ansible does.
+    let task_args = map
+        .iter()
+        .find(|(k, _)| k.as_str() == Some("args"))
+        .map(|(_, v)| v)
+        .filter(|v| v.as_map().is_some());
+
     for (key_node, value) in map {
         let Some(key) = key_node.as_str() else {
             continue;
         };
 
         if key == "action" || key == "local_action" {
-            match &value.value {
+            return match &value.value {
                 Value::Str(text) => {
-                    let mut parts = text.splitn(2, char::is_whitespace);
-                    let module = parts.next().filter(|m| !m.is_empty())?;
-                    let rest = parts.next().map(str::trim).filter(|r| !r.is_empty());
-                    return Some(Action {
+                    let (module, rest) = split_module_string(text)?;
+                    Some(Action::new(
                         module,
-                        key_span: key_node.span,
-                        args: None,
-                        free_form: rest,
-                    });
+                        key_node.span,
+                        None,
+                        rest,
+                        value.span,
+                        task_args,
+                    ))
                 }
                 Value::Map(_) => {
-                    let module = value.get("module")?.as_str()?;
-                    return Some(Action {
+                    let spec = value.get("module")?;
+                    let (module, rest) = split_module_string(spec.as_str()?)?;
+                    Some(Action::new(
                         module,
-                        key_span: key_node.span,
-                        args: Some(value),
-                        free_form: None,
-                    });
+                        key_node.span,
+                        Some(value),
+                        rest,
+                        spec.span,
+                        task_args,
+                    ))
                 }
-                _ => return None,
-            }
+                _ => None,
+            };
         }
 
         if !is_task_keyword(key) {
             return Some(match &value.value {
-                Value::Str(text) => Action {
-                    module: key,
-                    key_span: key_node.span,
-                    args: None,
-                    free_form: Some(text),
-                },
-                Value::Map(_) => Action {
-                    module: key,
-                    key_span: key_node.span,
-                    args: Some(value),
-                    free_form: None,
-                },
+                Value::Str(text) => {
+                    Action::new(key, key_node.span, None, Some(text), value.span, task_args)
+                }
+                Value::Map(_) => {
+                    Action::new(key, key_node.span, Some(value), None, value.span, task_args)
+                }
                 // e.g. `setup:` with null args.
-                _ => Action {
-                    module: key,
-                    key_span: key_node.span,
-                    args: None,
-                    free_form: None,
-                },
+                _ => Action::new(key, key_node.span, None, None, value.span, task_args),
             });
         }
     }
     None
+}
+
+/// The module name and the rest of an `action: <module> <args>` string,
+/// split the way Ansible splits it — so `{{ packager }} pkg=x` names the
+/// templated module `{{ packager }}`, not `{{`.
+fn split_module_string(text: &str) -> Option<(&str, Option<&str>)> {
+    let first = splitter::split_args(text)
+        .and_then(|tokens| tokens.into_iter().next())
+        .map(|token| token.trim().to_string());
+    let module_len = match &first {
+        Some(token) if !token.is_empty() && text.trim_start().starts_with(token.as_str()) => {
+            token.len()
+        }
+        // Unbalanced quoting: fall back to the first whitespace-separated word.
+        _ => text
+            .trim_start()
+            .find(char::is_whitespace)
+            .unwrap_or(text.trim_start().len()),
+    };
+    let trimmed = text.trim_start();
+    let module = &trimmed[..module_len];
+    if module.is_empty() {
+        return None;
+    }
+    let rest = trimmed[module_len..].trim();
+    Some((module, (!rest.is_empty()).then_some(rest)))
+}
+
+/// Modules whose free-form string is a command line (`MODULE_REQUIRE_ARGS`):
+/// only a few known parameters are pulled out of it as `key=value`.
+fn takes_raw_command(module: &str) -> bool {
+    let short = module
+        .strip_prefix("ansible.builtin.")
+        .or_else(|| module.strip_prefix("ansible.legacy."))
+        .unwrap_or(module);
+    matches!(
+        short,
+        "command" | "raw" | "script" | "shell" | "win_command" | "win_shell"
+    ) || matches!(
+        module,
+        "ansible.windows.win_command" | "ansible.windows.win_shell"
+    )
+}
+
+impl<'a> Action<'a> {
+    /// Assemble an action and work out its effective parameters.
+    /// `dict` is the argument mapping as written (for the `action:` map
+    /// form, the whole mapping including `module`), `free_form` the
+    /// argument string, `span` where that string sits.
+    fn new(
+        module: &'a str,
+        key_span: Span,
+        dict: Option<&'a Node>,
+        free_form: Option<&'a str>,
+        span: Span,
+        task_args: Option<&'a Node>,
+    ) -> Self {
+        let mut action = Action {
+            module,
+            key_span,
+            args: dict,
+            free_form,
+            normalized: None,
+            raw_params: None,
+        };
+
+        let parsed = free_form.and_then(|text| splitter::parse_kv(text, takes_raw_command(module)));
+        let from_map_form = dict.is_some_and(|d| d.has("module"));
+        let has_pairs = parsed.as_ref().is_some_and(|kv| !kv.pairs.is_empty());
+
+        action.raw_params = match (&parsed, free_form) {
+            (Some(kv), Some(text)) => kv.raw_params.as_ref().map(|raw| {
+                if raw == text {
+                    Cow::Borrowed(text)
+                } else {
+                    Cow::Owned(raw.clone())
+                }
+            }),
+            // Unbalanced quotes: Ansible rejects the task; keep the text.
+            (None, Some(text)) => Some(Cow::Borrowed(text)),
+            _ => None,
+        };
+
+        if !(has_pairs || from_map_form || task_args.is_some()) {
+            return action;
+        }
+
+        let mut entries: Vec<(Node, Node)> = Vec::new();
+        let mut set = |key: Node, value: Node| {
+            let name = key.as_str().map(str::to_string);
+            match entries
+                .iter_mut()
+                .find(|(k, _)| k.as_str().map(str::to_string) == name)
+            {
+                Some(existing) => existing.1 = value,
+                None => entries.push((key, value)),
+            }
+        };
+        for (k, v) in task_args.and_then(Node::as_map).unwrap_or(&[]) {
+            set(k.clone(), v.clone());
+        }
+        for (k, v) in dict.and_then(Node::as_map).unwrap_or(&[]) {
+            if from_map_form && k.as_str() == Some("module") {
+                continue;
+            }
+            set(k.clone(), v.clone());
+        }
+        for (k, v) in parsed.map(|kv| kv.pairs).unwrap_or_default() {
+            let node = |text: String| Node {
+                value: Value::Str(text),
+                span,
+            };
+            set(node(k), node(v));
+        }
+        action.normalized = Some(Node {
+            value: Value::Map(entries),
+            span: dict.map_or(span, |d| d.span),
+        });
+        action
+    }
 }
 
 #[cfg(test)]
@@ -409,6 +548,82 @@ mod tests {
             let a2 = tasks[2].action.as_ref().unwrap();
             assert_eq!(a2.short_module(), "setup");
             assert!(a2.free_form.is_none());
+        });
+    }
+
+    /// Arguments written as `key=value` are the arguments Ansible sees,
+    /// so they are the ones rules see.
+    #[test]
+    fn key_value_arguments_are_normalized_like_ansible_does() {
+        let src = "\
+- file: path=/x state=directory mode=0755
+- command: creates=/x echo hi chdir=/tmp
+- action: copy src=a dest=b
+- local_action:
+    module: shell cmd=ls warn=no
+    chdir: /tmp
+- apt:
+    name: x
+  args:
+    name: overridden
+    state: present
+- debug: msg hi
+";
+        with_file("roles/r/tasks/main.yml", src, |file| {
+            let tasks = tasks(file);
+            let text = |i: usize, key: &str| {
+                tasks[i]
+                    .action
+                    .as_ref()
+                    .unwrap()
+                    .arg(key)
+                    .and_then(Node::as_str)
+                    .map(str::to_string)
+            };
+            // Values stay strings, as `parse_kv` leaves them.
+            assert_eq!(text(0, "mode").as_deref(), Some("0755"));
+            assert_eq!(text(0, "state").as_deref(), Some("directory"));
+            assert!(tasks[0].action.as_ref().unwrap().raw_params().is_none());
+
+            // A command line keeps everything but its own parameters.
+            let command = tasks[1].action.as_ref().unwrap();
+            assert_eq!(text(1, "creates").as_deref(), Some("/x"));
+            assert_eq!(text(1, "chdir").as_deref(), Some("/tmp"));
+            assert_eq!(command.raw_params(), Some("echo hi"));
+            assert_eq!(command.command_text(), Some("echo hi"));
+
+            assert_eq!(text(2, "dest").as_deref(), Some("b"));
+
+            // The map form's `module` is the module, not a parameter;
+            // for `shell`, `cmd=ls` is part of the command line while
+            // `warn=` is one of the parameters it takes inline.
+            let shell = tasks[3].action.as_ref().unwrap();
+            assert_eq!(shell.module, "shell");
+            assert!(!shell.has_param("module"));
+            assert_eq!(text(3, "chdir").as_deref(), Some("/tmp"));
+            assert_eq!(text(3, "warn").as_deref(), Some("no"));
+            assert_eq!(shell.raw_params(), Some("cmd=ls"));
+
+            // `args:` sits underneath the module's own arguments.
+            assert_eq!(text(4, "name").as_deref(), Some("x"));
+            assert_eq!(text(4, "state").as_deref(), Some("present"));
+
+            let debug = tasks[5].action.as_ref().unwrap();
+            assert_eq!(debug.raw_params(), Some("msg hi"));
+            assert!(debug.params().is_none());
+        });
+    }
+
+    /// `action: "{{ packager }} pkg=x"` names a templated module; the
+    /// name is split the way Ansible splits it, not at the first space.
+    #[test]
+    fn a_templated_module_name_is_kept_whole() {
+        let src = "- action: \"{{ packager }} pkg=x state=latest\"\n";
+        with_file("roles/r/tasks/main.yml", src, |file| {
+            let tasks = tasks(file);
+            let action = tasks[0].action.as_ref().unwrap();
+            assert_eq!(action.module, "{{ packager }}");
+            assert_eq!(action.arg("state").and_then(Node::as_str), Some("latest"));
         });
     }
 

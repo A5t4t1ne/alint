@@ -95,6 +95,9 @@ pub struct Config {
     /// set it, so what is installed on the machine never leaks into a
     /// test's result.
     pub collections: Option<std::sync::Arc<crate::ansible::collections::Collections>>,
+    /// The directory of the config file this came from: `exclude_paths`
+    /// are relative to it, not to where alint runs.
+    pub config_dir: Option<PathBuf>,
 }
 
 /// The subset of a project's `.yamllint` file that alint's own `yaml[*]`
@@ -334,12 +337,27 @@ const DEFAULT_CONFIG_NAMES: [&str; 5] = [
     ".config/ansible-lint.yaml",
 ];
 
-/// Find the default config file under `dir`, if any.
+/// Find the config file the way ansible-lint does: in `dir`, else in
+/// each parent directory in turn — but not past the root of the git
+/// checkout `dir` is in, so a project without a config never picks up
+/// one belonging to some enclosing project.
 pub fn discover_config(dir: &Path) -> Option<PathBuf> {
-    DEFAULT_CONFIG_NAMES
-        .iter()
-        .map(|name| dir.join(name))
-        .find(|p| p.is_file())
+    let start = std::env::current_dir()
+        .map(|cwd| cwd.join(dir))
+        .unwrap_or_else(|_| dir.to_path_buf());
+    for dir in start.ancestors() {
+        if let Some(found) = DEFAULT_CONFIG_NAMES
+            .iter()
+            .map(|name| dir.join(name))
+            .find(|p| p.is_file())
+        {
+            return Some(found);
+        }
+        if dir.join(".git").exists() {
+            return None;
+        }
+    }
+    None
 }
 
 /// Locations probed for a project `.yamllint`, matching ansible-lint's own
@@ -375,7 +393,12 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     let text = std::fs::read_to_string(path).map_err(|e| ConfigError::Io(path.to_path_buf(), e))?;
     let parsed =
         parse_str(&text).map_err(|e| ConfigError::Parse(path.to_path_buf(), e.to_string()))?;
-    let mut config = Config::default();
+    let mut config = Config {
+        config_dir: path
+            .parent()
+            .and_then(|dir| std::env::current_dir().ok().map(|cwd| cwd.join(dir))),
+        ..Config::default()
+    };
     let Some(root) = parsed.docs.first() else {
         return Ok(config);
     };

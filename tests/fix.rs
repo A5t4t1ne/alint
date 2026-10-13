@@ -116,10 +116,15 @@ fn fqcn_rewrites_short_builtin_names() {
     assert!(!rules_hit(&fixed).contains(&"fqcn[action-core]".to_string()));
 }
 
+/// `ansible.legacy.copy` is one of the two spellings upstream accepts
+/// (it lets a `library/` module shadow the builtin), so it is not a
+/// finding and there is nothing to rewrite.
 #[test]
-fn fqcn_rewrites_the_legacy_prefix() {
-    let fixed = fix("---\n- name: Copy\n  ansible.legacy.copy:\n    dest: /b\n").unwrap();
-    assert!(fixed.contains("ansible.builtin.copy:"), "{fixed}");
+fn fqcn_leaves_the_legacy_prefix_alone() {
+    assert!(
+        fix("---\n- name: Copy\n  ansible.legacy.copy:\n    dest: /b\n    mode: \"0644\"\n")
+            .is_none()
+    );
 }
 
 #[test]

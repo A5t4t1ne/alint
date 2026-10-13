@@ -103,7 +103,7 @@ impl Rule for VarNamingRule {
         }
         if let Some(action) = &task.action {
             if action.short_module() == "set_fact" {
-                if let Some(args) = action.args {
+                if let Some(args) = action.params() {
                     check_map_keys_except(args, &["cacheable"], role, ctx);
                 }
             }
@@ -118,7 +118,7 @@ impl Rule for VarNamingRule {
 
 /// The prefix a task's `vars:` must carry, which is only ever set when
 /// the task passes them into a role.
-fn included_role_prefix<'a>(task: &Task<'a>) -> Option<&'a str> {
+fn included_role_prefix<'a>(task: &'a Task<'_>) -> Option<&'a str> {
     let action = task.action.as_ref()?;
     if !matches!(action.short_module(), "include_role" | "import_role") {
         return None;

@@ -1,0 +1,11 @@
+---
+# Test fixture for alint: a renamed and a removed module.
+requires_ansible: ">=2.16"
+plugin_routing:
+  modules:
+    old_widget:
+      redirect: acme.tools.widget
+    gone:
+      tombstone:
+        removal_version: 2.0.0
+        warning_text: Use acme.tools.widget instead.

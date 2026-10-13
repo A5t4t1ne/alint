@@ -6,7 +6,7 @@ use clap::Parser;
 
 use alint::cli::Args;
 use alint::config::{discover_config, discover_yamllint, load_config, load_yamllint, Config};
-use alint::discovery::{discover, Candidate};
+use alint::discovery::{discover_in, Candidate};
 use alint::fix::{fix_source, unified_diff};
 use alint::output::{write_report, Colors, Format};
 use alint::rules::{active_rules, REGISTRY};
@@ -58,7 +58,18 @@ fn run(args: Args) -> Result<ExitCode, String> {
     } else {
         args.paths.clone()
     };
-    let candidates = discover(&paths, &config.exclude_paths, config.extra_checks);
+    let exclude_root = match &config.config_dir {
+        Some(dir) => dir.clone(),
+        None => {
+            std::env::current_dir().map_err(|e| format!("cannot read working directory: {e}"))?
+        }
+    };
+    let candidates = discover_in(
+        &exclude_root,
+        &paths,
+        &config.exclude_paths,
+        config.extra_checks,
+    );
 
     // Fixing happens before reporting, so the report describes what is
     // left rather than what was already repaired.
