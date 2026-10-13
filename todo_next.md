@@ -155,12 +155,27 @@ noticed. Fixing means registering `workspace/didChangeWatchedFiles` via
 ids. Small but not zero.
 
 ### Rules not yet implemented
-`schema` (JSON-schema validation of `meta/`, `requirements.yml` and
-galaxy metadata — the one genuinely large item here, since it means
-either vendoring upstream's schemas or hand-writing the checks),
-`loop-var-prefix`, `no-log-password`, `meta-incorrect`, `meta-no-tags`,
-`meta-video-links`, and the `avoid-implicit` family. All but `schema` are
-additive and low risk — one file each plus a `REGISTRY` line.
+Measured against ansible-lint 26.9 on six sample projects (2026-10), the
+upstream findings alint still has no rule for, most frequent first:
+`yaml[indentation]` (156), `syntax-check[*]` (74 — mostly environment:
+uninstalled roles/modules), `schema[*]` (~45), `role-name` (16),
+`meta-no-tags` (15), `deprecated-bare-vars` (13), `no-same-owner` (12,
+opt-in), `yaml[brackets|colons|braces|commas|hyphens|comments-indentation]`
+(~24), `meta-incorrect` (8), `loop-var-prefix` (8), `meta-video-links`
+(4), `galaxy-version-incorrect` (4, opt-in), `no-tabs` (3),
+`jinja[invalid]` (3), `no-log-password` (2, opt-in), `complexity` (2),
+`sanity` (6), `avoid-implicit` (1), `fqcn[deep]` (1, a `.py` file).
+
+`schema` is the one genuinely large item (vendoring upstream's schemas or
+hand-writing the checks); `yaml[indentation]` is a port of yamllint's
+indentation rule over a token stream. The rest are additive and low risk
+— one file each plus a `REGISTRY` line.
+
+Also open: a play's `collections:` keyword and the collection a role or
+test target lives in are not used for resolving short module names
+(neither does upstream; in a collection's own test targets that makes
+`group:` read as the builtin); `var_naming_pattern` and
+`loop_var_prefix` config keys; files git tracks despite `.gitignore`.
 
 `loop-var-prefix` is the natural follow-on to `var-naming[no-role-prefix]`:
 same idea (a role's names should not collide with anyone else's), same
