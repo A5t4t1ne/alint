@@ -26,6 +26,7 @@ mod meta;
 mod misc;
 mod name;
 mod permissions;
+mod schema;
 mod vars;
 mod yaml_indentation;
 mod yaml_rules;
@@ -58,6 +59,8 @@ pub struct Ctx<'a> {
     scope: Option<Span>,
     /// See [`Finding::noqa_line`] and [`Ctx::enter_play`].
     line: Option<u32>,
+    /// See [`Ctx::flag_file`].
+    flagged: bool,
 }
 
 impl<'a> Ctx<'a> {
@@ -67,6 +70,7 @@ impl<'a> Ctx<'a> {
             findings: Vec::new(),
             scope: None,
             line: None,
+            flagged: false,
         }
     }
 
@@ -143,9 +147,24 @@ impl<'a> Ctx<'a> {
         self.findings.retain(keep);
     }
 
+    /// Note something about the file for the current rule's later hooks:
+    /// `check_file` runs before a rule's `check_play`/`check_task` on the
+    /// same file, and rules are stateless. (`schema` uses it to skip its
+    /// per-task checks on a file that failed validation, as upstream
+    /// does.) Cleared when the runner moves on to the next rule.
+    pub fn flag_file(&mut self) {
+        self.flagged = true;
+    }
+
+    /// Whether the current rule called [`Ctx::flag_file`] on this file.
+    pub fn file_flagged(&self) -> bool {
+        self.flagged
+    }
+
     /// Drain findings accumulated since the last call (the runner calls
     /// this after each rule so findings can be attributed to it).
     pub fn take_findings(&mut self) -> Vec<Finding> {
+        self.flagged = false;
         std::mem::take(&mut self.findings)
     }
 }
@@ -231,6 +250,7 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &keyword::KeywordRule,
     &galaxy::GalaxyRule,
     &meta::MetaRuntimeRule,
+    &schema::SchemaRule,
 ];
 
 /// Rules active under the given profile/enable_list selection, plus the

@@ -58,6 +58,8 @@ pub struct LintFile<'a> {
     /// Whether to report the checks ansible-lint has no equivalent of
     /// (`--extra`). See [`crate::config::Config::extra_checks`].
     pub extra_checks: bool,
+    /// How many YAML documents the file holds.
+    pub documents: usize,
     /// Whether the YAML parser rejected this file.
     ///
     /// Most text-level checks stand on their own — a trailing space is a
@@ -167,7 +169,7 @@ fn classify_inner(rel_path: &str, root: Option<&Node>, guess_task_lists: bool) -
         Kind::MetaRuntime => FileKind::MetaRuntime,
         Kind::Galaxy => FileKind::Galaxy,
         Kind::Requirements => FileKind::Requirements,
-        Kind::Template | Kind::Other => FileKind::Unknown,
+        Kind::Template | Kind::Other(_) => FileKind::Unknown,
         Kind::Yaml => {
             // A playbook is recognized by its first entry, which is where
             // ansible-lint looks too. Scanning every entry instead would
