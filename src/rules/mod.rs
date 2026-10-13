@@ -27,6 +27,7 @@ mod misc;
 mod name;
 mod permissions;
 mod vars;
+mod yaml_indentation;
 mod yaml_rules;
 
 /// A finding as produced by a rule, before config filtering assigns a

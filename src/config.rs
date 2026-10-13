@@ -166,6 +166,8 @@ pub struct YamllintConfig {
     pub empty_lines: Option<EmptyLines>,
     /// Comment formatting. `None` means the rule is disabled.
     pub comments: Option<Comments>,
+    /// Indentation. `None` means the rule is disabled.
+    pub indentation: Option<Indentation>,
     /// Flag a non-canonical truthy spelling (`True`, `yes`, `On`, ...).
     /// Unlike `forbid_implicit_octal`/`forbid_explicit_octal`, yamllint's
     /// *own* default already has this on — ansible-lint's overlay does
@@ -204,6 +206,35 @@ impl Default for Comments {
     }
 }
 
+/// yamllint's `indentation` rule: how many spaces a level takes, and
+/// whether a block sequence under a key is indented. Both default to
+/// yamllint's own `consistent`/`true`, which ansible-lint's overlay
+/// leaves alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Indentation {
+    /// `None` is `consistent`: whatever the first indentation uses.
+    pub spaces: Option<usize>,
+    pub indent_sequences: IndentSequences,
+}
+
+impl Default for Indentation {
+    fn default() -> Self {
+        Indentation {
+            spaces: None,
+            indent_sequences: IndentSequences::True,
+        }
+    }
+}
+
+/// yamllint's `indent-sequences`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndentSequences {
+    True,
+    False,
+    Whatever,
+    Consistent,
+}
+
 /// yamllint's `empty-lines` limits. `max_start`/`max_end` take precedence
 /// over `max` for a run of blank lines that touches the top or the bottom
 /// of the file, which is why they are separate numbers rather than one.
@@ -237,6 +268,7 @@ impl Default for YamllintConfig {
             forbid_explicit_octal: true,
             empty_lines: Some(EmptyLines::default()),
             comments: Some(Comments::default()),
+            indentation: Some(Indentation::default()),
             truthy: true,
             ignore: None,
         }
@@ -525,6 +557,7 @@ pub fn load_yamllint(path: &Path) -> Result<YamllintConfig, ConfigError> {
             Some("line-length") => apply_line_length(value, &mut config.line_length),
             Some("empty-lines") => apply_empty_lines(value, &mut config.empty_lines),
             Some("comments") => apply_comments(value, &mut config.comments),
+            Some("indentation") => apply_indentation(value, &mut config.indentation),
             Some("octal-values") => apply_octal_values(
                 value,
                 &mut config.forbid_implicit_octal,
@@ -648,6 +681,40 @@ fn apply_comments(value: &Node, comments: &mut Option<Comments>) {
                 }
             }
             *comments = Some(current);
+        }
+        _ => {}
+    }
+}
+
+fn apply_indentation(value: &Node, indentation: &mut Option<Indentation>) {
+    match &value.value {
+        Value::Bool(false) => *indentation = None,
+        Value::Str(s) if s == "disable" => *indentation = None,
+        Value::Bool(true) => *indentation = Some(indentation.unwrap_or_default()),
+        Value::Str(s) if s == "enable" => *indentation = Some(indentation.unwrap_or_default()),
+        Value::Map(entries) => {
+            let mut current = indentation.unwrap_or_default();
+            for (key, val) in entries {
+                match (key.as_str(), &val.value) {
+                    (Some("spaces"), Value::Int(n)) => current.spaces = usize::try_from(*n).ok(),
+                    (Some("spaces"), Value::Str(s)) if s == "consistent" => current.spaces = None,
+                    (Some("indent-sequences"), Value::Bool(b)) => {
+                        current.indent_sequences = if *b {
+                            IndentSequences::True
+                        } else {
+                            IndentSequences::False
+                        };
+                    }
+                    (Some("indent-sequences"), Value::Str(s)) if s == "whatever" => {
+                        current.indent_sequences = IndentSequences::Whatever;
+                    }
+                    (Some("indent-sequences"), Value::Str(s)) if s == "consistent" => {
+                        current.indent_sequences = IndentSequences::Consistent;
+                    }
+                    _ => {}
+                }
+            }
+            *indentation = Some(current);
         }
         _ => {}
     }
@@ -870,5 +937,23 @@ mod tests {
         );
         assert!(config.forbid_implicit_octal);
         assert!(!config.forbid_explicit_octal);
+    }
+
+    #[test]
+    fn yamllint_indentation_is_configurable() {
+        let config = load_yamllint_text("rules:\n  line-length: disable\n");
+        let defaults = config.indentation.unwrap();
+        assert_eq!(defaults.spaces, None);
+        assert!(matches!(defaults.indent_sequences, IndentSequences::True));
+
+        let config = load_yamllint_text("rules:\n  indentation: disable\n");
+        assert!(config.indentation.is_none());
+
+        let config = load_yamllint_text(
+            "rules:\n  indentation:\n    spaces: 4\n    indent-sequences: consistent\n",
+        );
+        let set = config.indentation.unwrap();
+        assert_eq!(set.spaces, Some(4));
+        assert!(matches!(set.indent_sequences, IndentSequences::Consistent));
     }
 }
