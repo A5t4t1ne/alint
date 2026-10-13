@@ -160,7 +160,14 @@ fn check_map_keys(node: &Node, prefix: Option<&str>, ctx: &mut Ctx) {
 fn check_map_keys_except(node: &Node, except: &[&str], prefix: Option<&str>, ctx: &mut Ctx) {
     let Some(entries) = node.as_map() else { return };
     for (key, _) in entries {
-        let Some(name) = key.as_str() else { continue };
+        let Some(name) = key.as_str() else {
+            ctx.report(
+                "var-naming[non-string]",
+                key.span,
+                "Variable names must be strings",
+            );
+            continue;
+        };
         if except.contains(&name) {
             continue;
         }
@@ -175,6 +182,14 @@ fn check_map_keys_except(node: &Node, except: &[&str], prefix: Option<&str>, ctx
 fn report_if_invalid(name: &str, node: &Node, prefix: Option<&str>, ctx: &mut Ctx) {
     // Variables Ansible expects people to set, whatever they are named.
     if is_allowed_special_var_name(name) {
+        return;
+    }
+    if !name.is_ascii() {
+        ctx.report(
+            "var-naming[non-ascii]",
+            node.span,
+            format!("Variable names must be ASCII (found `{name}`)"),
+        );
         return;
     }
     if is_python_keyword(name) {
@@ -268,6 +283,14 @@ fn is_valid_var_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::rules::testutil::{has_rule, lint, lint_tasks};
+
+    #[test]
+    fn non_ascii_and_non_string_names_have_their_own_variants() {
+        let results = lint("group_vars/all.yml", "é: 1\n1: 2\nok: 3\n");
+        assert!(has_rule(&results, "var-naming[non-ascii]"));
+        assert!(has_rule(&results, "var-naming[non-string]"));
+        assert!(!has_rule(&results, "var-naming[pattern]"));
+    }
 
     #[test]
     fn role_variables_need_the_role_name_as_a_prefix() {
