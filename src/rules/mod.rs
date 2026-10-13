@@ -249,17 +249,21 @@ pub(crate) mod testutil {
     use crate::config::Config;
     use crate::runner::lint_source;
 
-    /// A stand-in for ansible-core: hand-written fixture modules under
-    /// `tests/fixtures/ansible_core`, declaring just the options the tests
-    /// rely on — so builtin `args` checks are tested without depending on
-    /// what is installed on the machine running them.
+    /// A stand-in for ansible-core and an installed collection:
+    /// hand-written fixture modules under `tests/fixtures/ansible_core`
+    /// and the one-module `acme.tools` under `tests/fixtures/collections`,
+    /// declaring just what the tests rely on — so `args` and `fqcn` are
+    /// tested without depending on what is installed on the machine
+    /// running them.
     pub fn fixture_collections() -> Arc<Collections> {
         static FIXTURE: OnceLock<Arc<Collections>> = OnceLock::new();
         FIXTURE
             .get_or_init(|| {
-                let core = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("tests/fixtures/ansible_core/ansible");
-                Arc::new(Collections::in_roots(Vec::new(), Some(core)))
+                let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+                Arc::new(Collections::in_roots(
+                    vec![fixtures.join("collections")],
+                    Some(fixtures.join("ansible_core/ansible")),
+                ))
             })
             .clone()
     }

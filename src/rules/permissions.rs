@@ -199,6 +199,25 @@ fn is_invalid_permission(mode: i64) -> bool {
 mod tests {
     use crate::rules::testutil::{has_rule, lint_tasks};
 
+    /// `key=value` arguments are arguments: a directory created in
+    /// free-form style without `mode=` is as risky as the dict form.
+    #[test]
+    fn free_form_arguments_are_read() {
+        let flagged = |src: &str| has_rule(&lint_tasks(src), "risky-file-permissions");
+        assert!(flagged(
+            "- name: T\n  ansible.builtin.file: path=/x state=directory\n"
+        ));
+        assert!(flagged(
+            "- name: T\n  ansible.builtin.file: \"path={{ d }} state=directory\"\n"
+        ));
+        assert!(!flagged(
+            "- name: T\n  ansible.builtin.file: path=/x state=directory mode=0755\n"
+        ));
+        assert!(!flagged(
+            "- name: T\n  ansible.builtin.file: path=/x state=absent\n"
+        ));
+    }
+
     #[test]
     fn copy_without_mode_is_flagged() {
         let bad = lint_tasks("- name: T\n  ansible.builtin.copy:\n    src: a\n    dest: /b\n");

@@ -18,7 +18,7 @@
 //! Ansible-level references — by default exactly as far as ansible-lint
 //! follows them — and adding what they point to.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -59,6 +59,7 @@ pub fn discover_in(
 ) -> Vec<Candidate> {
     let mut collector = Collector::new(Excluder::new(root, excludes));
     let mut explicit_files: Vec<PathBuf> = Vec::new();
+    let mut walked_files: Vec<PathBuf> = Vec::new();
 
     for path in paths {
         if path.is_file() {
@@ -67,13 +68,9 @@ pub fn discover_in(
             explicit_files.push(path.clone());
             continue;
         }
-        collector.walk_dir(path);
+        walked_files.extend(collector.walk_dir(path));
     }
 
-    // Only explicit file arguments need their references traced: a
-    // directory argument already carries every role and included file
-    // beneath it, so re-deriving that from content would just repeat the
-    // walk that already happened above.
     let mut tracer = Tracer {
         collector: &mut collector,
         traced: HashSet::new(),
@@ -81,6 +78,23 @@ pub fn discover_in(
     };
     for path in &explicit_files {
         tracer.trace(path, None);
+    }
+    // A directory argument already holds the files its playbooks
+    // reference, but not the *kind* each reference gives them: a file
+    // pulled in by `import_tasks: setup.yml` from beside the playbook is
+    // a tasks file, though nothing in its path says so. ansible-lint
+    // lints it as one — it keeps a file once per kind it was reached as —
+    // so the references are traced here too, for the kinds they imply.
+    // A file that cannot reference anything is not even parsed for it.
+    for path in &walked_files {
+        let may_reference = std::fs::read_to_string(path).is_ok_and(|content| {
+            ["import", "include", "roles"]
+                .iter()
+                .any(|word| content.contains(word))
+        });
+        if may_reference {
+            tracer.trace(path, None);
+        }
     }
 
     let mut out = collector.out;
@@ -100,6 +114,11 @@ pub fn discover_in(
 /// (`!keep.yml`) all come along with it.
 struct Excluder {
     matcher: Gitignore,
+    /// The directory the patterns are relative to: the config file's,
+    /// which need not be the one alint runs in.
+    root: PathBuf,
+    /// Where relative candidate paths are relative to.
+    cwd: PathBuf,
 }
 
 impl Excluder {
@@ -113,15 +132,26 @@ impl Excluder {
         }
         Excluder {
             matcher: builder.build().unwrap_or_else(|_| Gitignore::empty()),
+            root: root.to_path_buf(),
+            cwd: std::env::current_dir().unwrap_or_default(),
         }
     }
 
     /// Whether `path` is excluded, consulting parent directories too —
     /// a directory pattern excludes what is inside it, which is how git
-    /// itself reads `Docs/`.
+    /// itself reads `Docs/`. A path outside the patterns' root is not
+    /// excluded by them.
     fn matches(&self, path: &Path) -> bool {
+        let absolute = if path.is_absolute() {
+            normalize(path)
+        } else {
+            normalize(&self.cwd.join(path))
+        };
+        let Ok(relative) = absolute.strip_prefix(&self.root) else {
+            return false;
+        };
         self.matcher
-            .matched_path_or_any_parents(path, false)
+            .matched_path_or_any_parents(relative, false)
             .is_ignore()
     }
 }
@@ -129,7 +159,12 @@ impl Excluder {
 /// Accumulates discovered files, deduplicating by display path and
 /// applying `exclude_paths` to everything but explicit CLI arguments.
 struct Collector {
-    seen: HashSet<String>,
+    /// Each file's real location (symlinks resolved) -> index into
+    /// `out`. A role reached through a symlinked `roles/` directory is
+    /// the same files the walk already found under their real path, and
+    /// upstream resolves symlinks before it compares, so they are linted
+    /// once, under the name they were first found by.
+    seen: HashMap<PathBuf, usize>,
     /// Directories already walked in full, so a role referenced from
     /// several places is not re-walked once per reference.
     walked_dirs: HashSet<PathBuf>,
@@ -140,7 +175,7 @@ struct Collector {
 impl Collector {
     fn new(excludes: Excluder) -> Self {
         Collector {
-            seen: HashSet::new(),
+            seen: HashMap::new(),
             walked_dirs: HashSet::new(),
             out: Vec::new(),
             excludes,
@@ -150,21 +185,35 @@ impl Collector {
     /// Add one file. Returns whether it was newly added — false for a
     /// duplicate or an excluded path (unless `force`, which is only ever
     /// set for paths given directly on the command line).
+    ///
+    /// A file already present that a reference now reaches gets the
+    /// reference's kind, if its path alone says nothing about its kind —
+    /// the same file seen first by the directory walk and then through
+    /// an `import_tasks` is a tasks file, as upstream lints it.
     fn push(&mut self, path: PathBuf, force: bool, kind_hint: Option<FileKind>) -> bool {
         let rel = display_path(&path);
         if !force && self.excludes.matches(&path) {
             return false;
         }
-        if self.seen.insert(rel.clone()) {
-            self.out.push(Candidate {
-                path,
-                rel_path: rel,
-                kind_hint,
-            });
-            true
-        } else {
-            false
+        let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if let Some(&index) = self.seen.get(&real) {
+            let existing = &mut self.out[index];
+            let by_path = classify_like_ansible_lint(&existing.rel_path, None);
+            if existing.kind_hint.is_none()
+                && by_path == FileKind::Unknown
+                && kind_hint.is_some_and(|kind| kind != FileKind::Unknown)
+            {
+                existing.kind_hint = kind_hint;
+            }
+            return false;
         }
+        self.seen.insert(real, self.out.len());
+        self.out.push(Candidate {
+            path,
+            rel_path: rel,
+            kind_hint,
+        });
+        true
     }
 
     /// Add every YAML file under `dir`, returning the ones not excluded
@@ -347,9 +396,11 @@ const ROLE_SUBDIRS: &[&str] = &["tasks", "meta", "handlers", "vars", "defaults"]
 /// because some unrelated include could not be resolved would not be.
 struct Tracer<'c> {
     collector: &'c mut Collector,
-    /// Files already traced — prevents repeated work and cycles (two
-    /// playbooks importing each other, a tasks file including itself).
-    traced: HashSet<String>,
+    /// Files already traced, with the kind they were reached as —
+    /// prevents repeated work and cycles (two playbooks importing each
+    /// other, a tasks file including itself), while still tracing a
+    /// file again when a reference reaches it as something new.
+    traced: HashSet<(String, Option<FileKind>)>,
     extended: bool,
 }
 
@@ -358,7 +409,7 @@ impl Tracer<'_> {
     /// otherwise its kind is worked out from its path and content.
     fn trace(&mut self, path: &Path, hint: Option<FileKind>) {
         let rel = display_path(path);
-        if !self.traced.insert(rel.clone()) {
+        if !self.traced.insert((rel.clone(), hint)) {
             return;
         }
         let Ok(content) = std::fs::read_to_string(path) else {
@@ -1017,6 +1068,41 @@ mod tests {
         assert_eq!(hint("shared/h.yml"), Some(Some(FileKind::Handlers)));
         // Upstream types this `pre_tasks`, which no task rule accepts.
         assert_eq!(hint("shared/p.yml"), Some(Some(FileKind::Unknown)));
+    }
+
+    /// With a directory argument the walk finds every file, but a file
+    /// beside a playbook only becomes a tasks file by being imported as
+    /// one — and is linted as one, as upstream lints it.
+    #[test]
+    fn a_walked_file_takes_the_kind_a_reference_gives_it() {
+        let project = Project::new("dir-kind-hint");
+        project
+            .write(
+                "provisioning/main.yml",
+                "---\n- hosts: all\n  tasks:\n    - import_tasks: setup.yml\n  \
+                 pre_tasks:\n    - include_tasks: pre.yml\n",
+            )
+            .write(
+                "provisioning/setup.yml",
+                "---\n- name: T\n  include_tasks: nested.yml\n",
+            )
+            .write("provisioning/nested.yml", "---\n- debug: msg=n\n")
+            .write("provisioning/pre.yml", "---\n- debug: msg=p\n")
+            .write("provisioning/tasks/own.yml", "---\n- debug: msg=o\n");
+        let candidates = discover(std::slice::from_ref(&project.dir), &[], false);
+        let hint = |name: &str| {
+            candidates
+                .iter()
+                .find(|c| c.rel_path.ends_with(name))
+                .map(|c| c.kind_hint)
+        };
+        assert_eq!(hint("provisioning/setup.yml"), Some(Some(FileKind::Tasks)));
+        // Traced onward as the tasks file it now is.
+        assert_eq!(hint("provisioning/nested.yml"), Some(Some(FileKind::Tasks)));
+        // Nothing a task rule accepts: left to its own path.
+        assert_eq!(hint("provisioning/pre.yml"), Some(None));
+        assert_eq!(hint("provisioning/tasks/own.yml"), Some(None));
+        assert_eq!(hint("provisioning/main.yml"), Some(None));
     }
 
     /// Upstream retries an include target under `tasks/` and then from

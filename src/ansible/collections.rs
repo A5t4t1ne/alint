@@ -77,11 +77,17 @@ pub struct Collections {
     modules: Memo<String, Option<&'static ModuleSpec>>,
     /// `ansible.builtin` specs by short name, read from ansible-core.
     builtins: Memo<String, Option<&'static ModuleSpec>>,
-    /// Each collection's `plugin_routing.modules`, by collection
-    /// directory. Parsed once: a large collection's `meta/runtime.yml`
-    /// is tens of kilobytes, and re-reading it for every module was most
-    /// of the cost of loading specs.
-    routing: Memo<PathBuf, Arc<HashMap<String, Route>>>,
+    /// Each collection's `plugin_routing` for modules and action
+    /// plugins, by collection directory. Parsed once: a large
+    /// collection's `meta/runtime.yml` is tens of kilobytes, and
+    /// re-reading it for every module was most of the cost of loading
+    /// specs.
+    routing: Memo<PathBuf, Arc<Routing>>,
+    /// ansible-core's own routing table (`config/ansible_builtin_runtime
+    /// .yml`): where the modules that left ansible-core went.
+    builtin_routing: OnceLock<Arc<Routing>>,
+    /// Action names resolved to the FQCN of what Ansible would run.
+    resolved: Memo<String, Option<Arc<str>>>,
     /// Doc fragments by name; most modules of a collection share theirs.
     fragments: Memo<String, Option<Arc<Options>>>,
 }
@@ -110,12 +116,20 @@ impl<K: std::hash::Hash + Eq + Clone, V: Clone> Memo<K, V> {
     }
 }
 
-/// What a collection's `meta/runtime.yml` says about one module.
-#[derive(Clone)]
+/// What a collection's `meta/runtime.yml` says about one plugin.
+#[derive(Clone, Debug, PartialEq)]
 enum Route {
     Redirect(String),
     /// Removed from the collection.
     Tombstone,
+}
+
+/// The `plugin_routing` entries for the two plugin types a task's
+/// action can name.
+#[derive(Debug, Default)]
+struct Routing {
+    modules: HashMap<String, Route>,
+    action: HashMap<String, Route>,
 }
 
 impl fmt::Debug for Collections {
@@ -173,6 +187,8 @@ impl Collections {
             modules: Memo::new(),
             builtins: Memo::new(),
             routing: Memo::new(),
+            builtin_routing: OnceLock::new(),
+            resolved: Memo::new(),
             fragments: Memo::new(),
         }
     }
@@ -215,11 +231,102 @@ impl Collections {
         })
     }
 
-    /// `plugin_routing.modules` of the collection in `collection`.
-    fn routing(&self, collection: &Path) -> Arc<HashMap<String, Route>> {
+    /// `plugin_routing` of the collection in `collection`.
+    fn routing(&self, collection: &Path) -> Arc<Routing> {
         self.routing.get_or_load(&collection.to_path_buf(), || {
             Arc::new(read_routing(collection))
         })
+    }
+
+    /// ansible-core's routing table, empty without ansible-core.
+    fn builtin_routing(&self) -> &Routing {
+        self.builtin_routing.get_or_init(|| {
+            let routing = self
+                .locations()
+                .core
+                .as_ref()
+                .and_then(|core| {
+                    std::fs::read_to_string(core.join("config/ansible_builtin_runtime.yml")).ok()
+                })
+                .map(|content| scan_routing(&content).unwrap_or_else(|| parse_routing(&content)))
+                .unwrap_or_default();
+            Arc::new(routing)
+        })
+    }
+
+    /// Whether ansible-core was found — without it, nothing can be
+    /// resolved, and the checks built on resolving stay silent.
+    pub fn has_core(&self) -> bool {
+        self.locations().core.is_some()
+    }
+
+    /// The fully qualified name of what Ansible would run for the action
+    /// `name` as a task writes it, the way ansible-lint asks Ansible's
+    /// plugin loader (`load_plugin`): an action plugin first, then a
+    /// module, following `plugin_routing` redirects — so `seboolean`
+    /// resolves to `ansible.posix.seboolean`, `ansible.legacy.copy` to
+    /// `ansible.builtin.copy`. `None` when nothing installed answers to
+    /// the name, or the trail ends at a removed plugin.
+    ///
+    /// Like ansible-lint, this ignores a play's `collections:` keyword
+    /// and modules in `library/` directories; an unqualified name either
+    /// is ansible-core's or is routed from it.
+    pub fn resolve_action(&self, name: &str) -> Option<Arc<str>> {
+        self.resolved.get_or_load(&name.to_string(), || {
+            self.resolve_inner(name, 0).map(Arc::from)
+        })
+    }
+
+    fn resolve_inner(&self, name: &str, depth: usize) -> Option<String> {
+        if depth > MAX_REDIRECTS || name.is_empty() || name.contains("{{") {
+            return None;
+        }
+        let locations = self.locations();
+        let short = name
+            .strip_prefix("ansible.builtin.")
+            .or_else(|| name.strip_prefix("ansible.legacy."))
+            .unwrap_or(name);
+        if !short.contains('.') {
+            let core = locations.core.as_ref()?;
+            let is_file = |dir: &str| core.join(dir).join(format!("{short}.py")).is_file();
+            if is_file("plugins/action") || is_file("modules") {
+                return Some(format!("ansible.builtin.{short}"));
+            }
+            let routing = self.builtin_routing();
+            return match routing
+                .action
+                .get(short)
+                .or_else(|| routing.modules.get(short))?
+            {
+                Route::Tombstone => None,
+                Route::Redirect(target) => self.resolve_inner(target, depth + 1),
+            };
+        }
+
+        let mut segments = name.splitn(3, '.');
+        let (namespace, collection_name, rest) =
+            (segments.next()?, segments.next()?, segments.next()?);
+        let collection = locations.collection_dir(namespace, collection_name)?;
+        let routing = self.routing(&collection);
+        if let Some(route) = routing
+            .action
+            .get(rest)
+            .or_else(|| routing.modules.get(rest))
+        {
+            return match route {
+                Route::Tombstone => None,
+                Route::Redirect(target) => self.resolve_inner(target, depth + 1),
+            };
+        }
+        let relative = rest.replace('.', "/");
+        let action_plugin = collection
+            .join("plugins/action")
+            .join(format!("{relative}.py"));
+        let modules = collection.join("plugins/modules");
+        let has_module = ["py", "ps1"]
+            .iter()
+            .any(|ext| modules.join(format!("{relative}.{ext}")).is_file());
+        (action_plugin.is_file() || has_module).then(|| name.to_string())
     }
 
     fn fragment(&self, name: &str) -> Option<Arc<Options>> {
@@ -667,7 +774,11 @@ impl Collections {
         }
         let collection = locations.collection_dir(namespace, name)?;
 
-        match self.routing(&collection).get(&module_path.join(".")) {
+        match self
+            .routing(&collection)
+            .modules
+            .get(&module_path.join("."))
+        {
             Some(Route::Tombstone) => return None,
             Some(Route::Redirect(target)) => {
                 if depth >= MAX_REDIRECTS {
@@ -732,35 +843,108 @@ impl Collections {
     }
 }
 
-/// A collection's `plugin_routing.modules` from its `meta/runtime.yml`:
-/// the redirected and the removed modules. Empty when there is none.
-fn read_routing(collection: &Path) -> HashMap<String, Route> {
-    let mut routes = HashMap::new();
-    let Ok(content) = std::fs::read_to_string(collection.join("meta/runtime.yml")) else {
-        return routes;
+/// A collection's `plugin_routing` from its `meta/runtime.yml`: the
+/// redirected and the removed modules and action plugins. Empty when
+/// there is none.
+fn read_routing(collection: &Path) -> Routing {
+    std::fs::read_to_string(collection.join("meta/runtime.yml"))
+        .map(|content| parse_routing(&content))
+        .unwrap_or_default()
+}
+
+fn parse_routing(content: &str) -> Routing {
+    let Ok(parsed) = parse_str(content) else {
+        return Routing::default();
     };
-    let Ok(parsed) = parse_str(&content) else {
-        return routes;
-    };
-    let entries = parsed
+    let routing = parsed
         .docs
         .first()
-        .and_then(|root| root.get("plugin_routing"))
-        .and_then(|routing| routing.get("modules"))
-        .and_then(Node::as_map)
-        .unwrap_or(&[]);
-    for (name, entry) in entries {
-        let Some(name) = name.as_str() else { continue };
-        let route = if entry.get("tombstone").is_some() {
-            Route::Tombstone
-        } else if let Some(target) = entry.get("redirect").and_then(Node::as_str) {
-            Route::Redirect(target.to_string())
-        } else {
-            continue;
-        };
-        routes.insert(name.to_string(), route);
+        .and_then(|root| root.get("plugin_routing"));
+    let section = |name: &str| {
+        let mut routes = HashMap::new();
+        let entries = routing
+            .and_then(|routing| routing.get(name))
+            .and_then(Node::as_map)
+            .unwrap_or(&[]);
+        for (plugin, entry) in entries {
+            let Some(plugin) = plugin.as_str() else {
+                continue;
+            };
+            let route = if entry.get("tombstone").is_some() {
+                Route::Tombstone
+            } else if let Some(target) = entry.get("redirect").and_then(Node::as_str) {
+                Route::Redirect(target.to_string())
+            } else {
+                continue;
+            };
+            routes.insert(plugin.to_string(), route);
+        }
+        routes
+    };
+    Routing {
+        modules: section("modules"),
+        action: section("action"),
     }
-    routes
+}
+
+/// [`parse_routing`] for ansible-core's own routing table, without
+/// building a tree: the file is 370 KB of one fixed, machine-tidy shape
+/// (two-space indents, one entry per key), and a run that only wants a
+/// handful of names out of it should not pay for parsing all of it.
+/// `None` if the text is not in that shape, so the caller falls back to
+/// the YAML parser.
+fn scan_routing(content: &str) -> Option<Routing> {
+    let mut routing = Routing::default();
+    let mut in_routing = false;
+    let mut seen_routing = false;
+    let mut section: Option<&mut HashMap<String, Route>> = None;
+    let mut entry: Option<String> = None;
+    for line in content.lines() {
+        let text = line.trim();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        if line.contains('\t') {
+            return None;
+        }
+        let indent = line.len() - line.trim_start().len();
+        match indent {
+            0 => {
+                in_routing = text == "plugin_routing:";
+                seen_routing |= in_routing;
+                section = None;
+                entry = None;
+            }
+            2 if in_routing => {
+                section = match text {
+                    "modules:" => Some(&mut routing.modules),
+                    "action:" => Some(&mut routing.action),
+                    _ => None,
+                };
+                entry = None;
+            }
+            4 if section.is_some() => {
+                entry = text
+                    .strip_suffix(':')
+                    .map(|name| super::splitter::unquote(name).to_string());
+            }
+            6 => {
+                let (Some(routes), Some(name)) = (section.as_deref_mut(), entry.as_ref()) else {
+                    continue;
+                };
+                if text.starts_with("tombstone:") {
+                    routes.insert(name.clone(), Route::Tombstone);
+                } else if let Some(target) = text.strip_prefix("redirect:") {
+                    if !matches!(routes.get(name), Some(Route::Tombstone)) {
+                        let target = super::splitter::unquote(target.trim());
+                        routes.insert(name.clone(), Route::Redirect(target.to_string()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    seen_routing.then_some(routing)
 }
 
 /// Whether the module defines or imports a top-level `main` — the
@@ -1368,6 +1552,73 @@ mod tests {
         let file = collections.builtin_spec("file").expect("file");
         assert!(file.param("path").unwrap().required);
         assert!(file.param("mode").is_some(), "from the `files` fragment");
+    }
+
+    /// Names resolve the way Ansible's plugin loader resolves them for
+    /// ansible-lint: builtins by file, everything else through
+    /// ansible-core's routing table and then the collection's own.
+    #[test]
+    fn action_names_resolve_through_both_routing_tables() {
+        let tree = Tree::new("resolve");
+        tree.write("ansible/modules/copy.py", "")
+            .write("ansible/plugins/action/debug.py", "")
+            .write(
+                "ansible/config/ansible_builtin_runtime.yml",
+                "plugin_routing:\n  modules:\n    widget:\n      redirect: acme.tools.widget\n    old_name:\n      redirect: acme.tools.old_name\n    lost:\n      redirect: acme.tools.lost\n  action:\n    include:\n      tombstone:\n        removal_date: \"2023-05-16\"\n",
+            )
+            .write(
+                &format!("{ROOT}/meta/runtime.yml"),
+                "plugin_routing:\n  modules:\n    old_name:\n      redirect: acme.tools.new_name\n    gone:\n      tombstone:\n        removal_version: 2.0.0\n",
+            )
+            .write(&format!("{ROOT}/plugins/modules/widget.py"), "")
+            .write(&format!("{ROOT}/plugins/modules/new_name.py"), "")
+            .write(&format!("{ROOT}/plugins/modules/win_thing.ps1"), "");
+        let collections = tree.collections();
+        let resolve = |name: &str| collections.resolve_action(name).map(|s| s.to_string());
+        assert_eq!(resolve("copy").as_deref(), Some("ansible.builtin.copy"));
+        assert_eq!(
+            resolve("ansible.legacy.copy").as_deref(),
+            Some("ansible.builtin.copy")
+        );
+        assert_eq!(
+            resolve("debug").as_deref(),
+            Some("ansible.builtin.debug"),
+            "an action plugin"
+        );
+        assert_eq!(resolve("widget").as_deref(), Some("acme.tools.widget"));
+        assert_eq!(
+            resolve("ansible.builtin.widget").as_deref(),
+            Some("acme.tools.widget")
+        );
+        // Two hops: ansible-core's table, then the collection's.
+        assert_eq!(resolve("old_name").as_deref(), Some("acme.tools.new_name"));
+        assert_eq!(
+            resolve("acme.tools.old_name").as_deref(),
+            Some("acme.tools.new_name")
+        );
+        assert_eq!(
+            resolve("acme.tools.win_thing").as_deref(),
+            Some("acme.tools.win_thing")
+        );
+        // Removed, routed nowhere, or simply not there.
+        assert_eq!(resolve("include"), None);
+        assert_eq!(resolve("acme.tools.gone"), None);
+        assert_eq!(resolve("lost"), None);
+        assert_eq!(resolve("no_such_module"), None);
+        assert_eq!(resolve("other.collection.x"), None);
+        assert_eq!(resolve("{{ module }}"), None);
+    }
+
+    #[test]
+    fn the_fast_routing_scan_agrees_with_the_parser() {
+        let content = "# comment\nplugin_routing:\n  connection:\n    x:\n      redirect: a.b.x\n  modules:\n    a:\n      redirect: ns.c.a\n    b:\n      tombstone:\n        removal_date: \"2020-01-01\"\n      redirect: ns.c.b\n    'c':\n      deprecation:\n        removal_version: \"2.0\"\n      redirect: \"ns.c.c\"\n  action:\n    d:\n      redirect: ns.c.d\nimport_redirection:\n  modules:\n    e:\n      redirect: nowhere\n";
+        let scanned = scan_routing(content).unwrap();
+        let parsed = parse_routing(content);
+        assert_eq!(scanned.modules, parsed.modules);
+        assert_eq!(scanned.action, parsed.action);
+        assert_eq!(scanned.modules.len(), 3);
+        assert_eq!(scanned.modules.get("b"), Some(&Route::Tombstone));
+        assert!(scan_routing("not: routing\n").is_none());
     }
 
     #[test]
