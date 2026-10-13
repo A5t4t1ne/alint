@@ -119,14 +119,21 @@ prefix):
   ansible.builtin.command: /opt/legacy/run.sh  # noqa: command-instead-of-module
 ```
 
-For a task- or play-scoped finding, the directive does not have to sit
-on the finding's own line — it reaches the whole enclosing task or play,
-the same way ansible-lint's own does:
+For a task-scoped finding, the directive does not have to sit on the
+finding's own line — it reaches the whole enclosing task, the same way
+ansible-lint's own does:
 
 ```yaml
 - name: Install collection requirements  # noqa: no-changed-when
   ansible.builtin.command: ansible-galaxy collection install -r requirements.yml
 ```
+
+A play's own findings answer to a directive on their line or on the
+play's first line, not to one inside its tasks. A `# noqa` alone on a
+line also covers the next non-empty line, which is how a comment above
+a multi-line value silences it. Retired rule ids (`102`,
+`fqcn-builtins`, ...) still mean the rule they were renamed to, with a
+`warning[outdated-tag]` as upstream gives.
 
 Detecting the directive itself is textual, the same tradeoff ansible-lint
 itself makes — a `#` inside a quoted scalar is not distinguished from a
@@ -154,7 +161,7 @@ same exception.
 
 ansible-lint's own ids work in `# noqa`, `skip_list` and `warn_list` too
 where alint splits one: `args[module]` covers `args[unknown]`,
-`args[choice]`, `args[type]` and `args[missing]`.
+`args[choice]`, `args[type]`, `args[missing]` and `args[mutex]`.
 
 ### Autofix
 
@@ -165,7 +172,7 @@ when something would change).
 
 | Rule | Repair |
 |---|---|
-| `fqcn[action-core]` | `apt:` → `ansible.builtin.apt:` (also rewrites `ansible.legacy.`) |
+| `fqcn` | `apt:` → `ansible.builtin.apt:`, `seboolean:` → `ansible.posix.seboolean:`, a redirected name → its canonical one |
 | `yaml[trailing-spaces]` | delete the trailing whitespace |
 | `yaml[new-line-at-end-of-file]` | append the missing newline |
 | `yaml[document-start]` | insert `---` |
@@ -208,8 +215,9 @@ applies — so the editor and the command line make byte-identical edits.
 ### Configuration
 
 An existing `.ansible-lint` (or `.ansible-lint.yml`,
-`.config/ansible-lint.yml`) file is picked up automatically; the
-supported subset is:
+`.config/ansible-lint.yml`) file is picked up automatically — in the
+working directory or, as ansible-lint looks, in any parent up to the
+root of the git checkout. The supported subset is:
 
 ```yaml
 profile: moderate      # min | basic | moderate | safety | shared | production
@@ -222,6 +230,7 @@ warn_list:
 enable_list: []
 supported_ansible_also:  # extra ansible-core branches meta-runtime accepts
   - "2.20."
+task_name_prefix: "{stem} | "  # for the opt-in name[prefix]
 extra_checks: false      # alint's own key; see --extra below
 ```
 
@@ -245,7 +254,8 @@ rules:
 ```
 
 `exclude_paths` entries are **gitignore patterns**, the same way
-ansible-lint reads them. A pattern with no internal slash matches at any
+ansible-lint reads them, relative to the config file's directory. A
+pattern with no internal slash matches at any
 depth (`Docs/` also excludes `roles/web/Docs/`), a leading slash anchors
 to the project root (`/build`), and globs and negation work
 (`roles/*/molecule`, `!keep.yml`).
@@ -261,6 +271,14 @@ own `DEFAULT_KINDS` entry for it.
 Besides `*.yml`/`*.yaml`, files named `.yamllint` and `.ansible-lint`
 are linted too (text-level `yaml[*]` checks only), as ansible-lint lints
 them.
+
+What kind of file each one is comes from ansible-lint's own
+`DEFAULT_KINDS` table, matched in its order: `tasks/**` before
+`playbooks/*.yml`, only direct children of `handlers/`, `*.j2` and
+`templates/**` not YAML at all, and so on. A file a playbook references
+is linted as the kind the reference implies — `import_tasks: setup.yml`
+makes `setup.yml` a tasks file wherever it lives — whether the playbook
+was given on the command line or found in a directory.
 
 ### Severity
 
@@ -295,9 +313,18 @@ uninstalled Galaxy role) and therefore ran no other rule on it; alint's
 finding is correct.
 
 Where alint reports *fewer*: rules it has not implemented (`schema`,
-`syntax-check`, `yaml[indentation]`, `fqcn[canonical]`, …) and
-`jinja[spacing]`, which upstream derives from a full Jinja2 lexer. See
-[Known limitations](#known-limitations).
+`syntax-check`, `yaml[indentation]`, `role-name`, `jinja[invalid]`, …).
+See [Known limitations](#known-limitations).
+
+Where it reports *more*, it is because ansible-lint stopped short, not
+because alint guessed:
+
+- **A file upstream could not load.** When `ansible-playbook
+  --syntax-check` fails on a playbook — an uninstalled role or module,
+  an inventory the run cannot find — ansible-lint reports that failure
+  and nothing else in the file. alint reports what is in it.
+- **A handful of upstream bugs not copied**, each listed under
+  [Deliberate divergences](#deliberate-divergences-from-ansible-lint).
 
 ### Checks beyond ansible-lint (`--extra`)
 
@@ -318,7 +345,7 @@ so neither `--extra` nor the language server turns them on; only
 | Under `--extra` | |
 |---|---|
 | `keyword` | play/task keywords against their declared types (`no_log: asdf`) |
-| `fqcn[action]` | unqualified *non*-builtin modules too (`ufw:` → `namespace.collection.ufw`); upstream reports only those its plugin loader resolves |
+| `fqcn[action]` | unqualified modules nothing installed answers to (`mymod:` → `namespace.collection.mymod`); upstream, and alint by default, report only names that resolve |
 | `command-instead-of-module` | nine more commands upstream's table omits — `firewall-cmd`, `apt`, `dnf`, `pip`, `iptables`, … |
 | `no-free-form` | the value form too (`debug: hello`), not just argument lists |
 | `literal-compare` | `changed_when:`/`failed_when:`/`until:` as well as `when:` (and `empty-string-compare` likewise, once enabled) |
@@ -429,30 +456,30 @@ LSP settings, so there is nothing to configure client-side; saving
 | Rule | Variants / notes |
 |---|---|
 | `yaml` | `key-duplicates`, `truthy` (non-canonical `yes`/`On`/`False`/...), `alias-unresolved`, `trailing-spaces`, `document-start`, `new-line-at-end-of-file`, `line-length`, `empty-lines`, `comments` |
-| `name` | `play`, `missing`, `casing`, `template` |
-| `fqcn` | `action-core` (builtin + `ansible.legacy.`), `action` |
+| `name` | `play` (`import_playbook` entries included), `missing` (an empty name too), `casing`, `template`, and opt-in `prefix` (`task_name_prefix`, default `{stem} \| `) |
+| `fqcn` | `action-core`, `action`, `canonical`, `keyword` — names resolved the way Ansible's plugin loader resolves them (see [Module resolution](#module-resolution)); `ansible.legacy.` is accepted |
 | `no-free-form` | flags k=v smuggled into free-form; non-command modules always |
 | `command-instead-of-shell` | upstream's metacharacter set, newlines included (a multi-line script needs a shell); Jinja masked first |
 | `command-instead-of-module` | upstream's curl/git/systemctl/... table, with its read-only-subcommand exemptions |
-| `inline-env-var` | `command: FOO=bar prog` |
+| `inline-env-var` | `command: FOO=bar prog`, or a parameter `command` does not take |
 | `no-changed-when` | `command`/`shell`/`raw` (not `script`, as upstream); `creates`/`removes` exempt |
 | `risky-shell-pipe` | `\|` without pipefail (`\|\|` is not a pipe, nor a Jinja filter in `{{ }}`/`{% %}`) |
 | `risky-file-permissions` | creating modules need `mode`; `create: true` modules included |
 | `deprecated-local-action` | |
 | `ignore-errors` | exempt when `register` is used |
 | `package-latest` | `state: latest` on upstream's 26 package managers, exempt with `version`, `only_upgrade`, `update_only` or `download_only`; another collection's FQCN (`community.general.pacman`) and `dnf5` under `--extra` |
-| `latest` | `git`, `hg` — unpinned checkouts |
-| `partial-become` | play/block `become` inheritance tracked, no false positives |
+| `latest` | `git` without `version` or at `HEAD`, `hg` without `revision` or at `default` |
+| `partial-become` | `task`, `play` — `become_user` without `become` beside it (an enclosing play's `become` does not count, as upstream: the task should survive being moved) |
 | `no-relative-paths` | `../` in copy/template `src` |
 | `literal-compare` | `when: x == true` |
 | `empty-string-compare` | **opt-in**, as upstream (`enable_list` only, not `--extra`) — `when: x == ""` |
-| `no-jinja-when` | `{{ }}` inside `when` |
-| `key-order` | `task`, `play` — `name` first |
+| `no-jinja-when` | `{{ }}` inside `when`, `roles:` entries included |
+| `key-order` | `task`, `play` — `name` first, `block`/`rescue`/`always` last |
 | `no-handler` | `when:` testing only a change (`.changed`, `is changed`, `\|changed`, `['changed']`) outside a handlers file |
-| `run-once` | `run_once` combined with `strategy: free` |
-| `jinja` | `spacing` — `{{var}}` vs `{{ var }}` |
-| `var-naming` | `pattern`, `no-keyword` (Python keywords), `no-reserved` (play/task keywords and Jinja globals), `read-only` (inventory/loop/play context), `no-role-prefix` — vars files, play/task vars, `roles:` entries, `set_fact`, `register` |
-| `args` | `unknown`, `choice`, `type`, `missing` — `ansible.builtin` from a vendored spec table, other collections from what is installed |
+| `run-once` | `play` (`strategy: free`), `task` (any `run_once` in a playbook) |
+| `jinja` | `spacing` — every expression printed the way upstream prints it (it runs them through the Python formatter black; see [`jinja[spacing]`](#jinjaspacing)), in task values, `key=value` values, bare `when`-style conditions and vars files |
+| `var-naming` | `pattern`, `non-ascii`, `non-string`, `no-keyword` (Python keywords), `no-reserved` (play/task keywords and Jinja globals), `read-only` (inventory/loop/play context), `no-role-prefix` — vars files, play/task vars, `roles:` entries, `set_fact`, `register` |
+| `args` | `unknown`, `choice`, `type`, `missing`, `mutex` — checked against the installed module's documentation, `key=value` and `args:` arguments included |
 | `keyword` | **opt-in** — `type`: play/task keywords (`no_log`, `check_mode`, `retries`…) against their declared types |
 | `galaxy` | `tags`, `tags-format`, `tags-length`, `tags-count`, `no-changelog`, `version-missing`, `no-runtime`, `no-repository`, `no-license`, `invalid-dependency-version` — a collection's `galaxy.yml` |
 | `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
@@ -504,22 +531,67 @@ Both are found the way Ansible finds them:
   are collections whose docs mark a parameter required that the code
   does not, which can produce a false `args[missing]`.
 - **Not checked:** the conditional parts of a spec (`required_if`,
-  `required_one_of`, `required_together`), which exist only as code. And
-  anything alint cannot resolve stays silent, as for builtins: a module
-  that is not installed, an unqualified name (which collection it means
-  depends on the play's `collections:`), a module with no `main()` (an
+  `required_one_of`, `required_together`, `required_by`), which exist
+  only as code. And anything alint cannot resolve stays silent, as for
+  builtins: a module that is not installed, a module with no `main()` (an
   action plugin or a PowerShell module's stub; ansible-lint skips those
   too). A doc fragment that cannot be found leaves the module's other
   checks on but turns off `args[unknown]` for it, since some of its
-  options are then unknown.
+  options are then unknown. One builtin's documentation over-claims:
+  `git` marks `dest` required, but it is not needed with `clone: false`.
 - **Cost:** nothing is read until a task names a third-party module, and
   each module is read once per run — 0.15 ms median, 1.9 ms at the 99th
   percentile. There is deliberately **no cache file**: checking that a
   cached spec is still current costs about as much as reading the module
   again, so a cache would add state on disk to save a few milliseconds.
 
-A third-party FQCN whose last segment happens to match a builtin
-(`some.other.service`) is never checked against the builtin's spec.
+Arguments are what Ansible sees: a free-form `key=value` string is split
+with a port of Ansible's own `split_args`/`parse_kv` (quotes, escapes and
+Jinja blocks included), and a task's `args:` mapping is merged in
+underneath the module's own arguments. Every rule that asks about a
+parameter (`risky-file-permissions`, `package-latest`, `no-changed-when`,
+...) asks the same merged view, so `file: path=/x state=directory` is
+judged exactly like its mapping form.
+
+### Module resolution
+
+What a task's action name means is decided the way ansible-lint asks
+Ansible's plugin loader: an action plugin first, then a module, following
+`plugin_routing` redirects through ansible-core's own routing table
+(`config/ansible_builtin_runtime.yml`) and then the collections' — so
+`seboolean:` is `ansible.posix.seboolean`, `ec2_elb:` lands on
+`community.aws.elb_instance` after two hops, and `ansible.legacy.copy` is
+`ansible.builtin.copy`. A name the trail ends on a `tombstone` for, or
+that nothing installed answers to, resolves to nothing, and the checks
+built on resolving stay silent for it.
+
+`fqcn` and `args` both stand on this: `fqcn[action]` names the collection
+a short name really belongs to, `fqcn[canonical]` reports a full name that
+is only a redirect, and `args` checks `mysql_user:` against the
+`community.mysql` module it is routed to. Like ansible-lint, this ignores a
+play's `collections:` keyword (which `fqcn[keyword]` reports anyway) and
+`library/` directories. Without ansible-core installed, `fqcn` falls back
+to alint's own list of builtin actions and `args` checks only third-party
+modules named by their FQCN.
+
+### `jinja[spacing]`
+
+Upstream reformats every Jinja expression — what sits inside `{{ }}`, a
+`{% %}` after its verb, even a `{# #}` comment — with the Python
+formatter black, and reports the template if that changes it. alint does
+the same without Python: a Jinja lexer for the template, and a formatter
+that prints a Python expression the way black prints it (operators,
+commas, brackets, slices, `**` hugging, numeric literals, redundant
+parentheses after `=`), with upstream's suggested rewrite in the message.
+
+Measured against ansible-lint's own `check_whitespace` on 37,000 template
+strings — every one in six real projects, plus variants of each with
+their spacing stripped, doubled and randomized — the two agree on every
+template but a handful where upstream's answer is a bug, listed under
+[Deliberate divergences](#deliberate-divergences-from-ansible-lint).
+Where black would reject an expression — Jinja's `~`, `x is divisibleby
+3`, an `if` without `else`, free text in a comment — upstream reports
+nothing for the whole template, and so does alint.
 
 The checks are deliberately asymmetric, because Ansible coerces arguments
 far more freely than its documented types suggest and a naive check flags
@@ -715,8 +787,10 @@ four guards.
   (`roles/<name>/...`). Upstream additionally checks that the directory
   really holds a role; alint does not stat the filesystem for this, so a
   non-role directory called `roles/something/` would be treated as one.
-- `args` splits upstream's `args[module]` into four variants (`unknown`,
-  `choice`, `type`, `missing`) so each can be skipped independently, and
+- `args` splits upstream's `args[module]` into five variants (`unknown`,
+  `choice`, `type`, `missing`, `mutex`) so each can be skipped
+  independently (`args[module]` in a `# noqa` or `skip_list` still
+  covers all five), and
   reports every problem in a task where upstream reports only the first
   (Ansible stops validating at the first error). Upstream reports nothing
   for a task whose first error is a type or choice error on a templated
@@ -738,34 +812,43 @@ four guards.
 - Most yamllint checks beyond the ones listed above (indentation,
   comments-indentation, brackets/braces spacing, ...) are not
   implemented; run yamllint alongside if you need full parity.
-- **`jinja[spacing]` only checks the `{{var}}` → `{{ var }}` case.**
-  Upstream derives the rest — spacing after commas, inside brackets and
-  around operators — by running the expression through Jinja2's own
-  lexer and re-emitting it, which is a thousand lines of rule built on a
-  real Jinja parser. A partial hand-rolled version would suggest
-  reformattings that differ from upstream's, which is worse than saying
-  nothing, so alint stays quiet on those. (Both tools report this rule
-  as a warning by default.)
-- `run-once` is our own approximation of upstream's rule: it flags
-  `run_once` specifically combined with `strategy: free`, rather than
-  upstream's broader heuristic.
+- **Upstream bugs not copied.** Each of these is something ansible-lint
+  gets wrong, and copying it would make alint wrong in the same way:
+  - `jinja[spacing]` on `when`/`changed_when`/`failed_when`/`until`:
+    upstream means to check these bare expressions in tasks files too,
+    but tests the file kind against `"task"` (the kind is `"tasks"`), so
+    it only ever checks playbooks. alint checks both.
+  - `jinja[spacing]` on a template that is a lone string literal
+    (`{{ ' }}' }}`): black treats it as a docstring and strips the
+    spaces inside the quotes, so upstream suggests a rewrite that changes
+    the string. alint judges only the spacing around it.
+  - `jinja[spacing]` on `when: "{{ x }}"`: upstream's rewrite strips
+    three characters off each end and suggests `x`. That is
+    `no-jinja-when`'s finding, and alint leaves it there.
+  - `no-free-form` on `action: copy src=a dest=b`: upstream looks the
+    module up under its own name in the task, finds nothing there, and
+    says nothing. The `action:` string is free-form all the same.
+  - `latest[hg]` (and the other rules keyed on a module's short name)
+    on `community.general.hg`: upstream compares the FQCN against `hg`
+    and misses it.
+- `warning[outdated-tag]` (a retired rule id such as `102` in a
+  `# noqa`) is reported at every use; upstream reports only the first in
+  a run.
 
 ## Known limitations
 
 Worth knowing before you rely on it:
 
-- **A play's `collections:` list is not read.** A bare module name is
-  resolved against `ansible.builtin` only, by name. This turns out not
-  to be the trap it looks like: verified directly against real
-  ansible-core, an unqualified name that collides with a real builtin's
-  (`group`, `host`, `template`, …) resolves to the builtin *regardless*
-  of an active `collections:` list — Ansible itself always checks
-  `ansible.builtin`/`ansible.legacy` first, so alint agrees with
-  upstream on exactly this case. The real gap is narrower: a bare name
-  that exists *only* in a declared collection (no builtin of the same
-  name) is invisible to alint — `args`/`keyword` simply do not
-  validate it (safe: no finding, not a wrong one), and `fqcn[action]`
-  covers advising on it, behind `--extra`.
+- **A play's `collections:` list is not read**, nor is the collection a
+  role or test target lives in — the same choice ansible-lint makes (see
+  [Module resolution](#module-resolution)). It matters where an
+  unqualified name means a collection's module rather than ansible-core's:
+  in a collection's own `tests/integration/targets`, `group:` means that
+  collection's `group`, but both tools read it as `ansible.builtin.group`.
+- **Files git tracks despite `.gitignore` are skipped.** ansible-lint
+  asks git for its file list, which includes tracked files a
+  `.gitignore` pattern also matches; alint's walk honours `.gitignore`
+  alone.
 - **`roles_path` is not read.** A bare role name resolves by walking up
   from the referencing file looking for `roles/<name>` (and an FQCN
   resolves against the local `galaxy.yml`), which covers the standard
@@ -785,9 +868,8 @@ Worth knowing before you rely on it:
   means either taking a regex dependency or accepting a restricted
   pattern subset — alint has no regex engine by design.)
 - **`args` needs what it checks against to be installed**: ansible-core
-  for builtin modules, the collection for the rest. Third-party modules
-  are only checked when named by FQCN, and only as far as their
-  documentation describes them (see [Module argument
+  for builtin modules, the collection for the rest, and checks only as
+  far as their documentation describes them (see [Module argument
   checking](#module-argument-checking-args)).
 - **`meta-runtime`'s supported-version list ages.** It names
   ansible-core branches literally, so it goes stale the moment upstream
