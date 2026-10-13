@@ -459,6 +459,7 @@ mod tests {
             supported_ansible_also: &[],
             options: &crate::config::RuleOptions::DEFAULT,
             extra_checks: false,
+            documents: 1,
             parse_failed: false,
             role: role_of(path),
             workspace: Workspace::default(),

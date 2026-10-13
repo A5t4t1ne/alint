@@ -90,6 +90,8 @@ pub struct Collections {
     resolved: Memo<String, Option<Arc<str>>>,
     /// Doc fragments by name; most modules of a collection share theirs.
     fragments: Memo<String, Option<Arc<Options>>>,
+    /// Every installed become plugin's FQCN, sorted.
+    become_plugins: OnceLock<Vec<String>>,
 }
 
 /// A value computed at most once per key, safely across threads. Keys
@@ -125,11 +127,12 @@ enum Route {
 }
 
 /// The `plugin_routing` entries for the two plugin types a task's
-/// action can name.
+/// action can name, and for become plugins (`become_method`).
 #[derive(Debug, Default)]
 struct Routing {
     modules: HashMap<String, Route>,
     action: HashMap<String, Route>,
+    become_plugins: HashMap<String, Route>,
 }
 
 impl fmt::Debug for Collections {
@@ -155,6 +158,9 @@ struct Locations {
     /// `modules/` hold the `ansible.builtin` modules, its
     /// `plugins/doc_fragments/` the fragments their docs extend.
     core: Option<PathBuf>,
+    /// The installed ansible-lint's JSON schemas (`ansiblelint/schemas`),
+    /// which the `schema` rule validates files against.
+    schemas: Option<PathBuf>,
 }
 
 impl Collections {
@@ -172,8 +178,18 @@ impl Collections {
             roots,
             own: None,
             core,
+            schemas: None,
         };
         Self::with_locations(PathBuf::new(), Some(locations))
+    }
+
+    /// The same, validating against the JSON schemas in `dir` instead of
+    /// an installed ansible-lint's.
+    pub fn with_schemas(mut self, dir: PathBuf) -> Self {
+        if let Some(locations) = self.locations.get_mut() {
+            locations.schemas = Some(dir);
+        }
+        self
     }
 
     fn with_locations(project_dir: PathBuf, locations: Option<Locations>) -> Self {
@@ -190,6 +206,7 @@ impl Collections {
             builtin_routing: OnceLock::new(),
             resolved: Memo::new(),
             fragments: Memo::new(),
+            become_plugins: OnceLock::new(),
         }
     }
 
@@ -257,6 +274,86 @@ impl Collections {
     /// resolved, and the checks built on resolving stay silent.
     pub fn has_core(&self) -> bool {
         self.locations().core.is_some()
+    }
+
+    /// Where the installed ansible-lint keeps its JSON schemas, if it is
+    /// installed: alint reads them rather than shipping copies.
+    pub fn schema_dir(&self) -> Option<&Path> {
+        self.locations().schemas.as_deref()
+    }
+
+    /// The FQCN of every installed become plugin, sorted: ansible-core's
+    /// own and every collection's `plugins/become/`, the way Ansible lists
+    /// them (`ansible-doc -t become -l`). Empty without ansible-core.
+    pub fn become_plugins(&self) -> &[String] {
+        self.become_plugins.get_or_init(|| {
+            let locations = self.locations();
+            let Some(core) = &locations.core else {
+                return Vec::new();
+            };
+            let mut names = std::collections::BTreeSet::new();
+            let mut add = |prefix: &str, dir: &Path| {
+                let Ok(entries) = std::fs::read_dir(dir) else {
+                    return;
+                };
+                for entry in entries.flatten() {
+                    let file_name = entry.file_name();
+                    let Some(stem) = file_name.to_str().and_then(|n| n.strip_suffix(".py")) else {
+                        continue;
+                    };
+                    if !stem.starts_with('_') {
+                        names.insert(format!("{prefix}.{stem}"));
+                    }
+                }
+            };
+            add("ansible.builtin", &core.join("plugins/become"));
+            let mut collections: Vec<(String, PathBuf)> = locations.own.iter().cloned().collect();
+            for root in &locations.roots {
+                let Ok(namespaces) = std::fs::read_dir(root.join("ansible_collections")) else {
+                    continue;
+                };
+                for namespace in namespaces.flatten() {
+                    let Ok(members) = std::fs::read_dir(namespace.path()) else {
+                        continue;
+                    };
+                    for member in members.flatten() {
+                        let name = format!(
+                            "{}.{}",
+                            namespace.file_name().to_string_lossy(),
+                            member.file_name().to_string_lossy()
+                        );
+                        collections.push((name, member.path()));
+                    }
+                }
+            }
+            for (name, dir) in collections {
+                add(&name, &dir.join("plugins/become"));
+            }
+            names.into_iter().collect()
+        })
+    }
+
+    /// Whether `become_method: name` names an installed become plugin:
+    /// one of [`Collections::become_plugins`], or a short name Ansible
+    /// resolves to one — ansible-core's own (`sudo`), or one its routing
+    /// table sends to an installed collection (`doas`). Always true
+    /// without ansible-core, when there is nothing to check against.
+    pub fn become_method_known(&self, name: &str) -> bool {
+        let plugins = self.become_plugins();
+        if plugins.is_empty() || plugins.binary_search_by(|p| p.as_str().cmp(name)).is_ok() {
+            return true;
+        }
+        if name.contains('.') {
+            return false;
+        }
+        let builtin = format!("ansible.builtin.{name}");
+        if plugins.binary_search(&builtin).is_ok() {
+            return true;
+        }
+        match self.builtin_routing().get("become", name) {
+            Some(Route::Redirect(target)) => plugins.binary_search(&target).is_ok(),
+            _ => false,
+        }
     }
 
     /// The fully qualified name of what Ansible would run for the action
@@ -363,6 +460,10 @@ impl Locations {
             .iter()
             .map(|site| site.join("ansible"))
             .find(|core| core.join("modules").is_dir());
+        let schemas = sites
+            .iter()
+            .map(|site| site.join("ansiblelint/schemas"))
+            .find(|dir| dir.join("playbook.json").is_file());
         if scan_sys_path() {
             roots.extend(sites);
         }
@@ -389,7 +490,12 @@ impl Locations {
         let own = collection_identity(project_dir)
             .map(|(namespace, name)| (format!("{namespace}.{name}"), project_dir.to_path_buf()));
 
-        Locations { roots, own, core }
+        Locations {
+            roots,
+            own,
+            core,
+            schemas,
+        }
     }
 
     /// The directory of an installed collection.
@@ -912,6 +1018,7 @@ fn parse_routing(content: &str) -> Routing {
     Routing {
         modules: section("modules"),
         action: section("action"),
+        become_plugins: section("become"),
     }
 }
 
@@ -955,6 +1062,7 @@ impl RoutingText {
                     current = match text {
                         "modules:" => Some("modules"),
                         "action:" => Some("action"),
+                        "become:" => Some("become"),
                         _ => None,
                     }
                     .map(|name| {
@@ -991,10 +1099,10 @@ impl RoutingText {
 
     fn get(&self, section: &str, name: &str) -> Option<Route> {
         if let Some(parsed) = &self.parsed {
-            let routes = if section == "action" {
-                &parsed.action
-            } else {
-                &parsed.modules
+            let routes = match section {
+                "action" => &parsed.action,
+                "become" => &parsed.become_plugins,
+                _ => &parsed.modules,
             };
             return routes.get(name).cloned();
         }

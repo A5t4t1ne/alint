@@ -318,8 +318,8 @@ collections, running both tools with default settings:
 uninstalled Galaxy role) and therefore ran no other rule on it; alint's
 finding is correct.
 
-Where alint reports *fewer*: rules it has not implemented (`schema`,
-`syntax-check`, `role-name`, `jinja[invalid]`, …).
+Where alint reports *fewer*: rules it has not implemented
+(`syntax-check`, `role-name`, `jinja[invalid]`, …).
 See [Known limitations](#known-limitations).
 
 Where it reports *more*, it is because ansible-lint stopped short, not
@@ -490,6 +490,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `galaxy` | `tags`, `tags-format`, `tags-length`, `tags-count`, `no-changelog`, `version-missing`, `no-runtime`, `no-repository`, `no-license`, `invalid-dependency-version` — a collection's `galaxy.yml` |
 | `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
 | `only-builtins` | **opt-in**, as upstream (`enable_list` only, not `--extra`) — restrict actions to `ansible.builtin`/`ansible.legacy` |
+| `schema` | `playbook`, `tasks`, `vars`, `meta`, `meta-runtime`, `galaxy`, `requirements`, `role-arg-spec`, `play-argspec`, `inventory`, `changelog`, `execution-environment`, `ansible-lint-config`, `ansible-navigator-config`, `rulebook` — validated against the installed ansible-lint's JSON schemas (see [`schema`](#schema)); plus `moves` (`with_flattened`/`with_filetree`/`with_cartesian`) and `become_method` naming no installed become plugin |
 
 Plus `load-failure` for unreadable/unparseable files.
 
@@ -579,6 +580,27 @@ play's `collections:` keyword (which `fqcn[keyword]` reports anyway) and
 `library/` directories. Without ansible-core installed, `fqcn` falls back
 to alint's own list of builtin actions and `args` checks only third-party
 modules named by their FQCN.
+
+### `schema`
+
+Upstream validates each file it has a JSON schema for — playbooks, tasks
+files, vars, role and collection metadata, requirements, inventories,
+changelogs, its own config, ... — and reports the one error Python's
+`jsonschema` yields first, narrowed to its deepest cause. alint reads
+the same schemas from the installed ansible-lint (`ansiblelint/schemas/`,
+found the way ansible-core is, through the `ansible-lint` script's
+interpreter) and validates with a port of the parts of `jsonschema` they
+use: the same keywords in the same order, the same narrowing, the same
+messages down to Python's `repr` of the offending value, and a small
+regex engine with Python's `re.search` semantics for their patterns. On
+the sample projects every upstream `schema` finding is reproduced word
+for word. Two differences: the finding is anchored on the value at
+fault, where upstream reports every schema error on line 1; and without
+ansible-lint installed there are no schemas, so nothing is validated.
+
+The schemas are not shipped with alint. Their licensing is not clear-cut
+(the files say MIT, the ansible-lint package they come in is GPL-3.0),
+so alint reads them where they are installed rather than copying them.
 
 ### `jinja[spacing]`
 
@@ -775,10 +797,9 @@ four guards.
 ## Deliberate divergences from ansible-lint
 
 - Rules that require executing Python at lint time are out of scope:
-  `syntax-check` (which runs ansible-core) and `schema[*]` (which
-  validates against upstream's bundled JSON schemas). `galaxy` and
-  `meta-runtime` *are* implemented — those read the metadata directly and
-  need nothing installed.
+  `syntax-check` (which runs ansible-core). `schema` *is* implemented: it
+  reads upstream's JSON schemas as data (see [`schema`](#schema)), and
+  `galaxy` and `meta-runtime` read the metadata directly.
 - `galaxy[no-changelog]` and `galaxy[no-runtime]` are statements about a
   collection's layout rather than its text, so they need a directory to
   look at. On the command line they always have one. In the language
@@ -838,6 +859,11 @@ four guards.
   - `latest[hg]` (and the other rules keyed on a module's short name)
     on `community.general.hg`: upstream compares the FQCN against `hg`
     and misses it.
+  - `schema` on `become_method: sudo`: upstream checks the value against
+    the installed become plugins' fully qualified names only, so it
+    reports the everyday short name Ansible accepts. alint accepts a
+    short name Ansible resolves to an installed plugin — ansible-core's
+    own, or one its routing table sends to a collection (`doas`).
 - `warning[outdated-tag]` (a retired rule id such as `102` in a
   `# noqa`) is reported at every use; upstream reports only the first in
   a run.
@@ -929,8 +955,7 @@ the loader to record a scalar's source extent unblocks both at once.
 `key-order` and `no-free-form` need structural rewrites instead of token
 edits.
 
-**Rule coverage.** `schema` (JSON-schema validation of
-`meta/`/`requirements.yml`), `loop-var-prefix`, `no-log-password`, and
+**Rule coverage.** `loop-var-prefix`, `no-log-password`, and
 extending `args` to the `required_together` / `mutually_exclusive` /
 `required_one_of` relationships the spec table already carries.
 

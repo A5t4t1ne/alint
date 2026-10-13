@@ -474,6 +474,7 @@ fn handler_items(rel_path: &str, content: &str) -> Vec<Item> {
             supported_ansible_also: &[],
             options: &crate::config::RuleOptions::DEFAULT,
             extra_checks: false,
+            documents: 1,
             parse_failed: false,
             role: role_of(rel_path),
             workspace: Workspace::default(),

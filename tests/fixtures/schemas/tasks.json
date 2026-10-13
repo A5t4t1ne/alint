@@ -1,0 +1,68 @@
+{
+  "$comment": "Test fixture for alint: a small stand-in for ansible-lint's tasks schema.",
+  "$defs": {
+    "block": {
+      "properties": {
+        "block": {
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/block"
+              },
+              {
+                "$ref": "#/$defs/task"
+              }
+            ]
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "block"
+      ],
+      "type": "object"
+    },
+    "removed-include": {
+      "markdownDescription": "See [include](https://example.com/include)",
+      "not": {},
+      "title": "Replace 'include' with 'ansible.builtin.include_tasks'"
+    },
+    "task": {
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "block"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "become_user": {
+          "type": "string"
+        },
+        "include": {
+          "$ref": "#/$defs/removed-include"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "items": {
+    "anyOf": [
+      {
+        "$ref": "#/$defs/block"
+      },
+      {
+        "$ref": "#/$defs/task"
+      }
+    ]
+  },
+  "type": [
+    "array",
+    "null"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "$comment": "Test fixture for alint: a small stand-in for ansible-lint's role-arg-spec schema.",
+  "$defs": {
+    "entry_point": {
+      "properties": {
+        "options": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "options"
+      ],
+      "type": "object"
+    }
+  }
+}

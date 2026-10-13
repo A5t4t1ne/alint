@@ -1,0 +1,31 @@
+{
+  "$comment": "Test fixture for alint: a small stand-in for ansible-lint's meta schema.",
+  "$defs": {
+    "galaxy_info": {
+      "additionalProperties": false,
+      "properties": {
+        "author": {
+          "type": "string"
+        },
+        "role_name": {
+          "pattern": "^[a-z][a-z0-9_]+$",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "See https://example.com/meta",
+  "properties": {
+    "argument_specs": {
+      "additionalProperties": {
+        "$ref": "role-arg-spec.json#/$defs/entry_point"
+      },
+      "type": "object"
+    },
+    "galaxy_info": {
+      "$ref": "#/$defs/galaxy_info"
+    }
+  },
+  "type": "object"
+}

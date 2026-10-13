@@ -284,6 +284,7 @@ fn lint_source_as(
                 role,
                 workspace,
                 extra_checks: config.extra_checks,
+                documents: docs.len(),
                 parse_failed,
                 collections: config.collections.as_deref(),
             };
@@ -323,6 +324,7 @@ fn lint_source_as(
         role,
         workspace,
         extra_checks: config.extra_checks,
+        documents: docs.len(),
         parse_failed,
         collections: config.collections.as_deref(),
     };

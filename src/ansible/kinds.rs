@@ -23,10 +23,11 @@ pub enum Kind {
     /// Plain YAML: upstream upgrades it to a playbook when its first
     /// entry has `hosts:` or `import_playbook:`.
     Yaml,
-    /// Some other kind upstream knows — an inventory, an
-    /// `execution-environment.yml`, a changelog — none of which any task
-    /// or play rule looks at; only the YAML text checks apply.
-    Other,
+    /// Some other kind upstream knows, by upstream's name for it — an
+    /// `inventory`, an `execution-environment`, a `changelog` — none of
+    /// which any task or play rule looks at; only the YAML text checks
+    /// and the `schema` rule apply.
+    Other(&'static str),
 }
 
 /// Upstream's `DEFAULT_KINDS`, in order.
@@ -35,21 +36,33 @@ const DEFAULT_KINDS: &[(Kind, &str)] = &[
     (Kind::Template, "**/*.j2.*"),
     (Kind::Yaml, ".github/**/*.{yaml,yml}"),
     (Kind::Template, "**/templates/**/*.*"),
-    (Kind::Other, "**/execution-environment.yml"),
-    (Kind::Other, "**/.ansible-lint"),
-    (Kind::Other, "**/.ansible-lint.{yaml,yml}"),
-    (Kind::Other, "**/.config/ansible-lint.{yaml,yml}"),
-    (Kind::Other, "**/ansible-navigator.{yaml,yml}"),
-    (Kind::Other, "**/inventory/**.{yaml,yml}"),
+    (
+        Kind::Other("execution-environment"),
+        "**/execution-environment.yml",
+    ),
+    (Kind::Other("ansible-lint-config"), "**/.ansible-lint"),
+    (
+        Kind::Other("ansible-lint-config"),
+        "**/.ansible-lint.{yaml,yml}",
+    ),
+    (
+        Kind::Other("ansible-lint-config"),
+        "**/.config/ansible-lint.{yaml,yml}",
+    ),
+    (
+        Kind::Other("ansible-navigator-config"),
+        "**/ansible-navigator.{yaml,yml}",
+    ),
+    (Kind::Other("inventory"), "**/inventory/**.{yaml,yml}"),
     (Kind::Requirements, "**/meta/requirements.{yaml,yml}"),
     (Kind::Galaxy, "**/galaxy.yml"),
-    (Kind::Other, "**/releasenotes/*/*.{yaml,yml}"),
+    (Kind::Other("reno"), "**/releasenotes/*/*.{yaml,yml}"),
     (
         Kind::Vars,
         "**/{host_vars,group_vars,vars,defaults}/**/*.{yaml,yml}",
     ),
     (Kind::Tasks, "**/tasks/**/*.{yaml,yml}"),
-    (Kind::Other, "**/*.meta.{yaml,yml}"),
+    (Kind::Other("play-argspec"), "**/*.meta.{yaml,yml}"),
     (Kind::Playbook, "**/playbooks/*.{yml,yaml}"),
     (Kind::Playbook, "**/*playbook*.{yml,yaml}"),
     (
@@ -58,12 +71,15 @@ const DEFAULT_KINDS: &[(Kind, &str)] = &[
     ),
     (Kind::Handlers, "**/handlers/*.{yaml,yml}"),
     (
-        Kind::Other,
+        Kind::Other("test-meta"),
         "**/tests/integration/targets/*/meta/main.{yaml,yml}",
     ),
     (Kind::Meta, "**/meta/main.{yaml,yml}"),
     (Kind::MetaRuntime, "**/meta/runtime.{yaml,yml}"),
-    (Kind::Other, "**/meta/argument_specs.{yaml,yml}"),
+    (
+        Kind::Other("role-arg-spec"),
+        "**/meta/argument_specs.{yaml,yml}",
+    ),
     (Kind::Yaml, ".config/molecule/config.{yaml,yml}"),
     (
         Kind::Requirements,
@@ -73,7 +89,10 @@ const DEFAULT_KINDS: &[(Kind, &str)] = &[
     (Kind::Requirements, "**/requirements.{yaml,yml}"),
     (Kind::Playbook, "**/molecule/*/*.{yaml,yml}"),
     (Kind::Yaml, "**/{.ansible-lint,.yamllint}"),
-    (Kind::Other, "**/changelogs/changelog.{yaml,yml}"),
+    (
+        Kind::Other("changelog"),
+        "**/changelogs/changelog.{yaml,yml}",
+    ),
     (Kind::Yaml, "**/*.{yaml,yml}"),
     (Kind::Yaml, "**/.*.{yaml,yml}"),
 ];
@@ -235,11 +254,17 @@ mod tests {
         assert_eq!(kind_of_path("roles/x/handlers/main.yml"), Kind::Handlers);
         assert_eq!(kind_of_path("roles/x/handlers/more/main.yml"), Kind::Yaml);
         assert_eq!(kind_of_path("roles/x/meta/main.yml"), Kind::Meta);
-        assert_eq!(kind_of_path("roles/x/meta/argument_specs.yml"), Kind::Other);
+        assert_eq!(
+            kind_of_path("roles/x/meta/argument_specs.yml"),
+            Kind::Other("role-arg-spec")
+        );
         assert_eq!(kind_of_path("roles/x/meta/other.yml"), Kind::Yaml);
         assert_eq!(kind_of_path("meta/runtime.yml"), Kind::MetaRuntime);
         assert_eq!(kind_of_path("galaxy.yml"), Kind::Galaxy);
-        assert_eq!(kind_of_path("inventory/hosts.yml"), Kind::Other);
+        assert_eq!(
+            kind_of_path("inventory/hosts.yml"),
+            Kind::Other("inventory")
+        );
         assert_eq!(kind_of_path("inventory/group_vars/all.yml"), Kind::Vars);
         assert_eq!(kind_of_path("roles/x/templates/a.yml"), Kind::Template);
         assert_eq!(kind_of_path("other/some.j2.yaml"), Kind::Template);
@@ -251,7 +276,7 @@ mod tests {
         assert_eq!(kind_of_path("requirements.yml"), Kind::Requirements);
         assert_eq!(
             kind_of_path("tests/integration/targets/t/meta/main.yml"),
-            Kind::Other
+            Kind::Other("test-meta")
         );
         assert_eq!(kind_of_path("site.yml"), Kind::Yaml);
         assert_eq!(kind_of_path(".yamllint"), Kind::Yaml);
