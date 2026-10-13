@@ -241,8 +241,8 @@ overrides the file.
 A project's `.yamllint` is picked up too, layered on ansible-lint's own
 bundled overlay. The rules alint reads from it are `document-start`,
 `trailing-spaces`, `new-line-at-end-of-file`, `line-length`,
-`octal-values`, `truthy`, `empty-lines` and `comments` — each accepting
-`disable`/`enable` or its usual option mapping:
+`octal-values`, `truthy`, `empty-lines`, `comments` and `indentation` —
+each accepting `disable`/`enable` or its usual option mapping:
 
 ```yaml
 rules:
@@ -251,7 +251,13 @@ rules:
     require-starting-space: true
   line-length:
     max: 200
+  indentation:
+    spaces: 2                    # or `consistent` (the default)
+    indent-sequences: consistent # true (default), false, whatever
 ```
+
+`indentation`'s `check-multi-line-strings` (off by default) is not
+supported.
 
 `exclude_paths` entries are **gitignore patterns**, the same way
 ansible-lint reads them, relative to the config file's directory. A
@@ -313,7 +319,7 @@ uninstalled Galaxy role) and therefore ran no other rule on it; alint's
 finding is correct.
 
 Where alint reports *fewer*: rules it has not implemented (`schema`,
-`syntax-check`, `yaml[indentation]`, `role-name`, `jinja[invalid]`, …).
+`syntax-check`, `role-name`, `jinja[invalid]`, …).
 See [Known limitations](#known-limitations).
 
 Where it reports *more*, it is because ansible-lint stopped short, not
@@ -455,7 +461,7 @@ LSP settings, so there is nothing to configure client-side; saving
 
 | Rule | Variants / notes |
 |---|---|
-| `yaml` | `key-duplicates`, `truthy` (non-canonical `yes`/`On`/`False`/...), `alias-unresolved`, `trailing-spaces`, `document-start`, `new-line-at-end-of-file`, `line-length`, `empty-lines`, `comments` |
+| `yaml` | `key-duplicates`, `truthy` (non-canonical `yes`/`On`/`False`/...), `alias-unresolved`, `trailing-spaces`, `document-start`, `new-line-at-end-of-file`, `line-length`, `empty-lines`, `comments`, `indentation` (yamllint's rule ported token for token; identical to yamllint on every sample project) |
 | `name` | `play` (`import_playbook` entries included), `missing` (an empty name too), `casing`, `template`, and opt-in `prefix` (`task_name_prefix`, default `{stem} \| `) |
 | `fqcn` | `action-core`, `action`, `canonical`, `keyword` — names resolved the way Ansible's plugin loader resolves them (see [Module resolution](#module-resolution)); `ansible.legacy.` is accepted |
 | `no-free-form` | flags k=v smuggled into free-form; non-command modules always |
@@ -699,8 +705,9 @@ src/
 
 vendor/
 └── yaml-rust2/    the YAML parser, with three indentation checks relaxed
-                   to accept what PyYAML (and so Ansible) accepts — see
-                   its ALINT-PATCHES.md
+                   to accept what PyYAML (and so Ansible) accepts, and
+                   token positions PyYAML's way for yaml[indentation] —
+                   see its ALINT-PATCHES.md
 ```
 
 The LSP server is deliberately a *caller* of the lint pipeline, never a
@@ -809,8 +816,8 @@ four guards.
   straight through, so alint checks those under `--extra`.
 - Vault-encrypted files are skipped silently (upstream needs a vault
   password to do better; we never will at lint time).
-- Most yamllint checks beyond the ones listed above (indentation,
-  comments-indentation, brackets/braces spacing, ...) are not
+- Most yamllint checks beyond the ones listed above
+  (comments-indentation, brackets/braces spacing, ...) are not
   implemented; run yamllint alongside if you need full parity.
 - **Upstream bugs not copied.** Each of these is something ansible-lint
   gets wrong, and copying it would make alint wrong in the same way:

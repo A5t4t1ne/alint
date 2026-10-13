@@ -40,6 +40,19 @@ All in `src/scanner.rs`:
 Indentation still structures block context exactly as before; only these
 three spots, where PyYAML applies no indentation rule, are relaxed.
 
+4. `Scanner::scalar_end` (and the `scalar_ends` field it reads): every
+   scalar's end position is recorded as it is scanned. yaml-rust2's tokens
+   carry only a start marker, and yamllint's token rules (which alint
+   ports for `yaml[indentation]`) need to know on which line a multi-line
+   scalar ends. Parsing is unaffected.
+5. `Scanner::token_start` (and the `token_starts` field it reads): where
+   a block entry and a block scalar really start. yaml-rust2 marks a
+   block entry past its `- ` (and any comment after it) and a block
+   scalar at its first content line; PyYAML marks them at the `-` and at
+   the `|`/`>`, and yamllint's indentation rule measures those columns.
+   The tokens' own markers are left as they were, so parsing and every
+   position derived from events are unaffected.
+
 ## Updating
 
 To move to a newer yaml-rust2: copy its `src/` over this one, reapply the

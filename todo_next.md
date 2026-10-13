@@ -157,7 +157,7 @@ ids. Small but not zero.
 ### Rules not yet implemented
 Measured against ansible-lint 26.9 on six sample projects (2026-10), the
 upstream findings alint still has no rule for, most frequent first:
-`yaml[indentation]` (156), `syntax-check[*]` (74 — mostly environment:
+`syntax-check[*]` (74 — mostly environment:
 uninstalled roles/modules), `schema[*]` (~45), `role-name` (16),
 `meta-no-tags` (15), `deprecated-bare-vars` (13), `no-same-owner` (12,
 opt-in), `yaml[brackets|colons|braces|commas|hyphens|comments-indentation]`
@@ -167,8 +167,7 @@ opt-in), `yaml[brackets|colons|braces|commas|hyphens|comments-indentation]`
 `sanity` (6), `avoid-implicit` (1), `fqcn[deep]` (1, a `.py` file).
 
 `schema` is the one genuinely large item (vendoring upstream's schemas or
-hand-writing the checks); `yaml[indentation]` is a port of yamllint's
-indentation rule over a token stream. The rest are additive and low risk
+hand-writing the checks). The rest are additive and low risk
 — one file each plus a `REGISTRY` line.
 
 Also open: a play's `collections:` keyword and the collection a role or

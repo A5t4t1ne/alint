@@ -391,6 +391,13 @@ pub struct Scanner<T> {
     flow_mapping_started: bool,
     /// Whether we currently are in an implicit flow mapping.
     implicit_flow_mapping: bool,
+    /// ALINT PATCH: `(start, end)` char indices of every scalar scanned,
+    /// in order, for yamllint-style rules that need where a token ends
+    /// (see [`Scanner::scalar_end`]).
+    scalar_ends: Vec<(usize, usize)>,
+    /// ALINT PATCH: `(token marker index, start)` for the tokens whose
+    /// marker is not where they start (see [`Scanner::token_start`]).
+    token_starts: Vec<(usize, Marker)>,
 }
 
 impl<T: Iterator<Item = char>> Iterator for Scanner<T> {
@@ -421,12 +428,39 @@ impl<T: Iterator<Item = char>> Iterator for Scanner<T> {
 pub type ScanResult = Result<(), ScanError>;
 
 impl<T: Iterator<Item = char>> Scanner<T> {
+    /// ALINT PATCH: the char index just past the scalar that starts at
+    /// `start` (a scalar token's marker index), trailing whitespace the
+    /// scanner consumed included.
+    #[must_use]
+    pub fn scalar_end(&self, start: usize) -> Option<usize> {
+        self.scalar_ends
+            .binary_search_by_key(&start, |(s, _)| *s)
+            .ok()
+            .map(|i| self.scalar_ends[i].1)
+    }
+
+    /// ALINT PATCH: where the block entry or block scalar whose marker
+    /// index is `index` really starts: a block entry is marked past its `-`
+    /// and the whitespace (and comment) after it, a block scalar at its
+    /// first content line instead of its `|` or `>`. Other tokens can share
+    /// these markers (the token after a block entry does), so ask only for
+    /// these two.
+    #[must_use]
+    pub fn token_start(&self, index: usize) -> Option<Marker> {
+        self.token_starts
+            .binary_search_by_key(&index, |(i, _)| *i)
+            .ok()
+            .map(|i| self.token_starts[i].1)
+    }
+
     /// Creates the YAML tokenizer.
     pub fn new(rdr: T) -> Scanner<T> {
         Scanner {
             rdr,
             buffer: ArrayDeque::new(),
             mark: Marker::new(0, 1, 0),
+            scalar_ends: Vec::new(),
+            token_starts: Vec::new(),
             tokens: VecDeque::new(),
             error: None,
 
@@ -1524,6 +1558,7 @@ impl<T: Iterator<Item = char>> Scanner<T> {
         self.remove_simple_key()?;
         self.allow_simple_key();
 
+        self.token_starts.push((self.mark.index, mark)); // ALINT PATCH
         self.tokens
             .push_back(Token(self.mark, TokenType::BlockEntry));
 
@@ -1669,6 +1704,7 @@ impl<T: Iterator<Item = char>> Scanner<T> {
                 // Otherwise, the newline after chomping is ignored.
                 Chomping::Keep => trailing_breaks,
             };
+            self.scalar_ends.push((start_mark.index, self.mark.index)); // ALINT PATCH
             return Ok(Token(start_mark, TokenType::Scalar(style, contents)));
         }
 
@@ -1680,7 +1716,9 @@ impl<T: Iterator<Item = char>> Scanner<T> {
         }
 
         let mut line_buffer = String::with_capacity(100);
+        let indicator_mark = start_mark; // ALINT PATCH
         let start_mark = self.mark;
+        self.token_starts.push((start_mark.index, indicator_mark)); // ALINT PATCH
         while self.mark.col == indent && !is_z(self.ch()) {
             if indent == 0 {
                 self.lookahead(4);
@@ -1735,6 +1773,7 @@ impl<T: Iterator<Item = char>> Scanner<T> {
             string.push_str(&trailing_breaks);
         }
 
+        self.scalar_ends.push((start_mark.index, self.mark.index)); // ALINT PATCH
         Ok(Token(start_mark, TokenType::Scalar(style, string)))
     }
 
@@ -2015,6 +2054,7 @@ impl<T: Iterator<Item = char>> Scanner<T> {
         } else {
             TScalarStyle::DoubleQuoted
         };
+        self.scalar_ends.push((start_mark.index, self.mark.index)); // ALINT PATCH
         Ok(Token(start_mark, TokenType::Scalar(style, string)))
     }
 
@@ -2271,6 +2311,7 @@ impl<T: Iterator<Item = char>> Scanner<T> {
             self.allow_simple_key();
         }
 
+        self.scalar_ends.push((start_mark.index, self.mark.index)); // ALINT PATCH
         Ok(Token(
             start_mark,
             TokenType::Scalar(TScalarStyle::Plain, string),

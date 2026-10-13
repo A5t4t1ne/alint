@@ -153,6 +153,13 @@ impl Rule for YamlRule {
             }
         }
 
+        // Token-level: needs the file to scan as YAML at all.
+        if let (false, Some(options)) = (file.parse_failed, yamllint.indentation) {
+            for (line, col, message) in super::yaml_indentation::check(file.content, options) {
+                ctx.report("yaml[indentation]", line_span(line, col), message);
+            }
+        }
+
         // A run still open at this point reaches the end of the file.
         if let (Some(limits), Some(run)) = (yamllint.empty_lines, blank_run) {
             report_blank_run(
