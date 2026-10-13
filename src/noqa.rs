@@ -124,10 +124,39 @@ pub type NoqaMap = HashMap<u32, Directive>;
 
 pub fn parse(content: &str) -> NoqaMap {
     let mut map = NoqaMap::new();
-    for (idx, line) in content.lines().enumerate() {
+    let lines: Vec<&str> = content.lines().collect();
+    for (idx, line) in lines.iter().enumerate() {
         if let Some((_, directive)) = find_directive(line) {
             map.insert(idx as u32 + 1, directive);
         }
+    }
+    // A `# noqa` alone on its line (indentation aside) also covers the
+    // next non-empty line — upstream's `_continue_skip_next_lines`, which
+    // is how a comment above a multi-line value silences it.
+    let own_line: Vec<(usize, Directive)> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.trim_start().starts_with('#'))
+        .filter_map(|(idx, line)| {
+            let (hash, directive) = find_directive(line)?;
+            (line[..hash].trim().is_empty() && line[hash + 1..].trim_start().len() >= 4)
+                .then_some((idx, directive))
+        })
+        .collect();
+    for (idx, directive) in own_line {
+        let Some(next) = (idx + 1..lines.len()).find(|&i| !lines[i].trim().is_empty()) else {
+            continue;
+        };
+        let line = next as u32 + 1;
+        let merged = match (map.remove(&line), directive) {
+            (None, directive) => directive,
+            (Some(Directive::All), _) | (_, Directive::All) => Directive::All,
+            (Some(Directive::Rules(mut ids)), Directive::Rules(more)) => {
+                ids.extend(more);
+                Directive::Rules(ids)
+            }
+        };
+        map.insert(line, merged);
     }
     map
 }

@@ -20,6 +20,7 @@ mod commands;
 mod fqcn;
 mod galaxy;
 mod jinja;
+mod jinja_format;
 mod keyword;
 mod meta;
 mod misc;

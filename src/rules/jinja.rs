@@ -1,15 +1,29 @@
-//! `jinja[spacing]` — `{{var}}` should be written `{{ var }}`.
+//! `jinja[spacing]` — templates spaced the way ansible-lint asks.
 //!
-//! This is a lexical check over every string scalar in a task; it does not
-//! evaluate templates. One finding is reported per offending scalar to
-//! avoid drowning the output when a long template is misformatted.
+//! Upstream reformats every expression of a template with the Python
+//! formatter black and reports the template when that changes it; see
+//! [`super::jinja_format`] for how the same answer is reached here. The
+//! strings looked at are upstream's too: every value of a task — module
+//! arguments one by one, a `key=value` string's values included — and
+//! every value of a vars file. `when`, `changed_when`, `failed_when` and
+//! `until` hold a bare expression, which is checked as the `{{ }}` it is
+//! implicitly.
+//!
+//! One divergence: upstream means to check those bare expressions in
+//! tasks files and playbooks, but compares the file kind against `"task"`
+//! (it is called `"tasks"`), so in practice it only checks playbooks.
+//! alint checks both.
 
-use crate::ansible::Task;
+use crate::ansible::{FileKind, LintFile, Task};
 use crate::config::Profile;
+use crate::rules::jinja_format::reformat;
 use crate::rules::{Ctx, Rule};
-use crate::yaml::{Node, Value};
+use crate::yaml::{Node, Pos, Span, Value};
 
 pub struct JinjaSpacingRule;
+
+/// Keywords holding an expression rather than a template.
+const IMPLICIT_TEMPLATE_KEYWORDS: &[&str] = &["changed_when", "failed_when", "until", "when"];
 
 impl Rule for JinjaSpacingRule {
     fn id(&self) -> &'static str {
@@ -21,36 +35,104 @@ impl Rule for JinjaSpacingRule {
     }
 
     fn profile(&self) -> Option<Profile> {
-        Some(Profile::Moderate)
+        Some(Profile::Basic)
     }
 
     fn tags(&self) -> &'static [&'static str] {
         &["formatting"]
     }
 
+    fn check_document(&self, file: &LintFile, ctx: &mut Ctx) {
+        if file.kind != FileKind::Vars {
+            return;
+        }
+        let Some(root) = file.root.filter(|root| root.as_map().is_some()) else {
+            return;
+        };
+        check_entries(root, ctx);
+    }
+
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        // A block's tasks are tasks of their own and are checked as such;
-        // walking into them from the block too would report each string
-        // twice.
         let entries = task.node.as_map().unwrap_or(&[]);
+        let action_key = task.action.as_ref().map(|action| action.key_span);
         for (key, value) in entries {
-            let nested = key.as_str().is_some_and(|key| {
-                matches!(key.rsplit('.').next(), Some("block" | "rescue" | "always"))
-            });
-            if nested {
+            let Some(name) = key.as_str() else { continue };
+            // A block's tasks are tasks of their own and are checked as
+            // such; walking into them from the block would report each
+            // string twice.
+            if matches!(name.rsplit('.').next(), Some("block" | "rescue" | "always")) {
                 continue;
             }
-            walk_values(value, &mut |node, text| {
-                if has_bad_jinja_spacing(text) {
-                    ctx.report(
-                        "jinja[spacing]",
-                        node.span,
-                        "Jinja2 spacing could be improved: use `{{ var }}` not `{{var}}`",
-                    );
+            // The module's arguments are checked as Ansible parses them:
+            // `path={{x}} state=directory` is two values, not one.
+            if Some(key.span) == action_key || name == "args" {
+                continue;
+            }
+            if IMPLICIT_TEMPLATE_KEYWORDS.contains(&name) {
+                if let Some(text) = value.as_str() {
+                    check(value, text, true, ctx);
+                    continue;
                 }
-            });
+            }
+            walk_values(value, &mut |node, text| check(node, text, false, ctx));
+        }
+        if let Some(action) = &task.action {
+            if let Some(params) = action.params() {
+                walk_values(params, &mut |node, text| check(node, text, false, ctx));
+            }
+            if let (Some(raw), Some(node)) = (
+                action.raw_params(),
+                task.get(action.module)
+                    .or_else(|| task.get("action"))
+                    .or_else(|| task.get("local_action")),
+            ) {
+                check(node, raw, false, ctx);
+            }
         }
     }
+}
+
+/// A vars file's values, each finding scoped for `# noqa` to the entry
+/// holding it — from its key to the end of its value — as a task's
+/// findings are scoped to the task.
+fn check_entries(node: &Node, ctx: &mut Ctx) {
+    match &node.value {
+        Value::Map(entries) => {
+            for (key, value) in entries {
+                if let Value::Str(text) = &value.value {
+                    ctx.enter_scope(Some(Span {
+                        start: key.span.start,
+                        end: Pos {
+                            line: value.span.start.line
+                                + text.lines().count().saturating_sub(1) as u32
+                                + 1,
+                            col: 0,
+                        },
+                    }));
+                    check(value, text, false, ctx);
+                } else {
+                    check_entries(value, ctx);
+                }
+            }
+        }
+        Value::Seq(items) => items.iter().for_each(|item| check_entries(item, ctx)),
+        _ => {}
+    }
+}
+
+fn check(node: &Node, text: &str, implicit: bool, ctx: &mut Ctx) {
+    let Some(reformatted) = reformat(text, implicit) else {
+        return;
+    };
+    if reformatted == text {
+        return;
+    }
+    let message = if text.len() + reformatted.len() <= 120 && !text.contains('\n') {
+        format!("Jinja2 spacing could be improved: {text} -> {reformatted}")
+    } else {
+        "Jinja2 spacing could be improved".to_string()
+    };
+    ctx.report("jinja[spacing]", node.span, message);
 }
 
 /// Every string value under `node` — mapping keys are names, not
@@ -64,124 +146,9 @@ fn walk_values(node: &Node, f: &mut impl FnMut(&Node, &str)) {
     }
 }
 
-/// Whether some `{{ ... }}` expression lacks a space just inside one of
-/// its delimiters (after an optional `-`/`+` whitespace-control mark).
-///
-/// Each expression is scanned for its *own* closing `}}`: one inside a
-/// string literal (`{{ '}}' }}`) or closing a nested dict (`{{ {'a':
-/// {'b': 1}} }}`) does not end it. An expression that never closes is
-/// not a spacing problem but an invalid template, and is left alone.
-fn has_bad_jinja_spacing(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i + 1 < bytes.len() {
-        if !(bytes[i] == b'{' && bytes[i + 1] == b'{') {
-            i += 1;
-            continue;
-        }
-        // Skip `{{{` runs (raw braces, not a template).
-        if bytes.get(i + 2) == Some(&b'{') {
-            i += 3;
-            continue;
-        }
-        let mut start = i + 2;
-        if matches!(bytes.get(start), Some(b'-' | b'+')) {
-            start += 1;
-        }
-        let Some(close) = expression_end(bytes, start) else {
-            return false;
-        };
-        let opens_well = bytes.get(start).is_some_and(u8::is_ascii_whitespace);
-        let mut end = close;
-        if end > start && matches!(bytes[end - 1], b'-' | b'+') {
-            end -= 1;
-        }
-        let closes_well = end > start && bytes[end - 1].is_ascii_whitespace();
-        if !(opens_well && closes_well) {
-            return true;
-        }
-        i = close + 2;
-    }
-    false
-}
-
-/// The index of the `}}` that closes an expression whose body starts at
-/// `start`, skipping string literals and bracketed literals.
-fn expression_end(bytes: &[u8], start: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut quote: Option<u8> = None;
-    let mut k = start;
-    while k < bytes.len() {
-        let c = bytes[k];
-        if let Some(q) = quote {
-            if c == b'\\' {
-                k += 2;
-                continue;
-            }
-            if c == q {
-                quote = None;
-            }
-            k += 1;
-            continue;
-        }
-        match c {
-            b'\'' | b'"' => quote = Some(c),
-            b'{' | b'[' | b'(' => depth += 1,
-            b'}' if depth == 0 && bytes.get(k + 1) == Some(&b'}') => return Some(k),
-            b'}' | b']' | b')' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        k += 1;
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
-    use super::has_bad_jinja_spacing;
-    use crate::rules::testutil::{has_rule, lint_tasks};
-
-    #[test]
-    fn spacing_detection() {
-        assert!(has_bad_jinja_spacing("{{var}}"));
-        assert!(has_bad_jinja_spacing("{{ var}}"));
-        assert!(has_bad_jinja_spacing("{{var }}"));
-        assert!(!has_bad_jinja_spacing("{{ var }}"));
-        assert!(!has_bad_jinja_spacing("{{- var -}}"));
-        assert!(!has_bad_jinja_spacing("no templates here"));
-        assert!(!has_bad_jinja_spacing("literal {{ a }} and {{ b }}"));
-        assert!(has_bad_jinja_spacing("{{ a }} and {{b}}"));
-        assert!(has_bad_jinja_spacing("{{[a, b]}}"));
-    }
-
-    /// Delimiters inside string literals are text, not delimiters.
-    #[test]
-    fn quoted_braces_are_not_delimiters() {
-        assert!(!has_bad_jinja_spacing("{{ '{{' }} name {{ '}}' }}"));
-        assert!(!has_bad_jinja_spacing("{{ \"}}\" }}"));
-        assert!(has_bad_jinja_spacing("{{ '{{' }} name {{' }}' }}"));
-        // Unterminated: an invalid template, not a spacing problem.
-        assert!(!has_bad_jinja_spacing("{{ a"));
-    }
-
-    #[test]
-    fn nested_dict_close_is_not_mistaken_for_template_close() {
-        // Two adjacent `}` closing nested dict/set literals inside a
-        // filter call must not be mistaken for the expression's own
-        // closing `}}` (a false positive on well-spaced templates).
-        assert!(!has_bad_jinja_spacing(
-            "{{ base | combine({'a': {'b': 'c'}}) }}"
-        ));
-        assert!(!has_bad_jinja_spacing("{{ {'a': {'b': 1}} }}"));
-        // Longer, multi-character dict keys must not desync the scan.
-        assert!(!has_bad_jinja_spacing(
-            "{{ combine({'longkey': {'other': 1}}) }}"
-        ));
-        // A real spacing violation right after a nested-dict close must
-        // still be caught, not swallowed by the dict-depth tracking.
-        assert!(has_bad_jinja_spacing("{{ combine({})}}"));
-        assert!(has_bad_jinja_spacing("{{combine({'a': 1})}}"));
-    }
+    use crate::rules::testutil::{has_rule, lint, lint_tasks};
 
     #[test]
     fn task_with_tight_template_is_flagged() {
@@ -189,5 +156,53 @@ mod tests {
         assert!(has_rule(&bad, "jinja[spacing]"));
         let ok = lint_tasks("- name: T\n  ansible.builtin.debug:\n    msg: '{{ msg }}'\n");
         assert!(!has_rule(&ok, "jinja[spacing]"));
+    }
+
+    /// Each `key=value` value is its own template, as upstream sees it.
+    #[test]
+    fn free_form_values_are_checked_one_by_one() {
+        let src =
+            "- name: T\n  ansible.builtin.file: path={{a}} dest={{b}} state=directory mode=0755\n";
+        let count = lint_tasks(src)
+            .iter()
+            .filter(|(id, _)| id == "jinja[spacing]")
+            .count();
+        assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn bare_conditions_are_checked_as_expressions() {
+        let src = "- name: T\n  ansible.builtin.ping:\n  when: x==1\n";
+        assert!(has_rule(&lint_tasks(src), "jinja[spacing]"));
+        let ok = "- name: T\n  ansible.builtin.ping:\n  when: x == 1\n";
+        assert!(!has_rule(&lint_tasks(ok), "jinja[spacing]"));
+    }
+
+    #[test]
+    fn spacing_beyond_the_delimiters_is_checked() {
+        for bad in [
+            "'{{ x|lower }}'",
+            "'{{ [ 1, 2 ] }}'",
+            "'{{ f(a,b) }}'",
+            "'{{ x  }}'",
+        ] {
+            let src = format!("- name: T\n  ansible.builtin.debug:\n    msg: {bad}\n");
+            assert!(has_rule(&lint_tasks(&src), "jinja[spacing]"), "{bad}");
+        }
+        // What black cannot parse is not judged at all, as upstream.
+        let src = "- name: T\n  ansible.builtin.debug:\n    msg: '{{ a ~ b }}{{x}}'\n";
+        assert!(!has_rule(&lint_tasks(src), "jinja[spacing]"));
+    }
+
+    #[test]
+    fn vars_files_are_checked() {
+        assert!(has_rule(
+            &lint("group_vars/all.yml", "x: '{{y}}'\n"),
+            "jinja[spacing]"
+        ));
+        assert!(!has_rule(
+            &lint("group_vars/all.yml", "x: '{{ y }}'\n"),
+            "jinja[spacing]"
+        ));
     }
 }

@@ -130,6 +130,22 @@ fn read_lintable(path: &PathBuf) -> ReadOutcome {
     }
 }
 
+/// A block mapping's lines, for `# noqa` scoping. The parser ends a
+/// block mapping where the next token begins — the `-` of the following
+/// task, at a column left of the mapping's keys — so that line belongs
+/// to the next task, and a `# noqa` on it must not reach back into this
+/// one.
+fn own_lines(span: Span) -> Span {
+    let mut span = span;
+    if span.end.line > span.start.line && span.end.col <= span.start.col {
+        span.end = Pos {
+            line: span.end.line - 1,
+            col: u32::MAX,
+        };
+    }
+    span
+}
+
 fn load_failure(path: Arc<str>, message: String, severity: Severity) -> Violation {
     Violation {
         rule: "load-failure",
@@ -334,11 +350,11 @@ fn lint_source_as(
         for doc in &documents {
             rule.check_document(&doc.file, &mut ctx);
             for play in &doc.plays {
-                ctx.enter_scope(Some(play.node.span));
+                ctx.enter_scope(Some(own_lines(play.node.span)));
                 rule.check_play(play, &mut ctx);
             }
             for task in &doc.tasks {
-                ctx.enter_scope(Some(task.node.span));
+                ctx.enter_scope(Some(own_lines(task.node.span)));
                 rule.check_task(task, &mut ctx);
             }
         }
@@ -532,6 +548,21 @@ h: [*g, *g, *g, *g, *g, *g, *g, *g, *g]
 
     /// The reach is still bounded to the one task: a directive in an
     /// earlier task does not leak into the next one.
+    /// The next task's first line is not the end of this one: a `# noqa`
+    /// on it reaches only its own task.
+    #[test]
+    fn noqa_on_the_next_task_does_not_reach_back() {
+        let config = Config::default();
+        let src = "---\n- name: T1\n  command: echo hi\n- name: T2  # noqa: no-changed-when\n  command: echo hi\n";
+        let out = lint_source("roles/r/tasks/main.yml", src, &config, REGISTRY);
+        let lines: Vec<u32> = out
+            .iter()
+            .filter(|v| v.rule == "no-changed-when")
+            .map(|v| v.span.start.line)
+            .collect();
+        assert_eq!(lines, [3]);
+    }
+
     #[test]
     fn noqa_scope_does_not_leak_across_tasks() {
         let config = Config::default();
