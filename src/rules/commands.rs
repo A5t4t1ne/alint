@@ -598,6 +598,14 @@ impl Rule for RiskyShellPipeRule {
         if task.get("ignore_errors").is_some_and(Node::py_truthy) {
             return;
         }
+        // PowerShell has no `pipefail` to set.
+        if action
+            .arg("executable")
+            .and_then(Node::as_str)
+            .is_some_and(|shell| shell.contains("pwsh"))
+        {
+            return;
+        }
         let Some(text) = shell_command_line(action) else {
             return;
         };
@@ -662,6 +670,13 @@ fn line_sets_pipefail(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::rules::testutil::{has_rule, lint_tasks};
+
+    /// PowerShell has no `pipefail`; upstream exempts a `pwsh` shell.
+    #[test]
+    fn powershell_pipes_are_left_alone() {
+        let src = "- name: T\n  ansible.builtin.shell:\n    executable: /bin/pwsh\n    cmd: Get-Thing | Out-Null\n  changed_when: false\n";
+        assert!(!has_rule(&lint_tasks(src), "risky-shell-pipe"));
+    }
 
     /// Upstream's test: the first word of the command holds an `=`, or
     /// `command` is passed something it does not take. `creates=` and

@@ -47,6 +47,8 @@ pub struct LintFile<'a> {
     /// rather than read from `Config` for the same reason `yamllint` is:
     /// rules see the settings that concern them, not the whole file.
     pub supported_ansible_also: &'a [String],
+    /// Rule settings from `.ansible-lint` (`task_name_prefix`, ...).
+    pub options: &'a crate::config::RuleOptions,
     /// The role this file belongs to, when its path says so. Drives
     /// `var-naming[no-role-prefix]`; see [`role_of`].
     pub role: Option<&'a str>,
@@ -155,70 +157,54 @@ pub fn classify_like_ansible_lint(rel_path: &str, root: Option<&Node>) -> FileKi
 }
 
 fn classify_inner(rel_path: &str, root: Option<&Node>, guess_task_lists: bool) -> FileKind {
-    // Collection manifests are identified by name before anything else:
-    // `meta/runtime.yml` would otherwise be swallowed by the `meta`
-    // directory rule below, and both are mappings that no content
-    // heuristic would recognize.
-    let mut trailing = rel_path.rsplit('/');
-    let file_name = trailing.next().unwrap_or(rel_path);
-    if matches!(file_name, "galaxy.yml" | "galaxy.yaml") {
-        return FileKind::Galaxy;
-    }
-    if matches!(file_name, "runtime.yml" | "runtime.yaml") && trailing.next() == Some("meta") {
-        return FileKind::MetaRuntime;
-    }
-
-    // A playbook is recognized by its first entry, which is where
-    // ansible-lint looks too. Scanning every entry instead would claim
-    // files whose opening document is something else entirely.
-    if let Some(first) = root.and_then(|r| r.as_seq()).and_then(<[Node]>::first) {
-        if first.has("hosts") || first.has("import_playbook") {
-            return FileKind::Playbook;
-        }
-    }
-
-    let mut components = rel_path.split('/').peekable();
-    while let Some(part) = components.next() {
-        if components.peek().is_none() {
-            break;
-        }
-        match part {
-            "tasks" => return FileKind::Tasks,
-            "handlers" => return FileKind::Handlers,
-            "vars" | "defaults" | "group_vars" | "host_vars" => return FileKind::Vars,
-            "meta" => return FileKind::Meta,
-            _ => {}
-        }
-    }
-    if matches!(file_name, "requirements.yml" | "requirements.yaml") {
-        return FileKind::Requirements;
-    }
-    // `**/playbooks/*.yml` — checked only after the loop above, because
-    // ansible-lint matches its `tasks`/`vars` globs first and a
-    // `playbooks/` directory can still hold a `tasks/` subtree. One
-    // level only, as upstream's single `*` has it.
-    let parent = rel_path
-        .rsplit_once('/')
-        .map(|(dir, _)| dir.rsplit('/').next().unwrap_or(dir));
-    if parent == Some("playbooks") {
-        return FileKind::Playbook;
-    }
-    // `**/*playbook*.{yml,yaml}` — upstream takes the name as the claim.
-    if file_name.contains("playbook") {
-        return FileKind::Playbook;
-    }
-
-    // Heuristic of last resort, and alint's alone: a top-level list
-    // where every entry is a mapping looks like a tasks file. Upstream
-    // stops before this and leaves the file as generic YAML.
-    if guess_task_lists {
-        if let Some(items) = root.and_then(|r| r.as_seq()) {
-            if !items.is_empty() && items.iter().all(|item| item.as_map().is_some()) {
-                return FileKind::Tasks;
+    use super::kinds::{kind_of_path, Kind};
+    match kind_of_path(rel_path) {
+        Kind::Playbook => FileKind::Playbook,
+        Kind::Tasks => FileKind::Tasks,
+        Kind::Handlers => FileKind::Handlers,
+        Kind::Vars => FileKind::Vars,
+        Kind::Meta => FileKind::Meta,
+        Kind::MetaRuntime => FileKind::MetaRuntime,
+        Kind::Galaxy => FileKind::Galaxy,
+        Kind::Requirements => FileKind::Requirements,
+        Kind::Template | Kind::Other => FileKind::Unknown,
+        Kind::Yaml => {
+            // A playbook is recognized by its first entry, which is where
+            // ansible-lint looks too. Scanning every entry instead would
+            // claim files whose opening document is something else
+            // entirely. (One whose first entry also has `rules:` is an
+            // event-driven rulebook, not a playbook.)
+            let items = root.and_then(|r| r.as_seq());
+            if let Some(first) = items.and_then(<[Node]>::first) {
+                let plays = first.has("hosts")
+                    || first.has("import_playbook")
+                    || first.has("ansible.builtin.import_playbook");
+                if plays && !first.has("rules") {
+                    return FileKind::Playbook;
+                }
             }
+            // Heuristic of last resort, and alint's alone: a top-level
+            // list where every entry is a mapping looks like a tasks
+            // file. Upstream stops before this and leaves the file as
+            // generic YAML.
+            if guess_task_lists {
+                if let Some(items) = items {
+                    if !items.is_empty() && items.iter().all(|item| item.as_map().is_some()) {
+                        return FileKind::Tasks;
+                    }
+                }
+            }
+            FileKind::Unknown
         }
     }
-    FileKind::Unknown
+}
+
+/// Whether ansible-lint takes the file for a template rather than YAML —
+/// a `*.j2`/`*.j2.*` name or a `templates/` directory — and so never
+/// parses it: a `.yml`-named template can carry `{% if %}` outside any
+/// string, which is not YAML at all.
+pub fn is_template(rel_path: &str) -> bool {
+    super::kinds::kind_of_path(rel_path) == super::kinds::Kind::Template
 }
 
 #[cfg(test)]

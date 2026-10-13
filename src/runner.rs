@@ -141,16 +141,6 @@ fn load_failure(path: Arc<str>, message: String, severity: Severity) -> Violatio
     }
 }
 
-/// Whether `rel_path` has a `templates` directory anywhere in it —
-/// matching ansible-lint's `**/templates/**/*.*`, which needs no further
-/// segment after `templates/` (`templates/foo.yml` counts, not just
-/// `templates/sub/foo.yml`) and applies at any depth.
-fn is_under_templates_dir(rel_path: &str) -> bool {
-    let mut components = rel_path.split('/');
-    components.next_back(); // the file name itself is not a directory
-    components.any(|part| part == "templates")
-}
-
 /// Whether a play or task carries `tags: [skip_ansible_lint]`, Ansible's
 /// long-standing in-file opt-out from linting.
 ///
@@ -216,16 +206,12 @@ fn lint_source_as(
     workspace: Workspace<'_>,
     kind_hint: Option<FileKind>,
 ) -> Vec<Violation> {
-    // ansible-lint classifies anything under a `templates/` directory as
-    // opaque `text` before it ever tries to parse it (`DEFAULT_KINDS`:
-    // `{"text": "**/templates/**/*.*"}`), and every rule — including its
-    // own YAML syntax check — bails on a file whose kind isn't YAML. The
-    // reason is exactly the case this guards: a `.yml`-named Jinja
-    // template can carry `{% if %}` outside any string, which is not
-    // YAML at all and was never meant to be. Reporting a `load-failure`
-    // on it is not a finding, it is alint failing to notice the file was
-    // never YAML to begin with.
-    if is_under_templates_dir(rel_path) {
+    // ansible-lint takes a `.j2` file or anything under `templates/` for
+    // a template before it ever tries to parse it, and every rule —
+    // including its own YAML syntax check — bails on a file whose kind
+    // isn't YAML. Reporting a `load-failure` on one is not a finding, it
+    // is alint failing to notice the file was never YAML to begin with.
+    if crate::ansible::file::is_template(rel_path) {
         return Vec::new();
     }
 
@@ -278,6 +264,7 @@ fn lint_source_as(
                 load_warnings: &warnings,
                 yamllint: &config.yamllint,
                 supported_ansible_also: &config.supported_ansible_also,
+                options: &config.rule_options,
                 role,
                 workspace,
                 extra_checks: config.extra_checks,
@@ -316,6 +303,7 @@ fn lint_source_as(
         load_warnings: &warnings,
         yamllint: &config.yamllint,
         supported_ansible_also: &config.supported_ansible_also,
+        options: &config.rule_options,
         role,
         workspace,
         extra_checks: config.extra_checks,
@@ -324,6 +312,22 @@ fn lint_source_as(
     };
 
     let noqa_map = noqa::parse(content);
+    // A retired rule id in a `# noqa` still works, but upstream says so.
+    for (line, old, new) in noqa::outdated_tags(content) {
+        if config.is_skipped("warning[outdated-tag]", "warning", &[]) {
+            break;
+        }
+        out.push(Violation {
+            rule: "warning[outdated-tag]",
+            severity: Severity::Warning,
+            message: format!(
+                "Replaced outdated tag '{old}' with '{new}', replace it to avoid future errors"
+            ),
+            path: path.clone(),
+            span: Span::point(Pos { line, col: 0 }),
+            fix: None,
+        });
+    }
     let mut ctx = Ctx::new(&whole_file);
     for rule in rules {
         rule.check_file(&whole_file, &mut ctx);
@@ -467,6 +471,22 @@ h: [*g, *g, *g, *g, *g, *g, *g, *g, *g]
             "expected no violations, got: {:?}",
             out.iter().map(|v| v.rule).collect::<Vec<_>>()
         );
+    }
+
+    /// A retired id in a `# noqa` still means its rule, and upstream
+    /// warns about it.
+    #[test]
+    fn outdated_noqa_tags_work_and_are_reported() {
+        let config = Config::default().merge_cli(None, &[], &[], &[]);
+        let src = "---\n- name: P\n  hosts: all\n  tasks:\n    - name: T\n      ansible.builtin.debug:\n        msg: x\n      when: \"{{ x }}\"  # noqa: 102\n";
+        let out = lint_source("site.yml", src, &config, REGISTRY);
+        assert!(!out.iter().any(|v| v.rule == "no-jinja-when"));
+        let warning = out
+            .iter()
+            .find(|v| v.rule == "warning[outdated-tag]")
+            .unwrap();
+        assert_eq!(warning.span.start.line, 8);
+        assert_eq!(warning.severity, Severity::Warning);
     }
 
     #[test]

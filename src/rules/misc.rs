@@ -5,7 +5,7 @@
 //! `run-once`, `only-builtins`.
 
 use crate::ansible::keywords::is_builtin_module;
-use crate::ansible::{Play, Task};
+use crate::ansible::{FileKind, Play, Task};
 use crate::config::Profile;
 use crate::rules::{Ctx, Rule};
 use crate::yaml::{Node, Value};
@@ -210,18 +210,24 @@ impl Rule for LatestRule {
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
-        let (id, param) = match action.short_module() {
-            "git" => ("latest[git]", "version"),
-            "hg" => ("latest[hg]", "revision"),
+        // Upstream's test: no revision, or the one that means "whatever
+        // is newest" — `HEAD` for git, `default` for Mercurial (whose
+        // `revision` is also spelled `version`).
+        let (id, param, value) = match action.short_module() {
+            "git" => ("latest[git]", "version", action.arg("version")),
+            "hg" => (
+                "latest[hg]",
+                "revision",
+                action.arg("revision").or_else(|| action.arg("version")),
+            ),
             _ => return,
         };
-        let pinned = match action.arg(param) {
-            Some(node) => !matches!(
-                node.as_str(),
-                Some("HEAD") | Some("latest") | Some("default")
-            ),
-            None => action.has_param(param),
+        let floating = if id == "latest[git]" {
+            "HEAD"
+        } else {
+            "default"
         };
+        let pinned = value.is_some_and(|node| node.as_str() != Some(floating));
         if !pinned {
             ctx.report(
                 id,
@@ -234,6 +240,14 @@ impl Rule for LatestRule {
 
 // ---------------------------------------------------------------------------
 
+/// `partial-become[task]` / `partial-become[play]` — `become_user`
+/// without `become` *at the same level*.
+///
+/// Ansible would inherit `become: true` from an enclosing play or block,
+/// and alint once looked for it there. Upstream deliberately does not:
+/// the rule asks for both keys side by side, so a task keeps working
+/// when it is moved, included from elsewhere, or its play loses its
+/// `become`. alint asks the same.
 pub struct PartialBecomeRule;
 
 impl Rule for PartialBecomeRule {
@@ -242,29 +256,36 @@ impl Rule for PartialBecomeRule {
     }
 
     fn description(&self) -> &'static str {
-        "become_user requires become to work as expected"
+        "become_user should have a corresponding become at the same level as itself"
     }
 
     fn profile(&self) -> Option<Profile> {
-        Some(Profile::Safety)
+        Some(Profile::Basic)
     }
 
     fn tags(&self) -> &'static [&'static str] {
         &["unpredictability"]
     }
 
+    fn check_play(&self, play: &Play, ctx: &mut Ctx) {
+        check_partial_become(play.node, "partial-become[play]", ctx);
+    }
+
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        let Some((key, _)) = task.entry("become_user") else {
-            return;
-        };
-        let has_become = task.get("become").is_some() || task.become_inherited;
-        if !has_become {
-            ctx.report(
-                "partial-become",
-                key.span,
-                "become_user requires become to work as expected",
-            );
-        }
+        check_partial_become(task.node, "partial-become[task]", ctx);
+    }
+}
+
+fn check_partial_become(node: &Node, id: &'static str, ctx: &mut Ctx) {
+    let Some((key, _)) = node.entry("become_user") else {
+        return;
+    };
+    if !node.has("become") {
+        ctx.report(
+            id,
+            key.span,
+            "`become_user` should have a corresponding `become` at the same level",
+        );
     }
 }
 
@@ -506,8 +527,11 @@ impl NoJinjaWhenRule {
 
 // ---------------------------------------------------------------------------
 
-/// `key-order[task]` / `key-order[play]` — `name` should come first, so a
-/// reader scanning the file sees what each unit does before how.
+/// `key-order[task]` / `key-order[play]` — `name` comes first, so a
+/// reader scanning the file sees what each unit does before how; and a
+/// block's `block`/`rescue`/`always` come last, in that order, so the
+/// keywords that govern a block (`when`, `become`, ...) are read before
+/// the tasks they govern rather than after a screenful of them.
 pub struct KeyOrderRule;
 
 impl Rule for KeyOrderRule {
@@ -524,27 +548,54 @@ impl Rule for KeyOrderRule {
     }
 
     fn check_play(&self, play: &Play, ctx: &mut Ctx) {
-        check_name_first(play.node, "key-order[play]", "play", ctx);
+        check_key_order(play.node, "key-order[play]", "play", ctx);
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        check_name_first(task.node, "key-order[task]", "task", ctx);
+        check_key_order(task.node, "key-order[task]", "task", ctx);
     }
 }
 
-fn check_name_first(node: &Node, id: &'static str, what: &str, ctx: &mut Ctx) {
-    let Some(entries) = node.as_map() else { return };
-    let has_name_elsewhere = entries
-        .iter()
-        .skip(1)
-        .any(|(k, _)| k.as_str() == Some("name"));
-    if has_name_elsewhere {
-        ctx.report(
-            id,
-            node.span,
-            format!("`name` should be the first key of the {what}"),
-        );
+/// Where a key belongs, upstream's `SORTER_TASKS`: `name`, then
+/// everything else in its written order, then `block`, `rescue`,
+/// `always`.
+fn key_rank(key: &str) -> u8 {
+    match key {
+        "name" => 0,
+        "block" => 2,
+        "rescue" => 3,
+        "always" => 4,
+        _ => 1,
     }
+}
+
+fn check_key_order(node: &Node, id: &'static str, what: &str, ctx: &mut Ctx) {
+    let Some(entries) = node.as_map() else { return };
+    // Upstream leaves out keys starting with `_`, its own annotations.
+    let keys: Vec<(&str, &Node)> = entries
+        .iter()
+        .filter_map(|(k, _)| k.as_str().map(|name| (name, k)))
+        .filter(|(name, _)| !name.starts_with('_'))
+        .collect();
+    let mut sorted = keys.clone();
+    sorted.sort_by_key(|(name, _)| key_rank(name));
+    let Some(first_misplaced) = keys
+        .iter()
+        .zip(&sorted)
+        .find(|(written, wanted)| written.0 != wanted.0)
+        .map(|(written, _)| written.1)
+    else {
+        return;
+    };
+    let order: Vec<&str> = sorted.iter().map(|(name, _)| *name).collect();
+    ctx.report(
+        id,
+        first_misplaced.span,
+        format!(
+            "You can improve the {what} key order to: {}",
+            order.join(", ")
+        ),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -623,9 +674,14 @@ fn references_changed(text: &str) -> bool {
 
 // ---------------------------------------------------------------------------
 
-/// `run-once` — `run_once` combined with `strategy: free` is a well-known
-/// Ansible gotcha: the "one host" it runs on is not deterministic under
-/// the free strategy, unlike under the default linear strategy.
+/// `run-once` — `run_once` and the `free` strategy do not mix: under
+/// `free` the "one host" a `run_once` task picks is not deterministic.
+///
+/// Upstream's two variants, as it defines them: `run-once[play]` for a
+/// play that sets `strategy: free`, and `run-once[task]` for any task in
+/// a playbook that sets `run_once` — whatever its play's strategy, since
+/// the strategy can just as well come from `ansible.cfg` or the command
+/// line.
 pub struct RunOnceRule;
 
 impl Rule for RunOnceRule {
@@ -634,27 +690,33 @@ impl Rule for RunOnceRule {
     }
 
     fn description(&self) -> &'static str {
-        "Using run_once may not work as expected under the free strategy"
-    }
-
-    fn profile(&self) -> Option<Profile> {
-        Some(Profile::Moderate)
+        "Run once should use strategy other than free"
     }
 
     fn tags(&self) -> &'static [&'static str] {
-        &["unpredictability"]
+        &["idiom"]
+    }
+
+    fn check_play(&self, play: &Play, ctx: &mut Ctx) {
+        if let Some((key, value)) = play.node.entry("strategy") {
+            if value.as_str() == Some("free") {
+                ctx.report("run-once[play]", key.span, "Play uses strategy: free");
+            }
+        }
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
+        if ctx.file.kind != FileKind::Playbook {
+            return;
+        }
         let Some((key, value)) = task.entry("run_once") else {
             return;
         };
-        if value.truthy() && task.play_strategy_free {
+        if value.py_truthy() {
             ctx.report(
-                "run-once",
+                "run-once[task]",
                 key.span,
-                "`run_once` picks a host at task time; combined with \
-                 `strategy: free` that choice is not deterministic",
+                "Using run_once may behave differently if strategy is set to free",
             );
         }
     }
@@ -706,6 +768,34 @@ impl Rule for OnlyBuiltinsRule {
 #[cfg(test)]
 mod tests {
     use crate::rules::testutil::{has_rule, lint, lint_tasks, lint_tasks_with_extras};
+
+    /// Upstream's test: git floats on `HEAD` (or no `version`), Mercurial
+    /// on `default` (or no `revision`, also spelled `version`).
+    #[test]
+    fn latest_follows_upstream() {
+        let git = |extra: &str| {
+            has_rule(
+                &lint_tasks(&format!(
+                    "- name: T\n  ansible.builtin.git:\n    repo: r\n    dest: /d\n{extra}"
+                )),
+                "latest[git]",
+            )
+        };
+        assert!(git(""));
+        assert!(git("    version: HEAD\n"));
+        assert!(!git("    version: v1.2\n"));
+        let hg = |extra: &str| {
+            has_rule(
+                &lint_tasks(&format!(
+                    "- name: T\n  community.general.hg:\n    repo: r\n    dest: /d\n{extra}"
+                )),
+                "latest[hg]",
+            )
+        };
+        assert!(hg(""));
+        assert!(hg("    revision: default\n"));
+        assert!(!hg("    version: abc123\n"));
+    }
 
     #[test]
     fn package_latest_reads_free_form_arguments() {
@@ -806,15 +896,26 @@ mod tests {
         assert!(!has_rule(&ok, "latest[hg]"));
     }
 
+    /// Both keys at the same level, as upstream asks — an enclosing
+    /// play's `become` does not count.
     #[test]
     fn become_user_without_become_is_flagged() {
         let bad = lint_tasks("- name: T\n  ansible.builtin.ping:\n  become_user: postgres\n");
-        assert!(has_rule(&bad, "partial-become"));
-        let ok = lint(
+        assert!(has_rule(&bad, "partial-become[task]"));
+        let inherited = lint(
             "site.yml",
             "- hosts: all\n  become: true\n  tasks:\n    - name: T\n      ansible.builtin.ping:\n      become_user: postgres\n",
         );
-        assert!(!has_rule(&ok, "partial-become"));
+        assert!(has_rule(&inherited, "partial-become[task]"));
+        let ok = lint_tasks(
+            "- name: T\n  ansible.builtin.ping:\n  become: true\n  become_user: postgres\n",
+        );
+        assert!(!ok.iter().any(|(id, _)| id.starts_with("partial-become")));
+        let play = lint(
+            "site.yml",
+            "- name: P\n  hosts: all\n  become_user: postgres\n  tasks: []\n",
+        );
+        assert!(has_rule(&play, "partial-become[play]"));
     }
 
     #[test]
@@ -843,6 +944,26 @@ mod tests {
         assert!(has_rule(&bad, "no-jinja-when"));
         let ok = lint_tasks("- name: T\n  ansible.builtin.ping:\n  when: enabled\n");
         assert!(!has_rule(&ok, "no-jinja-when"));
+    }
+
+    /// A block's own keywords come before its tasks: `when` after
+    /// `block` is out of order, as is `rescue` before `block`.
+    #[test]
+    fn block_sections_come_last() {
+        let flagged = |src: &str| has_rule(&lint_tasks(src), "key-order[task]");
+        assert!(flagged(
+            "- name: B\n  block:\n    - name: T\n      ansible.builtin.ping:\n  when: x\n"
+        ));
+        assert!(!flagged(
+            "- name: B\n  when: x\n  block:\n    - name: T\n      ansible.builtin.ping:\n"
+        ));
+        assert!(flagged("- name: B\n  rescue: []\n  block: []\n"));
+        assert!(!flagged(
+            "- name: B\n  block: []\n  rescue: []\n  always: []\n"
+        ));
+        // A play is held to the same order.
+        let play = "- hosts: all\n  name: P\n  tasks: []\n";
+        assert!(has_rule(&lint("site.yml", play), "key-order[play]"));
     }
 
     #[test]
@@ -924,18 +1045,23 @@ mod tests {
     }
 
     #[test]
-    fn run_once_with_free_strategy_is_flagged() {
-        let bad = lint(
+    fn run_once_follows_upstream() {
+        let free = lint(
             "site.yml",
-            "- hosts: all\n  strategy: free\n  tasks:\n    - name: T\n      ansible.builtin.ping:\n      run_once: true\n",
+            "- name: P\n  hosts: all\n  strategy: free\n  tasks:\n    - name: T\n      ansible.builtin.ping:\n      run_once: true\n",
         );
-        assert!(has_rule(&bad, "run-once"));
-
-        let ok = lint(
+        assert!(has_rule(&free, "run-once[play]"));
+        assert!(has_rule(&free, "run-once[task]"));
+        // Any `run_once` in a playbook: the strategy may come from elsewhere.
+        let linear = lint(
             "site.yml",
-            "- hosts: all\n  tasks:\n    - name: T\n      ansible.builtin.ping:\n      run_once: true\n",
+            "- name: P\n  hosts: all\n  tasks:\n    - name: T\n      ansible.builtin.ping:\n      run_once: true\n",
         );
-        assert!(!has_rule(&ok, "run-once"));
+        assert!(has_rule(&linear, "run-once[task]"));
+        assert!(!has_rule(&linear, "run-once[play]"));
+        // Not in a tasks file, as upstream only looks at playbooks.
+        let tasks = lint_tasks("- name: T\n  ansible.builtin.ping:\n  run_once: true\n");
+        assert!(!tasks.iter().any(|(id, _)| id.starts_with("run-once")));
     }
 
     #[test]

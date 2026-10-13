@@ -6,6 +6,7 @@ pub mod collections;
 pub mod file;
 pub mod keyword_types;
 pub mod keywords;
+pub mod kinds;
 pub mod splitter;
 pub mod task;
 
