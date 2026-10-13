@@ -349,8 +349,11 @@ fn lint_source_as(
         rule.check_file(&whole_file, &mut ctx);
         for doc in &documents {
             rule.check_document(&doc.file, &mut ctx);
+            // A play's own findings answer to a `# noqa` on their line
+            // only: unlike a task, a play holds other tasks, and a
+            // directive inside one of them is not about the play.
             for play in &doc.plays {
-                ctx.enter_scope(Some(own_lines(play.node.span)));
+                ctx.enter_play(play.node.span.start.line);
                 rule.check_play(play, &mut ctx);
             }
             for task in &doc.tasks {
@@ -365,7 +368,17 @@ fn lint_source_as(
             if config.is_skipped(finding.id, base_id, tags) {
                 continue;
             }
-            if noqa::is_suppressed(&noqa_map, finding.noqa_scope, finding.id, base_id) {
+            let on_line = |line: u32| {
+                noqa::is_suppressed(
+                    &noqa_map,
+                    Span::point(Pos { line, col: 0 }),
+                    finding.id,
+                    base_id,
+                )
+            };
+            if noqa::is_suppressed(&noqa_map, finding.noqa_scope, finding.id, base_id)
+                || finding.noqa_line.is_some_and(on_line)
+            {
                 continue;
             }
             let severity = if config.is_warning(finding.id, base_id, tags) {
@@ -561,6 +574,25 @@ h: [*g, *g, *g, *g, *g, *g, *g, *g, *g]
             .map(|v| v.span.start.line)
             .collect();
         assert_eq!(lines, [3]);
+    }
+
+    /// A play's finding answers to a `# noqa` on its own line or the
+    /// play's first line, not to one inside the play's tasks.
+    #[test]
+    fn play_noqa_is_not_taken_from_inside_the_play() {
+        let config = Config::default();
+        let run = |src: &str| {
+            lint_source("site.yml", src, &config, REGISTRY)
+                .iter()
+                .any(|v| v.rule == "run-once[play]")
+        };
+        assert!(run("---\n- name: P\n  hosts: all\n  # comment # noqa: run-once[play]\n  strategy: free\n  tasks: []\n"));
+        assert!(!run(
+            "---\n- name: P  # noqa: run-once[play]\n  hosts: all\n  strategy: free\n  tasks: []\n"
+        ));
+        assert!(!run(
+            "---\n- name: P\n  hosts: all\n  strategy: free  # noqa: run-once[play]\n  tasks: []\n"
+        ));
     }
 
     #[test]

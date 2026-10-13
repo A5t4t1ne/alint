@@ -502,6 +502,12 @@ impl Rule for NoJinjaWhenRule {
         if let Some(when) = play.get("when") {
             self.check_when(when, ctx);
         }
+        // A `roles:` entry's `when` is a condition like any other.
+        for role in play.get("roles").and_then(Node::as_seq).unwrap_or(&[]) {
+            if let Some(when) = role.get("when") {
+                self.check_when(when, ctx);
+            }
+        }
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
@@ -514,7 +520,7 @@ impl Rule for NoJinjaWhenRule {
 impl NoJinjaWhenRule {
     fn check_when(&self, node: &Node, ctx: &mut Ctx) {
         for_each_condition(node, &mut |n, text| {
-            if text.contains("{{") {
+            if text.contains("{{") && text.contains("}}") {
                 ctx.report(
                     "no-jinja-when",
                     n.span,
@@ -936,6 +942,16 @@ mod tests {
         assert!(!has_rule(&ok, "literal-compare"));
         let ok2 = lint_tasks("- name: T\n  ansible.builtin.ping:\n  when: x == 'true-ish'\n");
         assert!(!has_rule(&ok2, "literal-compare"));
+    }
+
+    #[test]
+    fn jinja_in_a_roles_entry_when_is_flagged() {
+        let src = "- name: P\n  hosts: all\n  roles:\n    - role: r\n      when: \"{{ x }}\"\n    - role: s\n      when:\n        - \"{{ y }}\"\n";
+        let count = lint("site.yml", src)
+            .iter()
+            .filter(|(id, _)| id == "no-jinja-when")
+            .count();
+        assert_eq!(count, 2);
     }
 
     #[test]

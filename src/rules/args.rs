@@ -76,6 +76,18 @@ impl Rule for ArgsRule {
         {
             return;
         }
+        // `command` takes its command line as `cmd` or as `argv`, never
+        // both; upstream checks this one before anything else, and even
+        // though `command` is otherwise left to its action plugin.
+        if action.short_module() == "command" && action.has_param("cmd") && action.has_param("argv")
+        {
+            ctx.report(
+                "args[mutex]",
+                action.key_span,
+                "`cmd` and `argv` are mutually exclusive",
+            );
+            return;
+        }
         let Some((spec, module)) = module_spec(action, ctx) else {
             return;
         };
@@ -417,6 +429,12 @@ mod tests {
             &lint_tasks("- name: T\n  ansible.builtin.widget:\n    name: x\n    colour: red\n"),
             "args[unknown]"
         ));
+    }
+
+    #[test]
+    fn cmd_and_argv_together_are_reported() {
+        let src = "- name: T\n  ansible.builtin.command:\n    cmd: ls\n    argv: [ls]\n  changed_when: false\n";
+        assert!(has_rule(&lint_tasks(src), "args[mutex]"));
     }
 
     /// `git` documents `dest` as required, but `clone: false` only

@@ -39,6 +39,9 @@ pub struct Finding {
     /// finding — the enclosing task's or play's full extent when there
     /// is one, or just `span` itself otherwise. See [`Ctx::enter_scope`].
     pub noqa_scope: Span,
+    /// One more line whose `# noqa` applies: a play's first line, for a
+    /// finding about the play anchored further down.
+    pub noqa_line: Option<u32>,
     /// A mechanical repair, when the rule can describe one that is
     /// unambiguously correct. Most rules cannot: knowing a task should be
     /// named says nothing about what to name it.
@@ -52,6 +55,8 @@ pub struct Ctx<'a> {
     /// The task or play currently being checked, if any — see
     /// [`Ctx::enter_scope`].
     scope: Option<Span>,
+    /// See [`Finding::noqa_line`] and [`Ctx::enter_play`].
+    line: Option<u32>,
 }
 
 impl<'a> Ctx<'a> {
@@ -60,6 +65,7 @@ impl<'a> Ctx<'a> {
             file,
             findings: Vec::new(),
             scope: None,
+            line: None,
         }
     }
 
@@ -80,6 +86,17 @@ impl<'a> Ctx<'a> {
     /// a task's name line, several lines above the command it silenced.
     pub fn enter_scope(&mut self, span: Option<Span>) {
         self.scope = span;
+        self.line = None;
+    }
+
+    /// The play about to be checked. Its findings answer to a `# noqa` on
+    /// their own line or on the play's first line — the line upstream
+    /// reports play findings at — but not to one anywhere in the play: a
+    /// play holds tasks, and a directive on one of them is not about the
+    /// play.
+    pub fn enter_play(&mut self, first_line: u32) {
+        self.scope = None;
+        self.line = Some(first_line);
     }
 
     pub fn report(&mut self, id: &'static str, span: Span, message: impl Into<String>) {
@@ -87,6 +104,7 @@ impl<'a> Ctx<'a> {
             id,
             message: message.into(),
             noqa_scope: self.scope.unwrap_or_else(|| Span::point(span.start)),
+            noqa_line: self.line,
             span,
             fix: None,
         });
@@ -109,6 +127,7 @@ impl<'a> Ctx<'a> {
             id,
             message: message.into(),
             noqa_scope: self.scope.unwrap_or_else(|| Span::point(span.start)),
+            noqa_line: self.line,
             span,
             fix,
         });

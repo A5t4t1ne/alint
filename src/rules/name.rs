@@ -37,7 +37,8 @@ impl Rule for NameRule {
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        let Some(name) = task.get("name") else {
+        // An empty or null `name:` names nothing.
+        let Some(name) = task.get("name").filter(|name| name.py_truthy()) else {
             ctx.report("name[missing]", task.span(), "All tasks should be named");
             return;
         };
@@ -213,6 +214,18 @@ mod tests {
             &enabled
         )
         .is_empty());
+    }
+
+    #[test]
+    fn an_empty_name_is_no_name() {
+        assert!(has_rule(
+            &lint_tasks("- name: \"\"\n  ansible.builtin.ping:\n"),
+            "name[missing]"
+        ));
+        assert!(has_rule(
+            &lint_tasks("- name:\n  ansible.builtin.ping:\n"),
+            "name[missing]"
+        ));
     }
 
     #[test]
