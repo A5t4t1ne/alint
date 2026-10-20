@@ -23,6 +23,7 @@ mod jinja;
 mod jinja_format;
 mod keyword;
 mod meta;
+mod meta_no_tags;
 mod misc;
 mod name;
 mod permissions;
@@ -251,6 +252,7 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &keyword::KeywordRule,
     &galaxy::GalaxyRule,
     &meta::MetaRuntimeRule,
+    &meta_no_tags::MetaNoTagsRule,
     &schema::SchemaRule,
     &role_name::RoleNameRule,
 ];

@@ -488,6 +488,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `args` | `unknown`, `choice`, `type`, `missing`, `mutex` — checked against the installed module's documentation, `key=value` and `args:` arguments included |
 | `keyword` | **opt-in** — `type`: play/task keywords (`no_log`, `check_mode`, `retries`…) against their declared types |
 | `galaxy` | `tags`, `tags-format`, `tags-length`, `tags-count`, `no-changelog`, `version-missing`, `no-runtime`, `no-repository`, `no-license`, `invalid-dependency-version` — a collection's `galaxy.yml` |
+| `meta-no-tags` | a role's `galaxy_info.galaxy_tags` (and `categories`, reported in itself) must be a list of lowercase alphanumeric strings |
 | `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
 | `only-builtins` | **opt-in**, as upstream (`enable_list` only, not `--extra`) — restrict actions to `ansible.builtin`/`ansible.legacy` |
 | `role-name` | a role directory's name (or its `galaxy_info.role_name`, less an `ansible-role-` prefix) must be `^[a-z][a-z0-9_]*$` — checked for the role of every file a directory walk finds, as upstream; `path` — a role referenced by path in `roles:`, `dependencies:` or `include_role`/`import_role` |
