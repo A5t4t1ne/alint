@@ -171,8 +171,8 @@ fn resolve_config(args: &Args) -> Result<Config, String> {
         Some(path) => Some(path.clone()),
         None => discover_config(&PathBuf::from(".")),
     };
-    let mut config = match config_path {
-        Some(path) => load_config(&path).map_err(|e| e.to_string())?,
+    let mut config = match &config_path {
+        Some(path) => load_config(path).map_err(|e| e.to_string())?,
         None => Config::default(),
     };
     if let Some(path) = discover_yamllint(&PathBuf::from(".")) {
@@ -185,7 +185,23 @@ fn resolve_config(args: &Args) -> Result<Config, String> {
     // Third-party module specs are read from the collections installed
     // for this project, lazily: nothing is looked at until a task names
     // one.
-    let project_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    // The project is where its config really is (a symlinked config
+    // counts where it points; `.config/` is inside the project), as
+    // upstream's project root is: collections and modules beside it are
+    // looked up from there.
+    let project_dir = config_path
+        .as_ref()
+        .and_then(|path| path.canonicalize().ok())
+        .and_then(|path| {
+            let dir = path.parent()?;
+            Some(if dir.file_name().is_some_and(|n| n == ".config") {
+                dir.parent()?.to_path_buf()
+            } else {
+                dir.to_path_buf()
+            })
+        })
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
     config.collections = Some(std::sync::Arc::new(
         alint::ansible::collections::Collections::for_project(project_dir),
     ));

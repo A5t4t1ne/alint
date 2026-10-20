@@ -19,6 +19,14 @@
         "become_user": {"type": "string"},
         "hosts": {"type": "string"},
         "name": {"type": "string"},
+        "vars_prompt": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {"name": {"type": "string"}, "prompt": {"type": "string"}},
+            "type": "object"
+          },
+          "type": "array"
+        },
         "tasks": {
           "items": {"anyOf": [{"$ref": "#/$defs/block"}, {"$ref": "#/$defs/task"}]},
           "type": ["array", "null"]

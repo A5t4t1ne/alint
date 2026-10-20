@@ -93,11 +93,7 @@ impl Rule for SchemaRule {
         }
         // A playbook Ansible cannot load fails upstream's syntax check,
         // and a file that fails it is not validated (nor its tasks).
-        if file.kind == FileKind::Playbook
-            && file
-                .root
-                .is_some_and(|root| super::syntax_check::malformed_block(root).is_some())
-        {
+        if super::syntax_check::first_error(file).is_some() {
             ctx.flag_file();
             return;
         }
@@ -554,12 +550,16 @@ mod tests {
     fn a_playbook_gets_upstreams_error_on_the_value_at_fault() {
         let config = with_schemas();
         assert_eq!(
-            schema("site.yml", "- hosts: all\n  bogus: 1\n", &config),
+            schema(
+                "site.yml",
+                "- hosts: all\n  vars_prompt:\n    - name: x\n      salt: y\n",
+                &config
+            ),
             // On the key that is not allowed.
             one(
                 "schema[playbook]",
-                2,
-                "$[0] Additional properties are not allowed ('bogus' was unexpected)"
+                4,
+                "$[0].vars_prompt[0] Additional properties are not allowed ('salt' was unexpected)"
             )
         );
         assert_eq!(
@@ -675,10 +675,10 @@ mod tests {
 
     #[test]
     fn per_task_checks_skip_a_file_that_fails_validation() {
-        let src = "- hosts: all\n  bogus: 1\n  become_method: nope\n";
+        let src = "- hosts: all\n  vars_prompt:\n    - salt: y\n  become_method: nope\n";
         let found = schema("site.yml", src, &with_schemas());
         assert_eq!(found.len(), 1);
-        assert!(found[0].2.contains("'bogus' was unexpected"));
+        assert!(found[0].2.contains("'salt' was unexpected"));
     }
 
     #[test]

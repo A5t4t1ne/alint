@@ -262,7 +262,7 @@ fn a_parse_error_is_reported_where_the_parser_failed() {
     let diagnostics = diagnostics_for(&sent, URI);
     let failure = diagnostics
         .iter()
-        .find(|d| d["code"] == json!("load-failure"))
+        .find(|d| d["code"] == json!("load-failure[yaml]"))
         .expect("expected a load-failure diagnostic");
     // Not pinned to line 0: mid-edit buffers are invalid constantly, and
     // an editor that always squiggles line 1 is useless.

@@ -153,7 +153,7 @@ fn lint_candidate(
             violations
         }
         ReadOutcome::Skip => Vec::new(),
-        ReadOutcome::Failure(message) => vec![load_failure(path, message, Severity::Error)],
+        ReadOutcome::Failure(id, message) => vec![load_failure(id, path, message, Severity::Error)],
     }
 }
 
@@ -161,23 +161,26 @@ enum ReadOutcome {
     Content(String),
     /// Legitimately not lintable (vault-encrypted, oversized).
     Skip,
-    Failure(String),
+    Failure(&'static str, String),
 }
 
 fn read_lintable(path: &PathBuf) -> ReadOutcome {
     match std::fs::metadata(path) {
         Ok(meta) if meta.len() > MAX_FILE_SIZE => {
-            return ReadOutcome::Failure(format!(
-                "file skipped: {} bytes exceeds the {MAX_FILE_SIZE} byte limit",
-                meta.len()
-            ))
+            return ReadOutcome::Failure(
+                "load-failure",
+                format!(
+                    "file skipped: {} bytes exceeds the {MAX_FILE_SIZE} byte limit",
+                    meta.len()
+                ),
+            )
         }
         Ok(_) => {}
-        Err(e) => return ReadOutcome::Failure(format!("cannot stat file: {e}")),
+        Err(e) => return ReadOutcome::Failure("load-failure", format!("cannot stat file: {e}")),
     }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) => return ReadOutcome::Failure(format!("cannot read file: {e}")),
+        Err(e) => return ReadOutcome::Failure("load-failure", format!("cannot read file: {e}")),
     };
     // Vault-encrypted files cannot be linted without the vault password.
     if bytes.starts_with(b"$ANSIBLE_VAULT") {
@@ -185,7 +188,10 @@ fn read_lintable(path: &PathBuf) -> ReadOutcome {
     }
     match String::from_utf8(bytes) {
         Ok(content) => ReadOutcome::Content(content),
-        Err(_) => ReadOutcome::Failure("file is not valid UTF-8".to_string()),
+        Err(_) => ReadOutcome::Failure(
+            "load-failure[unicodedecodeerror]",
+            "file is not valid UTF-8".to_string(),
+        ),
     }
 }
 
@@ -205,9 +211,17 @@ fn own_lines(span: Span) -> Span {
     span
 }
 
-fn load_failure(path: Arc<str>, message: String, severity: Severity) -> Violation {
+/// `id` is upstream's: `load-failure[yaml]` for YAML that does not parse,
+/// `load-failure[unicodedecodeerror]` for a file that is not UTF-8, plain
+/// `load-failure` for what upstream has no name for (a file too large).
+fn load_failure(
+    id: &'static str,
+    path: Arc<str>,
+    message: String,
+    severity: Severity,
+) -> Violation {
     Violation {
-        rule: "load-failure",
+        rule: id,
         severity,
         message,
         path,
@@ -301,6 +315,7 @@ fn lint_source_as(
             // than at the top of the file. The budget errors have no such
             // position and keep the line 1 fallback.
             let mut failure = load_failure(
+                "load-failure[yaml]",
                 path.clone(),
                 format!("failed to parse YAML: {e}"),
                 Severity::Error,
@@ -469,7 +484,7 @@ mod tests {
     fn broken_yaml_yields_load_failure_not_panic() {
         let config = Config::default();
         let out = lint_source("x.yml", "foo: [unclosed\n  bar: {\n", &config, REGISTRY);
-        assert!(out.iter().any(|v| v.rule == "load-failure"));
+        assert!(out.iter().any(|v| v.rule.starts_with("load-failure")));
     }
 
     #[test]
@@ -477,7 +492,10 @@ mod tests {
         let config = Config::default();
         let src = "---\na: 1\nb: 2\n  c: [unclosed\n";
         let out = lint_source("x.yml", src, &config, REGISTRY);
-        let failure = out.iter().find(|v| v.rule == "load-failure").unwrap();
+        let failure = out
+            .iter()
+            .find(|v| v.rule.starts_with("load-failure"))
+            .unwrap();
         assert!(
             failure.span.start.line > 1,
             "expected the failure at the offending line, got line {}",
@@ -501,7 +519,10 @@ g: &g [*f, *f, *f, *f, *f, *f, *f, *f, *f]
 h: [*g, *g, *g, *g, *g, *g, *g, *g, *g]
 ";
         let out = lint_source("x.yml", src, &config, REGISTRY);
-        let failure = out.iter().find(|v| v.rule == "load-failure").unwrap();
+        let failure = out
+            .iter()
+            .find(|v| v.rule.starts_with("load-failure"))
+            .unwrap();
         assert_eq!(failure.span.start.line, 1);
     }
 
@@ -780,7 +801,7 @@ h: [*g, *g, *g, *g, *g, *g, *g, *g, *g]
             &config,
             REGISTRY,
         );
-        assert!(out.iter().any(|v| v.rule == "load-failure"));
+        assert!(out.iter().any(|v| v.rule.starts_with("load-failure")));
     }
 
     #[test]

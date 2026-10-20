@@ -123,7 +123,40 @@ impl<K: std::hash::Hash + Eq + Clone, V: Clone> Memo<K, V> {
 enum Route {
     Redirect(String),
     /// Removed from the collection.
-    Tombstone,
+    Tombstone(Removal),
+}
+
+/// A `tombstone:` entry: what Ansible says about a removed plugin.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Removal {
+    warning_text: String,
+    removal_date: Option<String>,
+    removal_version: Option<String>,
+}
+
+impl Removal {
+    /// Ansible's message for loading the plugin (`AnsiblePluginRemovedError`).
+    fn message(&self, fqcn: &str, plugin_type: &str, collection: &str) -> String {
+        let mut first = format!("The '{fqcn}' {plugin_type} has been removed.");
+        if !self.warning_text.is_empty() {
+            first.push(' ');
+            first.push_str(self.warning_text.trim());
+        }
+        if !first.ends_with(['.', '!', '?']) {
+            first.push('.');
+        }
+        let from = if collection == "ansible.builtin" {
+            "ansible-core".to_string()
+        } else {
+            format!("collection '{collection}'")
+        };
+        let when = match (&self.removal_date, &self.removal_version) {
+            (Some(date), _) => format!(" in a release after {date}"),
+            (None, Some(version)) => format!(" version {version}"),
+            (None, None) => String::new(),
+        };
+        format!("{first} This feature was removed from {from}{when}.")
+    }
 }
 
 /// The `plugin_routing` entries for the two plugin types a task's
@@ -276,6 +309,32 @@ impl Collections {
         self.locations().core.is_some()
     }
 
+    /// Whether modules may also come from somewhere alint does not look:
+    /// `ANSIBLE_LIBRARY`, or `library` in `ansible.cfg`.
+    pub fn has_custom_library(&self) -> bool {
+        std::env::var_os("ANSIBLE_LIBRARY").is_some()
+            || ansible_cfg_value(&self.project_dir, &["library"]).is_some()
+    }
+
+    /// Whether a module of that (short) name is on the module path
+    /// ansible-lint runs Ansible with: the project's own `plugins/modules`
+    /// when the project is not a collection (ansible-compat adds it), and
+    /// Ansible's default `~/.ansible/plugins/modules` and
+    /// `/usr/share/ansible/plugins/modules`.
+    pub fn library_has(&self, name: &str) -> bool {
+        let mut dirs = Vec::new();
+        if !self.project_dir.join("galaxy.yml").is_file() {
+            dirs.push(self.project_dir.join("plugins/modules"));
+        }
+        dirs.push(PathBuf::from(expand("~/.ansible/plugins/modules")));
+        dirs.push(PathBuf::from("/usr/share/ansible/plugins/modules"));
+        dirs.iter().any(|dir| {
+            ["", ".py", ".ps1", ".sh"]
+                .iter()
+                .any(|ext| dir.join(format!("{name}{ext}")).is_file())
+        })
+    }
+
     /// Where the installed ansible-lint keeps its JSON schemas, if it is
     /// installed: alint reads them rather than shipping copies.
     pub fn schema_dir(&self) -> Option<&Path> {
@@ -373,6 +432,62 @@ impl Collections {
         })
     }
 
+    /// Ansible's message when the action `name` names a removed plugin
+    /// (an action plugin or module whose routing ends in a tombstone),
+    /// following redirects the way [`Collections::resolve_action`] does.
+    pub fn removed_message(&self, name: &str) -> Option<String> {
+        self.removal_inner(name, 0)
+    }
+
+    fn removal_inner(&self, name: &str, depth: usize) -> Option<String> {
+        if depth > MAX_REDIRECTS || name.is_empty() || name.contains("{{") {
+            return None;
+        }
+        let locations = self.locations();
+        let short = name
+            .strip_prefix("ansible.builtin.")
+            .or_else(|| name.strip_prefix("ansible.legacy."))
+            .unwrap_or(name);
+        let (route, plugin_type, fqcn, collection) = if short.contains('.') {
+            let mut segments = name.splitn(3, '.');
+            let (namespace, collection_name, rest) =
+                (segments.next()?, segments.next()?, segments.next()?);
+            let dir = locations.collection_dir(namespace, collection_name)?;
+            let routing = self.routing(&dir);
+            let (route, plugin_type) = match routing.action.get(rest) {
+                Some(route) => (route.clone(), "action plugin"),
+                None => (routing.modules.get(rest)?.clone(), "module"),
+            };
+            (
+                route,
+                plugin_type,
+                name.to_string(),
+                format!("{namespace}.{collection_name}"),
+            )
+        } else {
+            let core = locations.core.as_ref()?;
+            let is_file = |dir: &str| core.join(dir).join(format!("{short}.py")).is_file();
+            if is_file("plugins/action") || is_file("modules") {
+                return None;
+            }
+            let routing = self.builtin_routing();
+            let (route, plugin_type) = match routing.get("action", short) {
+                Some(route) => (route, "action plugin"),
+                None => (routing.get("modules", short)?, "module"),
+            };
+            (
+                route,
+                plugin_type,
+                format!("ansible.builtin.{short}"),
+                "ansible.builtin".to_string(),
+            )
+        };
+        match route {
+            Route::Tombstone(removal) => Some(removal.message(&fqcn, plugin_type, &collection)),
+            Route::Redirect(target) => self.removal_inner(&target, depth + 1),
+        }
+    }
+
     fn resolve_inner(&self, name: &str, depth: usize) -> Option<String> {
         if depth > MAX_REDIRECTS || name.is_empty() || name.contains("{{") {
             return None;
@@ -393,7 +508,7 @@ impl Collections {
                 .get("action", short)
                 .or_else(|| routing.get("modules", short))?
             {
-                Route::Tombstone => None,
+                Route::Tombstone(_) => None,
                 Route::Redirect(target) => self.resolve_inner(&target, depth + 1),
             };
         }
@@ -409,7 +524,7 @@ impl Collections {
             .or_else(|| routing.modules.get(rest))
         {
             return match route {
-                Route::Tombstone => None,
+                Route::Tombstone(_) => None,
                 Route::Redirect(target) => self.resolve_inner(target, depth + 1),
             };
         }
@@ -913,7 +1028,7 @@ impl Collections {
             .modules
             .get(&module_path.join("."))
         {
-            Some(Route::Tombstone) => return None,
+            Some(Route::Tombstone(_)) => return None,
             Some(Route::Redirect(target)) => {
                 if depth >= MAX_REDIRECTS {
                     return None;
@@ -1004,8 +1119,20 @@ fn parse_routing(content: &str) -> Routing {
             let Some(plugin) = plugin.as_str() else {
                 continue;
             };
-            let route = if entry.get("tombstone").is_some() {
-                Route::Tombstone
+            let route = if let Some(tombstone) = entry.get("tombstone") {
+                let field = |key: &str| {
+                    tombstone.get(key).and_then(|v| match &v.value {
+                        Value::Str(s) => Some(s.clone()),
+                        Value::Int(i) => Some(i.to_string()),
+                        Value::Float(f) => Some(f.to_string()),
+                        _ => None,
+                    })
+                };
+                Route::Tombstone(Removal {
+                    warning_text: field("warning_text").unwrap_or_default(),
+                    removal_date: field("removal_date"),
+                    removal_version: field("removal_version"),
+                })
             } else if let Some(target) = entry.get("redirect").and_then(Node::as_str) {
                 Route::Redirect(target.to_string())
             } else {
@@ -1111,6 +1238,7 @@ impl RoutingText {
             .binary_search_by(|(range, _)| self.content[range.clone()].cmp(name))
             .ok()?;
         let mut route = None;
+        let mut in_tombstone = false;
         for line in self.content[entries[index].1..].split('\n') {
             let indent = line.len() - line.trim_start().len();
             let field = line.trim();
@@ -1121,10 +1249,23 @@ impl RoutingText {
                 break;
             }
             if indent != 6 {
+                // A tombstone's own fields.
+                if let (true, Some(Route::Tombstone(removal))) = (in_tombstone, &mut route) {
+                    if let Some((key, value)) = field.split_once(':') {
+                        let value = super::splitter::unquote(value.trim()).to_string();
+                        match key.trim() {
+                            "warning_text" => removal.warning_text = value,
+                            "removal_date" => removal.removal_date = Some(value),
+                            "removal_version" => removal.removal_version = Some(value),
+                            _ => {}
+                        }
+                    }
+                }
                 continue;
             }
-            if field.starts_with("tombstone:") {
-                route = Some(Route::Tombstone);
+            in_tombstone = field.starts_with("tombstone:");
+            if in_tombstone {
+                route = Some(Route::Tombstone(Removal::default()));
             } else if let Some(target) = field.strip_prefix("redirect:") {
                 if route.is_none() {
                     let target = super::splitter::unquote(target.trim());

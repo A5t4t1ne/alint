@@ -76,12 +76,16 @@ pub struct RuleOptions {
     /// *instead of* judging the name's casing, but only when the check
     /// is enabled.
     pub name_prefix_enabled: bool,
+    /// `mock_modules`: modules upstream pretends are installed, so that
+    /// `syntax-check[unknown-module]` does not report them.
+    pub mock_modules: Vec<String>,
 }
 
 impl RuleOptions {
     pub const DEFAULT: RuleOptions = RuleOptions {
         task_name_prefix: None,
         name_prefix_enabled: false,
+        mock_modules: Vec::new(),
     };
 
     pub fn task_name_prefix(&self) -> &str {
@@ -490,6 +494,7 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     config.warn_list = string_list(root.get("warn_list"));
     config.enable_list = string_list(root.get("enable_list"));
     config.supported_ansible_also = string_list(root.get("supported_ansible_also"));
+    config.rule_options.mock_modules = string_list(root.get("mock_modules"));
     config.rule_options.task_name_prefix = root
         .get("task_name_prefix")
         .and_then(Node::as_str)
