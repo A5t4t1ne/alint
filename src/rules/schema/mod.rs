@@ -13,7 +13,7 @@
 //! — with the same message. Unlike upstream, which reports every schema
 //! error on line 1, alint anchors it on the value at fault.
 
-mod json;
+pub(crate) mod json;
 mod regex;
 mod validate;
 
