@@ -178,7 +178,7 @@ fn check_become_method(node: &Node, ctx: &mut Ctx) {
 }
 
 /// `{[{%#].*[%#}]}`, ansible-lint's test for a templated string.
-fn has_jinja(text: &str) -> bool {
+pub(crate) fn has_jinja(text: &str) -> bool {
     let opens = ["{{", "{%", "{#"];
     let Some(start) = opens.iter().filter_map(|o| text.find(o)).min() else {
         return false;

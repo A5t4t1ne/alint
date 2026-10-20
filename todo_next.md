@@ -159,7 +159,7 @@ Measured against ansible-lint 26.9 on six sample projects (2026-10), the
 upstream findings alint still has no rule for, most frequent first:
 `syntax-check[*]` (74 — mostly environment:
 uninstalled roles/modules),
-`deprecated-bare-vars` (13), `no-same-owner` (12,
+`no-same-owner` (12,
 opt-in), `yaml[brackets|colons|braces|commas|hyphens|comments-indentation]`
 (~24), `meta-incorrect` (8), `loop-var-prefix` (8), `meta-video-links`
 (4), `galaxy-version-incorrect` (4, opt-in), `no-tabs` (3),
