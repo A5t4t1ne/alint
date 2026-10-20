@@ -37,6 +37,11 @@ pub struct Candidate {
     /// tasks file, whatever its path says). `None` for everything else,
     /// whose kind comes from its own path and content as usual.
     pub kind_hint: Option<FileKind>,
+    /// Whether the walk of a directory argument found it — rather than
+    /// it being named on the command line or reached by a reference.
+    /// Upstream checks the role directories of exactly these files
+    /// (`role-name`).
+    pub walked: bool,
 }
 
 /// Expand CLI paths into the list of files to lint. `excludes` are
@@ -69,6 +74,9 @@ pub fn discover_in(
             continue;
         }
         walked_files.extend(collector.walk_dir(path));
+    }
+    for candidate in &mut collector.out {
+        candidate.walked = !explicit_files.contains(&candidate.path);
     }
 
     let mut tracer = Tracer {
@@ -265,6 +273,7 @@ impl Collector {
             path,
             rel_path: rel,
             kind_hint,
+            walked: false,
         });
         true
     }

@@ -26,6 +26,7 @@ mod meta;
 mod misc;
 mod name;
 mod permissions;
+pub(crate) mod role_name;
 mod schema;
 mod vars;
 mod yaml_indentation;
@@ -251,6 +252,7 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &galaxy::GalaxyRule,
     &meta::MetaRuntimeRule,
     &schema::SchemaRule,
+    &role_name::RoleNameRule,
 ];
 
 /// Rules active under the given profile/enable_list selection, plus the

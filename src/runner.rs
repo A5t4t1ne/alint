@@ -43,10 +43,12 @@ pub fn lint_files(
     let started = Instant::now();
     let files_scanned = candidates.len();
 
-    let mut violations: Vec<Violation> = candidates
-        .into_par_iter()
-        .flat_map_iter(|candidate| lint_candidate(&candidate, config, rules))
-        .collect();
+    let mut violations = role_dir_violations(&candidates, config, rules);
+    violations.par_extend(
+        candidates
+            .into_par_iter()
+            .flat_map_iter(|candidate| lint_candidate(&candidate, config, rules)),
+    );
 
     violations.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
     let errors = violations
@@ -62,6 +64,63 @@ pub fn lint_files(
         errors,
         warnings,
     }
+}
+
+/// `role-name` on the role directories of the files a directory walk
+/// found — the one check that is about a directory rather than a file.
+fn role_dir_violations(
+    candidates: &[Candidate],
+    config: &Config,
+    rules: &[&'static dyn Rule],
+) -> Vec<Violation> {
+    use std::collections::{BTreeSet, HashMap};
+
+    use crate::rules::role_name::{check_role_dir, role_dir_of};
+
+    const ID: &str = "role-name";
+    let Some(rule) = rules.iter().find(|rule| rule.id() == ID) else {
+        return Vec::new();
+    };
+    if config.is_skipped(ID, ID, rule.tags()) {
+        return Vec::new();
+    }
+    let mut is_dir_cache: HashMap<PathBuf, bool> = HashMap::new();
+    let mut is_dir = |path: &std::path::Path| {
+        *is_dir_cache
+            .entry(path.to_path_buf())
+            .or_insert_with(|| path.is_dir())
+    };
+    // Files in one directory share their role.
+    let mut by_parent: HashMap<&std::path::Path, Option<PathBuf>> = HashMap::new();
+    let mut role_dirs = BTreeSet::new();
+    for candidate in candidates.iter().filter(|c| c.walked) {
+        let parent = candidate.path.parent().unwrap_or(&candidate.path);
+        let role_dir = by_parent
+            .entry(parent)
+            .or_insert_with(|| role_dir_of(&candidate.path, &mut is_dir));
+        if let Some(dir) = role_dir {
+            role_dirs.insert(dir.clone());
+        }
+    }
+    let severity = if config.is_warning(ID, ID, rule.tags()) {
+        Severity::Warning
+    } else {
+        Severity::Error
+    };
+    role_dirs
+        .into_iter()
+        .filter_map(|dir| {
+            let message = check_role_dir(&dir)?;
+            Some(Violation {
+                rule: ID,
+                severity,
+                message,
+                path: Arc::from(crate::discovery::display_path(&dir).as_str()),
+                span: Span::point(Pos { line: 1, col: 0 }),
+                fix: None,
+            })
+        })
+        .collect()
 }
 
 fn lint_candidate(
