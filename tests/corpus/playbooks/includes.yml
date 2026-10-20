@@ -1,0 +1,7 @@
+---
+# A tasks file reached by include_tasks is linted as one, wherever it is.
+- name: Includes
+  hosts: all
+  tasks:
+    - name: Include shared tasks
+      ansible.builtin.include_tasks: ../includes/shared.yml

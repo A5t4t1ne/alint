@@ -1,0 +1,20 @@
+---
+# become_method must name an installed become plugin. Upstream also
+# reports `sudo`, which Ansible accepts (a divergence).
+- name: Become methods
+  hosts: all
+  become: true
+  become_method: sudo
+  tasks:
+    - name: Fully qualified
+      ansible.builtin.debug:
+        msg: hi
+      become_method: ansible.builtin.su
+    - name: Templated
+      ansible.builtin.debug:
+        msg: hi
+      become_method: "{{ how }}"
+    - name: Not a plugin
+      ansible.builtin.debug:
+        msg: hi
+      become_method: no_such_plugin

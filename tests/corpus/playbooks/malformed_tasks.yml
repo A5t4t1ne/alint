@@ -1,0 +1,12 @@
+---
+# syntax-check[specific]: `tasks` written as a mapping (its `-` forgotten).
+- name: Fine
+  hosts: all
+  tasks: []
+
+- name: Broken
+  hosts: all
+  tasks:
+    name: Not a list
+    ansible.builtin.debug:
+      msg: hi

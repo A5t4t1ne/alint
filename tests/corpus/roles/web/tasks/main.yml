@@ -1,0 +1,24 @@
+---
+# var-naming[no-role-prefix] applies to set_fact and register in a role.
+- name: Set facts
+  ansible.builtin.set_fact:
+    web_fact: 1
+    unprefixed_fact: 2
+    cacheable: true
+
+- name: Register
+  ansible.builtin.command: "true"
+  register: unprefixed_result
+  changed_when: false
+
+- name: Register with prefix
+  ansible.builtin.command: "true"
+  register: web_result
+  changed_when: false
+
+- name: Include another role with vars
+  ansible.builtin.include_role:
+    name: sub/one_role
+  vars:
+    one_role_setting: 1
+    wrong_prefix: 2

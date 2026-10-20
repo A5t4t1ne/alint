@@ -1,0 +1,4 @@
+---
+# Not YAML at all past this line.
+a: [unclosed
+b: {

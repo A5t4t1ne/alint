@@ -1,0 +1,11 @@
+---
+# deprecated-bare-vars, and schema[playbook] on the same `with_items`.
+- name: Bare variables in loops
+  hosts: all
+  vars:
+    my_list: [1, 2]
+  tasks:
+    - name: Bare name
+      ansible.builtin.debug:
+        msg: "{{ item }}"
+      with_items: my_list

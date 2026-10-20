@@ -1,0 +1,4 @@
+---
+# Linted as tasks because playbooks/includes.yml includes it.
+- ansible.builtin.debug:
+    msg: unnamed task

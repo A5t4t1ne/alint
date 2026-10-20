@@ -1,0 +1,14 @@
+---
+# noqa scopes.
+- name: noqa on the play line  # noqa: name[casing]
+  hosts: all
+  tasks:
+    - name: Silenced on the name line  # noqa: no-changed-when
+      ansible.builtin.command: echo one
+    # noqa: no-changed-when
+    - name: An own-line noqa covers the next line
+      ansible.builtin.command: echo two
+    - name: Not silenced
+      ansible.builtin.command: echo three
+    - name: An outdated tag still works  # noqa 301
+      ansible.builtin.command: echo four

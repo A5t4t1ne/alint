@@ -1,0 +1,28 @@
+---
+# yaml[indentation]: the width is taken from the first indented line (2),
+# and a sequence must be indented under its key (indent-sequences: true).
+- name: Indentation edge cases
+  hosts: all
+  vars:
+    indented:
+      - a
+    not_indented:
+    - b
+    folded: >
+      text that
+      spans lines
+    literal_list:
+      - |
+        first
+        second
+      - >
+          more
+    flow: [1,
+      2]
+  tasks:
+    - name: A comment between keys
+      ansible.builtin.debug:
+        msg: hi
+      # a comment
+      loop:
+          - over_indented

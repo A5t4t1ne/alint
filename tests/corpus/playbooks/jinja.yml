@@ -1,0 +1,22 @@
+---
+# jinja[spacing], no-jinja-when.
+- name: Jinja
+  hosts: all
+  vars:
+    tight: "{{foo}}"
+    piped: "{{ foo|default('x') }}"
+    spaced: "{{ foo | default('x') }}"
+    sliced: "{{ my_items[1:2] }}"
+    power: "{{ 2**3 }}"
+    joined: "{{ a ~ b }}"
+    noted: "{# note #}"
+    stated: "{% if x %}y{% endif %}"
+  tasks:
+    - name: When with braces
+      ansible.builtin.debug:
+        msg: hi
+      when: "{{ foo }}"
+    - name: Bare when without spaces
+      ansible.builtin.debug:
+        msg: hi
+      when: foo==1

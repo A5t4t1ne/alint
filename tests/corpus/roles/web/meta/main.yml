@@ -1,0 +1,15 @@
+---
+# meta-no-tags: tags are lowercase alphanumerics.
+galaxy_info:
+  author: someone
+  description: A web server
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - all
+  galaxy_tags:
+    - web
+    - Bad Tag
+dependencies: []

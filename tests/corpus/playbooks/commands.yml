@@ -1,0 +1,42 @@
+---
+# The command rules.
+- name: Commands
+  hosts: all
+  tasks:
+    - name: Shell without shell features
+      ansible.builtin.shell: echo hi
+      changed_when: false
+    - name: Pipe without pipefail
+      ansible.builtin.shell: cat x | grep y
+      changed_when: false
+    - name: Pipefail set
+      ansible.builtin.shell: set -o pipefail && cat x | grep y
+      changed_when: false
+      args:
+        executable: /bin/bash
+    - name: Or is not a pipe
+      ansible.builtin.shell: test -f x || echo missing
+      changed_when: false
+    - name: A Jinja filter is not a pipe
+      ansible.builtin.command: echo {{ x | default('y') }}
+      changed_when: false
+    - name: Command without changed_when
+      ansible.builtin.command: echo hi
+    - name: Creates exempts it
+      ansible.builtin.command: echo hi > /tmp/x
+      args:
+        creates: /tmp/x
+    - name: Inline environment variable
+      ansible.builtin.command: FOO=bar env
+      changed_when: false
+    - name: Curl instead of uri
+      ansible.builtin.command: curl https://example.com
+      changed_when: false
+    - name: A read-only git subcommand is fine
+      ansible.builtin.command: git status
+      changed_when: false
+    - name: Free form with key=value
+      ansible.builtin.command: echo hi chdir=/tmp
+      changed_when: false
+    - name: Copy with key=value
+      ansible.builtin.copy: src=a dest=/tmp/b mode=0644

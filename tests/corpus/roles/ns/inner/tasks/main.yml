@@ -1,0 +1,6 @@
+---
+# A namespace directory (`ns`) without role subdirectories is not a role:
+# the role is `inner`.
+- name: Hello
+  ansible.builtin.debug:
+    msg: hi

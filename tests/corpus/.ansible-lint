@@ -1,0 +1,4 @@
+---
+# The corpus's own config: one excluded directory, everything else default.
+exclude_paths:
+  - excluded/

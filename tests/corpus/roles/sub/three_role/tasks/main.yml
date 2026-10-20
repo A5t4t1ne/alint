@@ -1,0 +1,5 @@
+---
+# A role reached by path; its own name (three_role) is fine.
+- name: Run three_role
+  ansible.builtin.debug:
+    msg: three_role

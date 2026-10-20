@@ -1,0 +1,9 @@
+---
+# schema[playbook]: a nested mapping with a key it does not allow.
+- name: Prompts
+  hosts: all
+  vars_prompt:
+    - name: secret_value
+      prompt: Secret?
+      salt: abc
+  tasks: []

@@ -1,0 +1,6 @@
+---
+# schema[playbook]: a key no play has, anchored on that key.
+- name: Unknown play key
+  hosts: all
+  not_a_keyword: 1
+  tasks: []

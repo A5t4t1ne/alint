@@ -1,0 +1,23 @@
+---
+# deprecated-bare-vars: what is not a bare variable.
+- name: Not bare variables
+  hosts: all
+  vars:
+    my_list: [1, 2]
+  tasks:
+    - name: Templated
+      ansible.builtin.debug:
+        msg: "{{ item }}"
+      loop: "{{ my_list }}"
+    - name: A literal list
+      ansible.builtin.debug:
+        msg: "{{ item }}"
+      loop: [a, b]
+    - name: A glob
+      ansible.builtin.debug:
+        msg: "{{ item }}"
+      with_fileglob: "*.conf"
+    - name: A sequence takes no variable
+      ansible.builtin.debug:
+        msg: "{{ item }}"
+      with_sequence: start=1 end=3

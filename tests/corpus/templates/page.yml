@@ -1,0 +1,5 @@
+---
+# A template is not YAML to lint, whatever its extension.
+{% if enabled %}
+key: {{ value }}
+{% endif %}
