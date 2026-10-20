@@ -472,6 +472,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `risky-shell-pipe` | `\|` without pipefail (`\|\|` is not a pipe, nor a Jinja filter in `{{ }}`/`{% %}`) |
 | `risky-file-permissions` | creating modules need `mode`; `create: true` modules included |
 | `deprecated-local-action` | |
+| `deprecated-bare-vars` | `with_items: users` (a bare name, or a fully qualified one) instead of `{{ users }}`, with upstream's per-lookup exceptions (`with_fileglob` globs, `with_filetree` directories, `with_sequence`…) |
 | `ignore-errors` | exempt when `register` is used |
 | `package-latest` | `state: latest` on upstream's 26 package managers, exempt with `version`, `only_upgrade`, `update_only` or `download_only`; another collection's FQCN (`community.general.pacman`) and `dnf5` under `--extra` |
 | `latest` | `git` without `version` or at `HEAD`, `hg` without `revision` or at `default` |

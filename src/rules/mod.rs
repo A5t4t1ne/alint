@@ -17,6 +17,7 @@ use crate::yaml::Span;
 mod args;
 mod coerce;
 mod commands;
+mod deprecated_bare_vars;
 mod fqcn;
 mod galaxy;
 mod jinja;
@@ -234,6 +235,7 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &permissions::RiskyFilePermissionsRule,
     &permissions::RiskyOctalRule,
     &misc::DeprecatedLocalActionRule,
+    &deprecated_bare_vars::DeprecatedBareVarsRule,
     &misc::IgnoreErrorsRule,
     &misc::PackageLatestRule,
     &misc::LatestRule,
