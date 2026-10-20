@@ -889,7 +889,7 @@ fn covers(diagnostic: &Diagnostic, line: u32, character: u32) -> bool {
 /// pipeline and never pass through `# noqa` filtering, so a suppression
 /// quick fix for them would silently do nothing.
 fn is_suppressible(rule: &str) -> bool {
-    rule != "load-failure" && rule != "internal-error"
+    !rule.starts_with("load-failure") && rule != "internal-error"
 }
 
 // ---- noqa editing ------------------------------------------------------

@@ -108,6 +108,12 @@ impl<'a> Workspace<'a> {
     pub fn has_file(&self, rel: &str) -> bool {
         self.dir.is_some_and(|dir| dir.join(rel).is_file())
     }
+
+    /// The text of the file at `rel`, relative to the linted file's own
+    /// directory, if there is one to read.
+    pub fn read(&self, rel: &str) -> Option<String> {
+        std::fs::read_to_string(self.dir?.join(rel)).ok()
+    }
 }
 
 /// The role a file belongs to, taken from its path: `roles/<name>/...`.

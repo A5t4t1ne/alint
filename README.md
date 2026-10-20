@@ -492,7 +492,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `meta-no-tags` | a role's `galaxy_info.galaxy_tags` (and `categories`, reported in itself) must be a list of lowercase alphanumeric strings |
 | `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
 | `only-builtins` | **opt-in**, as upstream (`enable_list` only, not `--extra`) — restrict actions to `ansible.builtin`/`ansible.legacy` |
-| `syntax-check` | `specific` — only a task list (`tasks`, `pre_tasks`, `post_tasks`, `handlers`, a block's `block`/`rescue`/`always`) that is not a list; the rest of upstream's syntax check needs ansible-core to run |
+| `syntax-check` | `specific`, `malformed`, `unknown-module`, `no-file`, `empty-playbook` — the errors Ansible raises loading a playbook (or a role's `tasks`/`handlers`/`meta` main file) that can be decided without running it: a playbook that is not a list of plays, keys no play/block/role metadata has, invalid variable names, task lists that are not lists, removed plugins (with the routing table's own message), actions nothing installed provides, conflicting actions, bad `include_tasks`/`import_tasks` options. Only the first error per file, as Ansible stops there. Not covered: roles that are not installed |
 | `role-name` | a role directory's name (or its `galaxy_info.role_name`, less an `ansible-role-` prefix) must be `^[a-z][a-z0-9_]*$` — checked for the role of every file a directory walk finds, as upstream; `path` — a role referenced by path in `roles:`, `dependencies:` or `include_role`/`import_role` |
 | `schema` | `playbook`, `tasks`, `vars`, `meta`, `meta-runtime`, `galaxy`, `requirements`, `role-arg-spec`, `play-argspec`, `inventory`, `changelog`, `execution-environment`, `ansible-lint-config`, `ansible-navigator-config`, `rulebook` — validated against the installed ansible-lint's JSON schemas (see [`schema`](#schema)); plus `moves` (`with_flattened`/`with_filetree`/`with_cartesian`) and `become_method` naming no installed become plugin |
 
@@ -801,10 +801,11 @@ four guards.
 ## Deliberate divergences from ansible-lint
 
 - Rules that require executing Python at lint time are out of scope:
-  `syntax-check` runs ansible-core, so alint reports only the part of it
-  that is plain structure — `syntax-check[specific]` for a play's
-  `tasks:` (or `handlers:`, a block's `block:`, ...) that is not a list,
-  usually a forgotten `-`. `schema` *is* implemented: it
+  `syntax-check` runs ansible-core, so alint reports the part of it that
+  can be decided statically (see the rule table) and not, for example, a
+  role that is not installed. Where upstream's first error is one alint
+  cannot see, alint may report a later one in the same playbook.
+  `schema` *is* implemented: it
   reads upstream's JSON schemas as data (see [`schema`](#schema)), and
   `galaxy` and `meta-runtime` read the metadata directly.
 - `galaxy[no-changelog]` and `galaxy[no-runtime]` are statements about a
