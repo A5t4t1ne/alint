@@ -1,0 +1,4 @@
+---
+# schema[execution-environment]: a key it does not allow.
+version: 3
+foo: bar

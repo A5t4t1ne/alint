@@ -1,0 +1,15 @@
+---
+# The text-level yaml[*] rules.
+truthy: yes
+octal: 0644
+explicit_octal: 0o644
+trailing: spaces   
+#no space after the hash
+key: 1
+key: 2
+
+
+
+too_many_blank_lines: above
+long: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+no_newline_at_end: true

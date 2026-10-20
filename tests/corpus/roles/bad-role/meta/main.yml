@@ -1,0 +1,14 @@
+---
+# meta-no-tags: `categories` is the old name for galaxy_tags.
+galaxy_info:
+  author: someone
+  description: Bad role
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - all
+  categories:
+    - web
+dependencies: []

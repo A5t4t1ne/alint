@@ -1,0 +1,8 @@
+---
+# Nothing to report.
+- name: Clean play
+  hosts: all
+  tasks:
+    - name: Say hello
+      ansible.builtin.debug:
+        msg: hello

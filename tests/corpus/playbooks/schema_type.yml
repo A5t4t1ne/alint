@@ -1,0 +1,6 @@
+---
+# schema[playbook]: a keyword holding the wrong type.
+- name: Become user is a string
+  hosts: all
+  become_user: true
+  tasks: []

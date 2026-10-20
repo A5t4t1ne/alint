@@ -1,0 +1,13 @@
+---
+# role-name: galaxy_info.role_name wins over the directory's name.
+galaxy_info:
+  role_name: Bad_Name
+  author: someone
+  description: Named in meta
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - all
+dependencies: []

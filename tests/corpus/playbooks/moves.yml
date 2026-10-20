@@ -1,0 +1,16 @@
+---
+# schema[moves]: lookups that left ansible-core.
+- name: Moved lookups
+  hosts: all
+  tasks:
+    - name: Flattened
+      ansible.builtin.debug:
+        msg: "{{ item }}"
+      with_flattened:
+        - [1, 2]
+    - name: Cartesian
+      ansible.builtin.debug:
+        msg: "{{ item }}"
+      with_cartesian:
+        - [1, 2]
+        - [3, 4]

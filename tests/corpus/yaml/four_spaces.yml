@@ -1,0 +1,6 @@
+---
+# Four spaces throughout is consistent, so clean.
+top:
+    child:
+        - item
+    other: 1

@@ -1,0 +1,7 @@
+---
+# The removed `include`: upstream's syntax check fails on it.
+- name: Old include
+  hosts: all
+  tasks:
+    - name: Include
+      include: ../includes/shared.yml

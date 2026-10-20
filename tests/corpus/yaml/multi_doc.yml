@@ -1,0 +1,5 @@
+---
+# Two documents in one file.
+first: 1
+---
+second: 2

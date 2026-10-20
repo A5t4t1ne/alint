@@ -1,0 +1,3 @@
+---
+# var-naming[no-keyword] and schema[vars] on a Python keyword.
+class: 1

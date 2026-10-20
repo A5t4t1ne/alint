@@ -1,0 +1,6 @@
+---
+# A `!vault` value: upstream's schema check cannot load it and skips it.
+secret: !vault |
+  $ANSIBLE_VAULT;1.1;AES256
+  6232343836393764623866636234313234353733363639373731
+Bad_Name: 1

@@ -1,0 +1,7 @@
+---
+# var-naming in a role's defaults: the role's name is the prefix.
+web_port: 80
+port: 81
+other_var: 1
+_web_private: 2
+ansible_user: deploy

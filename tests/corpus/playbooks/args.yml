@@ -1,0 +1,16 @@
+---
+# args: checked against the module's documented options.
+- name: Arguments
+  hosts: all
+  tasks:
+    - name: Unknown parameter
+      ansible.builtin.file:
+        path: /tmp/x
+        stat: touch
+    - name: Bad choice
+      ansible.builtin.file:
+        path: /tmp/x
+        state: presnt
+    - name: Missing a required parameter
+      ansible.builtin.lineinfile:
+        line: x

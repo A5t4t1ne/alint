@@ -1,0 +1,22 @@
+# Differences between alint and ansible-lint on this corpus that are
+# deliberate, one per line: `UP|ALINT path rule  # why`. UP is a finding
+# only ansible-lint reports, ALINT one only alint does. A finding that
+# appears twice is listed twice. See README.md's "Deliberate divergences".
+
+# `become_method: sudo`: upstream knows only fully qualified become
+# plugin names; Ansible accepts the short one.
+UP playbooks/become.yml schema[playbook]
+
+# `when: "{{ foo }}"`: upstream suggests rewriting it to `foo`, which is
+# no-jinja-when's finding rather than a spacing one.
+UP playbooks/jinja.yml jinja[spacing]
+
+# `action: debug msg=hi` and `local_action: ... msg=hi` are free-form all
+# the same; upstream looks the module up under the wrong key and misses it.
+ALINT playbooks/fqcn.yml no-free-form
+ALINT playbooks/fqcn.yml no-free-form
+
+# Upstream reports nothing else in a playbook that fails its syntax check
+# (`accent_é`); alint still reports what is in it.
+ALINT playbooks/var_naming.yml var-naming[non-ascii]
+ALINT playbooks/var_naming.yml var-naming[pattern]

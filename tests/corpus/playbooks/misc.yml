@@ -1,0 +1,54 @@
+---
+# A rule or two per task.
+- name: lowercase play name
+  hosts: all
+  tasks:
+    - ansible.builtin.debug:
+        msg: unnamed
+    - name: ""
+      ansible.builtin.debug:
+        msg: empty name
+    - name: Template {{ item }} in the middle
+      ansible.builtin.debug:
+        msg: hi
+    - name: Ignore errors
+      ansible.builtin.command: "true"
+      ignore_errors: true
+      changed_when: false
+    - name: Ignore errors with register
+      ansible.builtin.command: "true"
+      ignore_errors: true
+      register: misc_result
+      changed_when: false
+    - name: Latest package
+      ansible.builtin.package:
+        name: htop
+        state: latest
+    - name: Git without version
+      ansible.builtin.git:
+        repo: https://example.com/r.git
+        dest: /tmp/r
+    - name: Become user alone
+      ansible.builtin.debug:
+        msg: hi
+      become_user: root
+    - name: Literal compare
+      ansible.builtin.debug:
+        msg: hi
+      when: misc_flag == true
+    - name: Changed test outside a handler
+      ansible.builtin.debug:
+        msg: hi
+      when: misc_result.changed
+    - ansible.builtin.debug:
+        msg: key order
+      name: Name not first
+    - name: Relative path
+      ansible.builtin.copy:
+        src: ../files/x
+        dest: /tmp/x
+        mode: "0644"
+    - name: Missing mode
+      ansible.builtin.file:
+        path: /tmp/d
+        state: directory

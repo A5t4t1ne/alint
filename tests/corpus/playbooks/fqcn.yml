@@ -1,0 +1,15 @@
+---
+# fqcn: short names, legacy names, the action and local_action forms.
+- name: Module names
+  hosts: all
+  tasks:
+    - name: Short builtin
+      debug:
+        msg: hi
+    - name: Legacy prefix
+      ansible.legacy.debug:
+        msg: hi
+    - name: Action form
+      action: debug msg=hi
+    - name: Local action
+      local_action: ansible.builtin.debug msg=hi

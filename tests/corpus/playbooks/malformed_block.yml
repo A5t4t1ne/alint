@@ -1,0 +1,10 @@
+---
+# syntax-check[specific]: a block's `block` written as a mapping.
+- name: Broken block
+  hosts: all
+  tasks:
+    - name: Block
+      block:
+        name: Inner
+        ansible.builtin.debug:
+          msg: hi

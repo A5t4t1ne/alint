@@ -1,0 +1,5 @@
+---
+# Excluded in .ansible-lint: nothing here is reported.
+- hosts: all
+  tasks:
+    - shell: echo hi

@@ -1,0 +1,15 @@
+---
+# var-naming in a playbook: no role, so no prefix.
+- name: Variable names
+  hosts: all
+  vars:
+    CamelCase: 1
+    accent_é: 2
+  tasks:
+    - name: Set facts outside a role
+      ansible.builtin.set_fact:
+        any_name_is_fine: 1
+    - name: Register outside a role
+      ansible.builtin.command: "true"
+      register: anything_goes
+      changed_when: false

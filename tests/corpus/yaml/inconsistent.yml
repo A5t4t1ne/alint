@@ -1,0 +1,6 @@
+---
+# Two spaces first, then four.
+top:
+  child: 1
+other:
+    child: 2

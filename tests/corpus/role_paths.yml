@@ -1,0 +1,12 @@
+---
+# role-name[path], in a playbook found by its content (`hosts:`).
+- name: Roles by path
+  hosts: all
+  roles:
+    - sub/one_role
+    - role: sub/two_role
+    - web
+  tasks:
+    - name: Import by path
+      ansible.builtin.import_role:
+        name: sub/three_role

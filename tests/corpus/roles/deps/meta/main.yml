@@ -1,0 +1,15 @@
+---
+# role-name[path] in a role's dependencies.
+galaxy_info:
+  author: someone
+  description: Dependencies by path
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - all
+dependencies:
+  - role: sub/one_role
+  - sub/two_role
+  - web
