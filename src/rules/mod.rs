@@ -30,6 +30,7 @@ mod name;
 mod permissions;
 pub(crate) mod role_name;
 mod schema;
+mod syntax_check;
 mod vars;
 mod yaml_indentation;
 mod yaml_rules;
@@ -224,6 +225,7 @@ pub trait Rule: Sync {
 /// (violations are sorted by position afterwards).
 pub static REGISTRY: &[&dyn Rule] = &[
     &yaml_rules::YamlRule,
+    &syntax_check::SyntaxCheckRule,
     &name::NameRule,
     &fqcn::FqcnRule,
     &commands::NoFreeFormRule,

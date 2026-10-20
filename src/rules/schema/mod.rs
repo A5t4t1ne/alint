@@ -91,6 +91,16 @@ impl Rule for SchemaRule {
         if file.parse_failed || file.documents > 1 || has_custom_tags(file.content) {
             return;
         }
+        // A playbook Ansible cannot load fails upstream's syntax check,
+        // and a file that fails it is not validated (nor its tasks).
+        if file.kind == FileKind::Playbook
+            && file
+                .root
+                .is_some_and(|root| super::syntax_check::malformed_block(root).is_some())
+        {
+            ctx.flag_file();
+            return;
+        }
         let Some(dir) = file.collections.and_then(|c| c.schema_dir()) else {
             return;
         };
@@ -117,9 +127,13 @@ impl Rule for SchemaRule {
             best_deep_match(&error)
         };
         let message = format_message(error, &bundle[0].root);
-        let pos = file
-            .root
-            .map_or(Pos { line: 1, col: 0 }, |root| locate(root, &error.path));
+        // Not allowed keys: the first of them is where to look.
+        let unexpected = |key: &str| validator.is_additional(error.schema, key);
+        let extra: Option<&dyn Fn(&str) -> bool> =
+            (error.keyword == "additionalProperties").then_some(&unexpected);
+        let pos = file.root.map_or(Pos { line: 1, col: 0 }, |root| {
+            locate(root, &error.path, extra)
+        });
         ctx.report(id, Span::point(pos), message);
         // Upstream's field checks only run on a file that validates.
         ctx.flag_file();
@@ -453,8 +467,9 @@ fn first_url(text: &str) -> Option<String> {
 
 /// Where the value at `path` is in the file: the deepest node the path
 /// reaches — or, for a mapping or list under a key, the key, since the
-/// value itself starts on the line below.
-fn locate(root: &Node, path: &[Seg]) -> Pos {
+/// value itself starts on the line below. For a mapping with keys it
+/// should not have, `extra` tells them apart, and the first is the place.
+fn locate(root: &Node, path: &[Seg], extra: Option<&dyn Fn(&str) -> bool>) -> Pos {
     let mut node = root;
     let mut key_of_node = None;
     for seg in path {
@@ -473,6 +488,14 @@ fn locate(root: &Node, path: &[Seg]) -> Pos {
                 key_of_node = key;
             }
             None => break,
+        }
+    }
+    if let (Some(extra), Value::Map(entries)) = (extra, &node.value) {
+        let first = entries
+            .iter()
+            .find(|(k, _)| key_text(k).is_some_and(|text| extra(&text)));
+        if let Some((key, _)) = first {
+            return key.span.start;
         }
     }
     match (key_of_node, &node.value) {
@@ -532,9 +555,10 @@ mod tests {
         let config = with_schemas();
         assert_eq!(
             schema("site.yml", "- hosts: all\n  bogus: 1\n", &config),
+            // On the key that is not allowed.
             one(
                 "schema[playbook]",
-                1,
+                2,
                 "$[0] Additional properties are not allowed ('bogus' was unexpected)"
             )
         );
