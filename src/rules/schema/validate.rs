@@ -167,6 +167,27 @@ impl<'s> Validator<'s> {
         sink.errors.into_iter().next()
     }
 
+    /// Whether `schema`'s `additionalProperties` counts `key` as extra:
+    /// neither declared nor matching one of its patterns.
+    pub fn is_additional(&self, schema: &J, key: &str) -> bool {
+        let declared = schema
+            .get("properties")
+            .and_then(J::as_obj)
+            .is_some_and(|properties| properties.iter().any(|(p, _)| p == key));
+        let patterned = schema
+            .get("patternProperties")
+            .and_then(J::as_obj)
+            .is_some_and(|patterns| {
+                patterns.iter().any(|(pattern, _)| {
+                    self.docs
+                        .iter()
+                        .find_map(|doc| doc.regexes.get(pattern.as_str())?.as_ref())
+                        .is_some_and(|regex| regex.search(key))
+                })
+            });
+        !declared && !patterned
+    }
+
     fn is_valid(&self, instance: &J, schema: &'s J, doc: usize) -> bool {
         let mut sink = Sink::quiet();
         self.descend(instance, schema, doc, &mut Vec::new(), &mut sink);
