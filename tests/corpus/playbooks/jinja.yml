@@ -20,3 +20,16 @@
       ansible.builtin.debug:
         msg: hi
       when: foo==1
+    # The other bare conditions written as templates: no-jinja-when looks
+    # at `when` only, so these are jinja[spacing]'s.
+    - name: Changed and failed when written as templates
+      ansible.builtin.command: /bin/true
+      register: out
+      changed_when: "{{ out.rc != 0 }}"
+      failed_when: "{{ out.rc }} != 0"
+    - name: Until written as a template
+      ansible.builtin.command: /bin/true
+      register: polled
+      changed_when: false
+      until: "{{polled is succeeded}}"
+      retries: 2

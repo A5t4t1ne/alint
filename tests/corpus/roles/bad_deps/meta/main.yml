@@ -1,0 +1,13 @@
+---
+# syntax-check: a dependency naming no role (`- my_role:` is a mapping).
+galaxy_info:
+  author: someone
+  description: A dependency without a name
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - all
+dependencies:
+  - web:

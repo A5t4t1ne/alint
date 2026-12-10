@@ -67,6 +67,12 @@ pub struct LintFile<'a> {
     /// need to know where a scalar starts and ends do not, and on a file
     /// that is not YAML they would be reading someone else's syntax.
     pub parse_failed: bool,
+    /// Whether Ansible loads this tasks file statically, through an
+    /// `import_tasks` from a playbook or a role (see
+    /// [`crate::discovery::Candidate::static_import`]). Upstream's syntax
+    /// check reaches such a file, and no other tasks file outside a
+    /// role's `main.yml`.
+    pub statically_imported: bool,
     /// Installed collections, for checking third-party module arguments;
     /// `None` where none should be consulted. See
     /// [`crate::config::Config::collections`].
@@ -101,6 +107,11 @@ impl<'a> Workspace<'a> {
     /// will fire on every buffer linted without a filesystem.
     pub fn is_known(&self) -> bool {
         self.dir.is_some()
+    }
+
+    /// The directory containing the file being linted, when known.
+    pub fn dir(&self) -> Option<&'a Path> {
+        self.dir
     }
 
     /// True when `rel` — relative to the linted file's own directory —

@@ -1,0 +1,5 @@
+---
+# Imported by playbooks/static_import.yml.
+- name: Delegated tasks include
+  ansible.builtin.include_tasks: shared.yml
+  delegate_to: localhost

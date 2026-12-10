@@ -339,3 +339,85 @@ fn argument_findings_are_warnings_under_the_default_config() {
     let finding = out.iter().find(|v| v.rule == "args[unknown]").unwrap();
     assert_eq!(finding.severity, alint::violation::Severity::Error);
 }
+
+/// `role-not-found` (under `--extra`) looks for a role where Ansible
+/// would: beside the file and above it, in an installed collection, and
+/// among what a `requirements.yml` installs.
+#[test]
+fn roles_ansible_would_not_find_are_reported_under_extra() {
+    let dir = std::env::temp_dir().join(format!("alint-role-not-found-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    let write = |rel: &str, content: &str| {
+        let path = dir.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    };
+    let task = "---\n- name: T\n  ansible.builtin.debug:\n    msg: hi\n";
+    write("roles/base/tasks/main.yml", task);
+    write("roles/app/tasks/main.yml", task);
+    write(
+        "roles/app/meta/main.yml",
+        "---\ndependencies:\n  - base\n  - gone_dep\n  - from_galaxy\n",
+    );
+    write(
+        "roles/app/meta/requirements.yml",
+        "---\n- src: https://example.com/x/from_galaxy.git\n",
+    );
+    write(
+        "site.yml",
+        "---\n- name: P\n  hosts: all\n  roles:\n    - app\n    - role: gone_play\n    - acme.tools.nope\n    - other.coll.role\n  \
+         tasks:\n    - name: I\n      ansible.builtin.import_role:\n        name: gone_import\n    \
+         - name: J\n      ansible.builtin.include_role:\n        name: \"{{ which }}\"\n",
+    );
+
+    let core =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ansible_core/ansible");
+    let roots = vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/collections")];
+    let lint = |extra: bool| {
+        let config = Config {
+            extra_checks: extra,
+            collections: Some(std::sync::Arc::new(
+                alint::ansible::collections::Collections::in_roots(
+                    roots.clone(),
+                    Some(core.clone()),
+                ),
+            )),
+            ..Config::default()
+        }
+        .merge_cli(None, &[], &[], &[]);
+        let rules = active_rules(config.profile, config.extra_checks, |id, tags| {
+            config.is_enabled_extra(id, id, tags)
+        });
+        let mut found: Vec<(String, u32)> = lint_files(
+            discover(std::slice::from_ref(&dir), &[], false),
+            &config,
+            &rules,
+        )
+        .violations
+        .into_iter()
+        .filter(|v| v.rule == "role-not-found")
+        .map(|v| {
+            let rel = v.path.rsplit_once("alint-role-not-found-").unwrap().1;
+            (
+                rel.split_once('/').unwrap().1.to_string(),
+                v.span.start.line,
+            )
+        })
+        .collect();
+        found.sort();
+        found
+    };
+    let at = |path: &str, line: u32| (path.to_string(), line);
+    assert_eq!(
+        lint(true),
+        vec![
+            at("roles/app/meta/main.yml", 4),
+            at("site.yml", 6),
+            at("site.yml", 7),
+            at("site.yml", 8),
+            at("site.yml", 12),
+        ]
+    );
+    assert!(lint(false).is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}

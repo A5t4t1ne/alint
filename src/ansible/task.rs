@@ -461,6 +461,7 @@ mod tests {
             extra_checks: false,
             documents: 1,
             parse_failed: false,
+            statically_imported: false,
             role: role_of(path),
             workspace: Workspace::default(),
             collections: None,
