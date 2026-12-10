@@ -1164,11 +1164,8 @@ fn workspace_root(params: &Value) -> Option<PathBuf> {
 /// /path`, and anything else is not a local file we could lint anyway.
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
-    let path = match rest.find('/') {
-        // An authority component ("localhost") precedes the path.
-        Some(index) => &rest[index..],
-        None => return None,
-    };
+    // An authority component ("localhost") precedes the path.
+    let path = &rest[rest.find('/')?..];
     Some(PathBuf::from(percent_decode(path)?))
 }
 
