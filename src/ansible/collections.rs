@@ -92,6 +92,10 @@ pub struct Collections {
     fragments: Memo<String, Option<Arc<Options>>>,
     /// Every installed become plugin's FQCN, sorted.
     become_plugins: OnceLock<Vec<String>>,
+    /// See [`Collections::roles_paths`].
+    roles_paths: OnceLock<Vec<PathBuf>>,
+    /// What each `requirements.yml` read so far names, by path.
+    required: Memo<PathBuf, Arc<Vec<String>>>,
 }
 
 /// A value computed at most once per key, safely across threads. Keys
@@ -213,7 +217,10 @@ impl Collections {
             core,
             schemas: None,
         };
-        Self::with_locations(PathBuf::new(), Some(locations))
+        let collections = Self::with_locations(PathBuf::new(), Some(locations));
+        // The roles path is the environment's, which this ignores.
+        let _ = collections.roles_paths.set(Vec::new());
+        collections
     }
 
     /// The same, validating against the JSON schemas in `dir` instead of
@@ -240,6 +247,8 @@ impl Collections {
             resolved: Memo::new(),
             fragments: Memo::new(),
             become_plugins: OnceLock::new(),
+            roles_paths: OnceLock::new(),
+            required: Memo::new(),
         }
     }
 
@@ -332,6 +341,65 @@ impl Collections {
             ["", ".py", ".ps1", ".sh"]
                 .iter()
                 .any(|ext| dir.join(format!("{name}{ext}")).is_file())
+        })
+    }
+
+    /// Where Ansible looks for a role by name besides the directories
+    /// around the playbook or role naming it: `ANSIBLE_ROLES_PATH`, else
+    /// `roles_path` from `ansible.cfg`, else Ansible's default — plus the
+    /// project's `roles/` and `.ansible/roles/`, which ansible-lint adds
+    /// (the second is where it installs `requirements.yml`).
+    pub fn roles_paths(&self) -> &[PathBuf] {
+        self.roles_paths.get_or_init(|| {
+            let mut paths = if let Ok(value) = std::env::var("ANSIBLE_ROLES_PATH") {
+                split_path_list(&value, None)
+            } else if let Some((cfg, value)) = ansible_cfg_value(&self.project_dir, &["roles_path"])
+            {
+                split_path_list(&value, cfg.parent())
+            } else {
+                split_path_list(
+                    "~/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles",
+                    None,
+                )
+            };
+            paths.push(self.project_dir.join("roles"));
+            paths.push(self.project_dir.join(".ansible/roles"));
+            paths
+        })
+    }
+
+    /// Whether the installed collection `namespace.name` has the role:
+    /// `None` when the collection itself is not installed.
+    pub fn collection_role(&self, namespace: &str, name: &str, role: &str) -> Option<bool> {
+        let dir = self.locations().collection_dir(namespace, name)?;
+        Some(dir.join("roles").join(role).is_dir())
+    }
+
+    /// Whether a `requirements.yml` names the role or collection `name`:
+    /// one in `start` or a directory above it (up to `depth` of them), or
+    /// the project's — each at the top, in `roles/`, in `collections/`
+    /// or, for a role, in `meta/`. A dependency declared there is one
+    /// `ansible-galaxy` installs (ansible-lint installs the project's
+    /// itself), not a mistake in the file naming it.
+    pub fn is_required(&self, start: &Path, depth: usize, name: &str) -> bool {
+        let dirs = start
+            .ancestors()
+            .take(depth)
+            .chain(std::iter::once(self.project_dir.as_path()));
+        dirs.flat_map(|dir| {
+            ["", "roles/", "collections/", "meta/"]
+                .into_iter()
+                .flat_map(move |sub| {
+                    ["yml", "yaml"].map(|ext| dir.join(format!("{sub}requirements.{ext}")))
+                })
+        })
+        .any(|path| {
+            self.required
+                .get_or_load(&path, || {
+                    Arc::new(crate::ansible::roles::required_names(&path))
+                })
+                .iter()
+                .any(|required| required == name)
         })
     }
 

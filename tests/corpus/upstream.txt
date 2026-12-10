@@ -1,4 +1,4 @@
-# ansible-lint 26.9.0, ansible-core 2.21.4: ansible-lint --nocolor -f pep8, run in tests/corpus
+# ansible-lint 26.11.0, ansible-core 2.22.0: ansible-lint --nocolor -f pep8, run in tests/corpus
 .github/workflows/ci.yml:9: yaml[indentation][/]: Wrong indentation: expected 6 but found 4
 changelogs/changelog.yaml:1: schema[changelog][/]: $ None is not of type 'object'. See https://github.com/ansible-community/antsibull-changelog/blob/main/docs/changelog.yaml-format.md
 execution-environment.yml:1: schema[execution-environment]: $.version 3 is not one of [1]. See https://docs.ansible.com/projects/builder/en/latest/definition/[/]
@@ -7,6 +7,7 @@ group_vars/vault_tag.yml:6:1: var-naming[pattern][/]: Variables names should mat
 host_vars/web1.yml:1: schema[vars][/]: $ 'class' does not match any of the regexes: '^(?!(False|None|True|and|any_errors_fatal|as|assert|async|await|become|become_exe|become_flags|become_method|become_user|break|check_mode|class|collections|connection|continue|debugger|def|del|diff|elif|else|environment|except|fact_path|finally|for|force_handlers|from|gather_facts|gather_subset|gather_timeout|global|handlers|hosts|if|ignore_errors|ignore_unreachable|import|in|is|lambda|max_fail_percentage|module_defaults|name|no_log|nonlocal|not|or|order|pass|port|post_tasks|pre_tasks|raise|remote_user|return|roles|run_once|serial|strategy|tags|tasks|throttle|timeout|try|validate_argspec|vars|vars_files|vars_prompt|while|with|yield)$)[a-zA-Z_][\\w]*$'. See https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_variables.html
 host_vars/web1.yml:3:1: var-naming[no-keyword]: Variables names must not be Python keywords. (class) (vars: class)
 includes/shared.yml:3: name[missing][/]: All tasks should be named.
+includes/static_setup.yml:3:3: syntax-check[specific][/]: 'delegate_to' is not a valid attribute for a TaskInclude
 inventory/hosts.yml:1: schema[inventory][/]: $.all Additional properties are not allowed ('foo' was unexpected). See https://docs.ansible.com/projects/ansible/latest/inventory_guide/intro_inventory.html
 playbooks/args.yml:6: args[module][/]: Unsupported parameters for (basic.py) module: stat. Supported parameters include: _diff_peek, _original_basename, access_time, access_time_format, attributes, follow, force, group, mode, modification_time, modification_time_format, owner, path, recurse, selevel, serole, setype, seuser, src, state, unsafe_writes (attr, dest, name). (warning)
 playbooks/args.yml:10: args[module][/]: value of state must be one of: absent, directory, file, hard, link, touch, got: presnt (warning)
@@ -34,6 +35,9 @@ playbooks/indentation.yml:28: yaml[indentation][/]: Wrong indentation: expected 
 playbooks/jinja.yml:15: no-jinja-when: No Jinja2 in when.
 playbooks/jinja.yml:18:13: jinja[spacing][/]: Jinja2 spacing could be improved: {{ foo }} -> foo (warning)
 playbooks/jinja.yml:22:13: jinja[spacing][/]: Jinja2 spacing could be improved: foo==1 -> foo == 1 (warning)
+playbooks/jinja.yml:28:21: jinja[spacing][/]: Jinja2 spacing could be improved: {{ out.rc != 0 }} -> out.rc != 0 (warning)
+playbooks/jinja.yml:29:20: jinja[spacing][/]: Jinja2 spacing could be improved: {{ out.rc }} != 0 -> {{out.rc}} != 0 (warning)
+playbooks/jinja.yml:34:14: jinja[spacing][/]: Jinja2 spacing could be improved: {{polled is succeeded}} -> polled is succeeded (warning)
 playbooks/malformed_block.yml:1:1: syntax-check[malformed][/]: A malformed block was encountered while loading block: The ds ({'name': 'Inner', 'ansible.builtin.debug': {'msg': 'hi'}}) should be a list but was a <class 'ansible.module_utils._internal._datatag._AnsibleTaggedDict'>
 playbooks/malformed_tasks.yml:7:3: syntax-check[specific][/]: A malformed block was encountered while loading tasks: {'name': 'Not a list', 'ansible.builtin.debug': {'msg': 'hi'}} should be a list or None but is <class 'ansible.module_utils._internal._datatag._AnsibleTaggedDict'>
 playbooks/misc.yml:3:9: name[casing][/]: All names should start with an uppercase letter.
@@ -64,10 +68,12 @@ role_paths.yml:10: role-name[path][/]: Avoid using paths when importing roles. (
 roles/bad-role:1: role-name: Role name bad-role does not match ``^[a-z][a-z0-9_]*$`` pattern.
 roles/bad-role/meta/main.yml:1: meta-no-tags: Use 'galaxy_tags' rather than 'categories'
 roles/bad-role/meta/main.yml:1: schema[meta][/]: $.galaxy_info Additional properties are not allowed ('categories' was unexpected). See https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_reuse_roles.html#using-role-dependencies
+roles/bad_deps/meta/main.yml:13:5: syntax-check[specific][/]: role definitions must contain a role name
 roles/deps/meta/main.yml:13:11: role-name[path][/]: Avoid using paths when importing roles. (sub/one_role)
 roles/deps/meta/main.yml:14:5: role-name[path][/]: Avoid using paths when importing roles. (sub/two_role)
 roles/meta_named:1: role-name: Role name Bad_Name does not match ``^[a-z][a-z0-9_]*$`` pattern.
 roles/meta_named/meta/main.yml:1: schema[meta][/]: $.galaxy_info.role_name 'Bad_Name' does not match '^[a-z][a-z0-9_]+$'. See https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_reuse_roles.html#using-role-dependencies
+roles/static_import/tasks/setup.yml:3:3: syntax-check[specific][/]: 'delegate_to' is not a valid attribute for a IncludeRole
 roles/web/defaults/main.yml:1: schema[vars][/]: $ 'port' does not match any of the regexes: '^(?!(False|None|True|and|any_errors_fatal|as|assert|async|await|become|become_exe|become_flags|become_method|become_user|break|check_mode|class|collections|connection|continue|debugger|def|del|diff|elif|else|environment|except|fact_path|finally|for|force_handlers|from|gather_facts|gather_subset|gather_timeout|global|handlers|hosts|if|ignore_errors|ignore_unreachable|import|in|is|lambda|max_fail_percentage|module_defaults|name|no_log|nonlocal|not|or|order|pass|port|post_tasks|pre_tasks|raise|remote_user|return|roles|run_once|serial|strategy|tags|tasks|throttle|timeout|try|validate_argspec|vars|vars_files|vars_prompt|while|with|yield)$)[a-zA-Z_][\\w]*$'. See https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_variables.html
 roles/web/defaults/main.yml:4:1: var-naming[no-reserved]: Variables names must not be Ansible reserved names. (port) (vars: port)
 roles/web/defaults/main.yml:5:1: var-naming[no-role-prefix]: Variables names from within roles should use web_ as a prefix. (vars: other_var)

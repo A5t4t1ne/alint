@@ -7,7 +7,9 @@
 //! arguments one by one, a `key=value` string's values included — and
 //! every value of a vars file. `when`, `changed_when`, `failed_when` and
 //! `until` hold a bare expression, which is checked as the `{{ }}` it is
-//! implicitly.
+//! implicitly. One written as a template anyway (`failed_when: "{{ x }}"`)
+//! is reported too, as upstream does, with a message saying to drop the
+//! `{{ }}` — except in `when`, where that is no-jinja-when's finding.
 //!
 //! One divergence: upstream means to check those bare expressions in
 //! tasks files and playbooks, but compares the file kind against `"task"`
@@ -70,7 +72,12 @@ impl Rule for JinjaSpacingRule {
             }
             if IMPLICIT_TEMPLATE_KEYWORDS.contains(&name) {
                 if let Some(text) = value.as_str() {
-                    check(value, text, true, ctx);
+                    // A `when` written as a template is no-jinja-when's.
+                    if name != "when" && text.contains("{{") && text.contains("}}") {
+                        templated_condition(name, value, text, ctx);
+                    } else {
+                        check(value, text, true, ctx);
+                    }
                     continue;
                 }
             }
@@ -135,6 +142,29 @@ fn check(node: &Node, text: &str, implicit: bool, ctx: &mut Ctx) {
     ctx.report("jinja[spacing]", node.span, message);
 }
 
+/// `failed_when: "{{ rc != 0 }}"`: a bare condition written as a
+/// template. Upstream reports it as a spacing finding whose suggestion
+/// drops the outer `{{ }}`; no-jinja-when, which would say so plainly,
+/// only looks at `when`. The suggestion here is the condition without
+/// its markers, when that is clear: the whole value one `{{ }}`.
+fn templated_condition(name: &str, node: &Node, text: &str, ctx: &mut Ctx) {
+    let reason = format!("`{name}` is already a raw Jinja2 expression, drop the `{{{{ }}}}`");
+    let inner = text
+        .trim()
+        .strip_prefix("{{")
+        .and_then(|rest| rest.strip_suffix("}}"))
+        .map(str::trim)
+        .filter(|inner| !inner.contains("{{") && !inner.contains("}}") && !inner.is_empty());
+    let bare = inner.map(|inner| reformat(inner, true).unwrap_or_else(|| inner.to_string()));
+    let message = match bare {
+        Some(bare) if text.len() + bare.len() <= 120 && !text.contains('\n') => {
+            format!("{reason}: {text} -> {bare}")
+        }
+        _ => reason,
+    };
+    ctx.report("jinja[spacing]", node.span, message);
+}
+
 /// Every string value under `node` — mapping keys are names, not
 /// templates, and upstream does not look at them either.
 fn walk_values(node: &Node, f: &mut impl FnMut(&Node, &str)) {
@@ -156,6 +186,25 @@ mod tests {
         assert!(has_rule(&bad, "jinja[spacing]"));
         let ok = lint_tasks("- name: T\n  ansible.builtin.debug:\n    msg: '{{ msg }}'\n");
         assert!(!has_rule(&ok, "jinja[spacing]"));
+    }
+
+    /// `failed_when`, `changed_when` and `until` written as templates are
+    /// reported, as upstream does; `when` is left to no-jinja-when.
+    #[test]
+    fn conditions_written_as_templates_are_flagged() {
+        let task = |cond: &str| {
+            lint_tasks(&format!(
+                "- name: T\n  ansible.builtin.command: 'true'\n  register: out\n  {cond}\n"
+            ))
+            .into_iter()
+            .filter(|(id, _)| id == "jinja[spacing]")
+            .count()
+        };
+        assert_eq!(task("failed_when: \"{{ out.rc != 0 }}\""), 1);
+        assert_eq!(task("changed_when: \"{{ out.rc }} != 0\""), 1);
+        assert_eq!(task("until: \"{{out is succeeded}}\""), 1);
+        assert_eq!(task("failed_when: out.rc != 0"), 0);
+        assert_eq!(task("when: \"{{ out.rc != 0 }}\""), 0);
     }
 
     /// Each `key=value` value is its own template, as upstream sees it.

@@ -351,6 +351,7 @@ so neither `--extra` nor the language server turns them on; only
 | Under `--extra` | |
 |---|---|
 | `keyword` | play/task keywords against their declared types (`no_log: asdf`) |
+| `role-not-found` | roles in `roles:`, `dependencies`, `import_role` and `include_role` that Ansible would not find — what upstream's `syntax-check` reports as `The role 'x' was not found` (see the rule table) |
 | `fqcn[action]` | unqualified modules nothing installed answers to (`mymod:` → `namespace.collection.mymod`); upstream, and alint by default, report only names that resolve |
 | `command-instead-of-module` | nine more commands upstream's table omits — `firewall-cmd`, `apt`, `dnf`, `pip`, `iptables`, … |
 | `no-free-form` | the value form too (`debug: hello`), not just argument lists |
@@ -488,11 +489,12 @@ LSP settings, so there is nothing to configure client-side; saving
 | `var-naming` | `pattern`, `non-ascii`, `non-string`, `no-keyword` (Python keywords), `no-reserved` (play/task keywords and Jinja globals), `read-only` (inventory/loop/play context), `no-role-prefix` — vars files, play/task vars, `roles:` entries, `set_fact`, `register` |
 | `args` | `unknown`, `choice`, `type`, `missing`, `mutex` — checked against the installed module's documentation, `key=value` and `args:` arguments included |
 | `keyword` | **opt-in** — `type`: play/task keywords (`no_log`, `check_mode`, `retries`…) against their declared types |
+| `role-not-found` | **opt-in** (`--extra`) — a role Ansible would not find: looked for in installed collections (fully qualified names, or short ones under `collections:`), in `roles/<name>` and `<name>` beside the file and above it, and on the roles path (`ANSIBLE_ROLES_PATH`, `roles_path` in `ansible.cfg`, Ansible's default, the project's `roles/` and `.ansible/roles/`). A role named in a `requirements.yml` beside or above the file (or the project's), in `mock_roles`, or templated counts as found |
 | `galaxy` | `tags`, `tags-format`, `tags-length`, `tags-count`, `no-changelog`, `version-missing`, `no-runtime`, `no-repository`, `no-license`, `invalid-dependency-version` — a collection's `galaxy.yml` |
 | `meta-no-tags` | a role's `galaxy_info.galaxy_tags` (and `categories`, reported in itself) must be a list of lowercase alphanumeric strings |
 | `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
 | `only-builtins` | **opt-in**, as upstream (`enable_list` only, not `--extra`) — restrict actions to `ansible.builtin`/`ansible.legacy` |
-| `syntax-check` | `specific`, `malformed`, `unknown-module`, `no-file`, `empty-playbook` — the errors Ansible raises loading a playbook (or a role's `tasks`/`handlers`/`meta` main file) that can be decided without running it: a playbook that is not a list of plays, keys no play/block/role metadata has, invalid variable names, task lists that are not lists, removed plugins (with the routing table's own message), actions nothing installed provides, conflicting actions, bad `include_tasks`/`import_tasks` options. Only the first error per file, as Ansible stops there. Not covered: roles that are not installed |
+| `syntax-check` | `specific`, `malformed`, `unknown-module`, `no-file`, `empty-playbook` — the errors Ansible raises loading a playbook (or a role's `tasks`/`handlers`/`meta` main file, or a tasks file either of them pulls in with `import_tasks`; under `--extra`, any tasks file) that can be decided without running it: a playbook that is not a list of plays, keys no play/block/role metadata has, role entries and dependencies that name no role, invalid variable names, task lists that are not lists, removed plugins (with the routing table's own message), actions nothing installed provides, conflicting actions, bad `include_tasks`/`import_tasks` options. Only the first error per file, as Ansible stops there. Roles that are not installed are `role-not-found`'s, under `--extra` |
 | `role-name` | a role directory's name (or its `galaxy_info.role_name`, less an `ansible-role-` prefix) must be `^[a-z][a-z0-9_]*$` — checked for the role of every file a directory walk finds, as upstream; `path` — a role referenced by path in `roles:`, `dependencies:` or `include_role`/`import_role` |
 | `schema` | `playbook`, `tasks`, `vars`, `meta`, `meta-runtime`, `galaxy`, `requirements`, `role-arg-spec`, `play-argspec`, `inventory`, `changelog`, `execution-environment`, `ansible-lint-config`, `ansible-navigator-config`, `rulebook` — validated against the installed ansible-lint's JSON schemas (see [`schema`](#schema)); plus `moves` (`with_flattened`/`with_filetree`/`with_cartesian`) and `become_method` naming no installed become plugin |
 
@@ -803,7 +805,8 @@ four guards.
 - Rules that require executing Python at lint time are out of scope:
   `syntax-check` runs ansible-core, so alint reports the part of it that
   can be decided statically (see the rule table) and not, for example, a
-  role that is not installed. Where upstream's first error is one alint
+  role that is not installed (`role-not-found` looks for those under
+  `--extra`, as Ansible would, without running it). Where upstream's first error is one alint
   cannot see, alint may report a later one in the same playbook.
   `schema` *is* implemented: it
   reads upstream's JSON schemas as data (see [`schema`](#schema)), and

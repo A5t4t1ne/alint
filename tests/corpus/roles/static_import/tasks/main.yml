@@ -1,0 +1,7 @@
+---
+# syntax-check reaches a tasks file the role imports statically, but not
+# one it includes at run time.
+- name: Import the setup
+  ansible.builtin.import_tasks: setup.yml
+- name: Include the rest
+  ansible.builtin.include_tasks: dynamic.yml

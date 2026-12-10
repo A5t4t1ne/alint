@@ -2,8 +2,9 @@
 //! --syntax-check` that can be decided without running Ansible.
 //!
 //! Upstream runs ansible-core over every playbook (and role) and reports
-//! the first error it raises. Some of those need Ansible itself (a role
-//! that is not installed, an inventory), and alint does not run it. Many
+//! the first error it raises. Some of those need Ansible itself (an
+//! inventory), and alint does not run it; a role that is not installed is
+//! [`super::role_not_found`]'s, under `--extra`. Many
 //! are plain structure, though, and common in real playbooks:
 //!
 //! - a playbook that is not a list of plays;
@@ -16,12 +17,17 @@
 //!   (`[unknown-module]` — decided the way Ansible's plugin loader
 //!   decides it, see [`crate::ansible::collections`], with the play's
 //!   `collections:` and the `library/` beside the playbook or role);
-//! - the `include` action, removed from ansible-core.
+//! - the `include` action, removed from ansible-core;
+//! - a role entry naming no role, in a play's `roles:` or a role's
+//!   `dependencies` (`- my_role:` is a mapping, not a name).
 //!
 //! Like Ansible, only the first error is reported, with Ansible's message
 //! as upstream shows it. A playbook is checked whole; a role's
 //! `tasks/main.yml` and `handlers/main.yml` are checked as Ansible loads
-//! them when it checks the role.
+//! them when it checks the role, and so is any tasks file a playbook or a
+//! role pulls in with `import_tasks`, which Ansible loads with it. A file
+//! only reached by `include_tasks` is loaded at run time, so upstream
+//! never checks it; under `--extra` alint checks every tasks file.
 
 use crate::ansible::collections::Collections;
 use crate::ansible::keywords::TASK_KEYWORDS;
@@ -216,7 +222,8 @@ pub(crate) fn first_error(file: &LintFile) -> Option<SyntaxError> {
     match file.kind {
         FileKind::Playbook => Checker::new(file, "", Vec::new()).playbook(root),
         FileKind::Meta if is_role_meta(file.rel_path) => {
-            root.as_map()?.iter().find_map(|(key, _)| {
+            let entries = root.as_map()?;
+            if let Some(found) = entries.iter().find_map(|(key, _)| {
                 let name = key.as_str()?;
                 (!ROLE_METADATA_ATTRIBUTES.contains(&name)).then(|| {
                     specific(
@@ -224,22 +231,86 @@ pub(crate) fn first_error(file: &LintFile) -> Option<SyntaxError> {
                         format!("'{name}' is not a valid attribute for a RoleMetadata"),
                     )
                 })
-            })
+            }) {
+                return Some(found);
+            }
+            role_dependencies(root.get("dependencies")?)
         }
-        FileKind::Tasks | FileKind::Handlers if is_role_main(file.rel_path) => {
-            // The role's own `collections:` count for its tasks.
-            let collections = file
-                .workspace
-                .read("../meta/main.yml")
-                .and_then(|text| parse_str(&text).ok())
-                .and_then(|parsed| parsed.docs.into_iter().next())
-                .map(|meta| string_list(meta.get("collections")))
-                .unwrap_or_default();
-            let checker = Checker::new(file, "../", collections);
+        // A role's main tasks and handlers, which upstream loads when it
+        // checks the role, and any tasks file Ansible loads statically
+        // from a playbook or a role (`import_tasks`). Under `--extra`,
+        // every tasks file: Ansible refuses the same things in a file it
+        // includes at run time, only later.
+        FileKind::Tasks | FileKind::Handlers
+            if is_role_main(file.rel_path) || file.statically_imported || file.extra_checks =>
+        {
+            let checker = match role_up(file.rel_path) {
+                Some(up) => {
+                    // The role's own `collections:` count for its tasks.
+                    let collections = file
+                        .workspace
+                        .read(&format!("{up}meta/main.yml"))
+                        .and_then(|text| parse_str(&text).ok())
+                        .and_then(|parsed| parsed.docs.into_iter().next())
+                        .map(|meta| string_list(meta.get("collections")))
+                        .unwrap_or_default();
+                    Checker::new(file, up, collections)
+                }
+                // Outside a role, which play's `collections:` and which
+                // playbook's `library/` apply depends on who imports the
+                // file: no `unknown-module` rather than a guess.
+                None => Checker {
+                    resolver: None,
+                    ..Checker::new(file, "", Vec::new())
+                },
+            };
             root.as_seq()?.iter().find_map(|task| checker.task(task))
         }
         _ => None,
     }
+}
+
+/// A role's `dependencies`, as `RoleMetadata` loads them.
+fn role_dependencies(deps: &Node) -> Option<SyntaxError> {
+    match &deps.value {
+        Value::Seq(entries) => entries.iter().find_map(|entry| {
+            // An entry naming only its `src` gets its name from it.
+            let named_by_src = entry.as_map().is_some()
+                && !entry.has("role")
+                && !entry.has("name")
+                && entry.has("src");
+            (!named_by_src).then(|| invalid_role_definition(entry))?
+        }),
+        Value::Null => None,
+        _ => Some(specific(
+            deps.span,
+            "Expected role dependencies to be a list.".to_string(),
+        )),
+    }
+}
+
+/// `RoleDefinition._load_role_name`: a role entry is a name, or a mapping
+/// whose `role` (else `name`) is a non-empty string.
+fn invalid_role_definition(entry: &Node) -> Option<SyntaxError> {
+    entry.as_map()?;
+    let name = entry.get("role").or_else(|| entry.get("name"));
+    let named = name.and_then(Node::as_str).is_some_and(|n| !n.is_empty());
+    (!named).then(|| {
+        specific(
+            entry.span,
+            "role definitions must contain a role name".to_string(),
+        )
+    })
+}
+
+/// How far up a file in a role's `tasks/` or `handlers/` is from the role
+/// directory (`roles/<role>/tasks/x.yml` -> `../`), where its `library/`
+/// and `meta/` are; `None` outside a role, or deeper than one level.
+fn role_up(rel_path: &str) -> Option<&'static str> {
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    let n = parts.len();
+    (n >= 4 && parts[n - 4] == "roles" && matches!(parts[n - 2], "tasks" | "handlers"))
+        .then_some("../")
 }
 
 fn empty_playbook(span: Span) -> SyntaxError {
@@ -388,6 +459,13 @@ impl<'a> Checker<'a> {
             if let Some(found) = play
                 .entry("vars")
                 .and_then(|(k, v)| check_vars("Play", k, v))
+            {
+                return Some(found);
+            }
+            if let Some(found) = play
+                .get("roles")
+                .and_then(Node::as_seq)
+                .and_then(|roles| roles.iter().find_map(invalid_role_definition))
             {
                 return Some(found);
             }
@@ -885,12 +963,54 @@ mod tests {
             found(&task("      when: x\n")),
             one("syntax-check[specific]", 5)
         );
-        // A tasks file is checked only as a role's main tasks file.
+        // A tasks file is checked only as a role's main tasks file (or
+        // one imported statically, which discovery decides)...
         assert!(found_in("tasks/other.yml", "- include: x.yml\n").is_empty());
         assert_eq!(
             found_in("roles/r/tasks/main.yml", "- include: x.yml\n"),
             one("syntax-check[specific]", 1)
         );
+        // ...or any of them under `--extra`.
+        let mut extra = default_config();
+        extra.extra_checks = true;
+        let delegated =
+            "- name: T\n  ansible.builtin.include_role:\n    name: r\n  delegate_to: x\n";
+        assert_eq!(
+            lint_with_config("tasks/other.yml", delegated, &extra)
+                .into_iter()
+                .filter(|(id, _)| id.starts_with("syntax-check"))
+                .collect::<Vec<_>>(),
+            one("syntax-check[specific]", 4)
+        );
+    }
+
+    #[test]
+    fn role_definitions_must_name_a_role() {
+        let meta = |deps: &str| found_in("roles/r/meta/main.yml", &format!("---\n{deps}"));
+        for deps in [
+            "dependencies:\n  - web:\n",
+            "dependencies:\n  - role: 5\n",
+            "dependencies:\n  - name: ''\n",
+            "dependencies:\n  - version: '1.0'\n",
+        ] {
+            assert_eq!(meta(deps), one("syntax-check[specific]", 3), "{deps}");
+        }
+        assert_eq!(
+            meta("dependencies: web\n"),
+            one("syntax-check[specific]", 2)
+        );
+        for deps in [
+            "dependencies:\n  - web\n  - name: web\n  - role: web\n    vars:\n      a: 1\n",
+            // Its name comes from its source.
+            "dependencies:\n  - src: git+https://example.com/web.git\n",
+            "dependencies: []\n",
+            "dependencies:\n",
+        ] {
+            assert!(meta(deps).is_empty(), "{deps}");
+        }
+        let play = |roles: &str| found(&format!("---\n- name: P\n  hosts: all\n  roles:\n{roles}"));
+        assert_eq!(play("    - foo: bar\n"), one("syntax-check[specific]", 5));
+        assert!(play("    - web\n    - role: web\n      when: x\n").is_empty());
     }
 
     #[test]

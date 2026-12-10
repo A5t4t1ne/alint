@@ -29,6 +29,7 @@ mod misc;
 mod name;
 mod permissions;
 pub(crate) mod role_name;
+mod role_not_found;
 mod schema;
 mod syntax_check;
 mod vars;
@@ -259,6 +260,7 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &meta_no_tags::MetaNoTagsRule,
     &schema::SchemaRule,
     &role_name::RoleNameRule,
+    &role_not_found::RoleNotFoundRule,
 ];
 
 /// Rules active under the given profile/enable_list selection, plus the

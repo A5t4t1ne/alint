@@ -145,6 +145,7 @@ fn lint_candidate(
                 rules,
                 workspace,
                 candidate.kind_hint,
+                candidate.static_import,
             );
             // lint_source built its own Arc per call; unify to one.
             for violation in &mut violations {
@@ -281,7 +282,7 @@ pub fn lint_source_in(
     rules: &[&'static dyn Rule],
     workspace: Workspace<'_>,
 ) -> Vec<Violation> {
-    lint_source_as(rel_path, content, config, rules, workspace, None)
+    lint_source_as(rel_path, content, config, rules, workspace, None, false)
 }
 
 /// [`lint_source_in`] for a file whose kind is already known from how it
@@ -294,6 +295,7 @@ fn lint_source_as(
     rules: &[&'static dyn Rule],
     workspace: Workspace<'_>,
     kind_hint: Option<FileKind>,
+    statically_imported: bool,
 ) -> Vec<Violation> {
     // ansible-lint takes a `.j2` file or anything under `templates/` for
     // a template before it ever tries to parse it, and every rule —
@@ -360,6 +362,7 @@ fn lint_source_as(
                 extra_checks: config.extra_checks,
                 documents: docs.len(),
                 parse_failed,
+                statically_imported,
                 collections: config.collections.as_deref(),
             };
             // `tags: [skip_ansible_lint]` opts a play or task out of
@@ -400,6 +403,7 @@ fn lint_source_as(
         extra_checks: config.extra_checks,
         documents: docs.len(),
         parse_failed,
+        statically_imported,
         collections: config.collections.as_deref(),
     };
 

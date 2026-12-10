@@ -1,0 +1,6 @@
+---
+# Included by main.yml at run time: upstream's syntax check never loads it.
+- name: Delegated role include
+  ansible.builtin.include_role:
+    name: web
+  delegate_to: localhost

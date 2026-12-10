@@ -1,0 +1,6 @@
+---
+# Imported by main.yml: Ansible loads it with the role.
+- name: Delegated role include
+  ansible.builtin.include_role:
+    name: web
+  delegate_to: localhost

@@ -42,6 +42,11 @@ pub struct Candidate {
     /// Upstream checks the role directories of exactly these files
     /// (`role-name`).
     pub walked: bool,
+    /// Whether Ansible loads it statically: the target of an
+    /// `import_tasks` in a playbook, in a role's `tasks/main.yml` or
+    /// `handlers/main.yml`, or in a file loaded that way in turn. Such a
+    /// file is part of what upstream's syntax check loads.
+    pub static_import: bool,
 }
 
 /// Expand CLI paths into the list of files to lint. `excludes` are
@@ -84,6 +89,7 @@ pub fn discover_in(
         traced: HashSet::new(),
         role_dirs: HashMap::new(),
         roles_followed: HashSet::new(),
+        imports: Vec::new(),
         extended,
     };
     for path in &explicit_files {
@@ -115,9 +121,11 @@ pub fn discover_in(
     for path in &walked_files {
         tracer.traced.insert((display_path(path), None));
     }
-    for (_, found) in read {
-        tracer.follow_all(found);
+    for (path, found) in read {
+        tracer.follow_all(path, found);
     }
+    let imports = std::mem::take(&mut tracer.imports);
+    mark_static_imports(&mut collector, &imports);
 
     let mut out = collector.out;
     out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
@@ -274,6 +282,7 @@ impl Collector {
             rel_path: rel,
             kind_hint,
             walked: false,
+            static_import: false,
         });
         true
     }
@@ -478,7 +487,56 @@ struct Tracer<'c> {
     role_dirs: HashMap<(PathBuf, String), Option<PathBuf>>,
     /// Role directories already followed.
     roles_followed: HashSet<PathBuf>,
+    /// Every `import_tasks` followed, for [`mark_static_imports`].
+    imports: Vec<Import>,
     extended: bool,
+}
+
+/// One `import_tasks` reference, between real (symlink-resolved) paths.
+struct Import {
+    from: PathBuf,
+    to: PathBuf,
+    from_root: bool,
+}
+
+/// Set [`Candidate::static_import`] on what the `import_tasks` chains
+/// starting in playbooks and role main files reach.
+fn mark_static_imports(collector: &mut Collector, imports: &[Import]) {
+    let mut reached: HashSet<&Path> = imports
+        .iter()
+        .filter(|import| import.from_root)
+        .map(|import| import.to.as_path())
+        .collect();
+    loop {
+        let before = reached.len();
+        for import in imports {
+            if reached.contains(import.from.as_path()) {
+                reached.insert(&import.to);
+            }
+        }
+        if reached.len() == before {
+            break;
+        }
+    }
+    for path in reached {
+        if let Some(&index) = collector.seen.get(path) {
+            collector.out[index].static_import = true;
+        }
+    }
+}
+
+fn real_path(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `roles/<name>/tasks/main.yml` or `.../handlers/main.yml`.
+fn is_role_main(rel_path: &str) -> bool {
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    let n = parts.len();
+    n >= 4
+        && parts[n - 4] == "roles"
+        && matches!(parts[n - 2], "tasks" | "handlers")
+        && matches!(parts[n - 1], "main.yml" | "main.yaml")
 }
 
 /// One reference found in a file: what to follow, from where, and as
@@ -488,6 +546,11 @@ enum Reference {
         dir: PathBuf,
         target: String,
         hint: Option<FileKind>,
+        /// An `import_tasks`, which Ansible follows while loading.
+        import: bool,
+        /// Whether the referencing file is one Ansible always loads
+        /// whole: a playbook, or a role's main tasks or handlers.
+        from_root: bool,
     },
     Role {
         dir: PathBuf,
@@ -508,12 +571,12 @@ fn references(path: &Path, hint: Option<FileKind>, extended: bool) -> Vec<Refere
     };
     let rel = display_path(path);
     let dir = path.parent().unwrap_or_else(|| Path::new(""));
-    let reader = ReferenceReader {
+    let mut reader = ReferenceReader {
         dir,
         extended,
+        from_root: false,
         found: &mut found,
     };
-    let mut reader = reader;
 
     for root in &parsed.docs {
         let kind = hint.unwrap_or_else(|| {
@@ -531,6 +594,7 @@ fn references(path: &Path, hint: Option<FileKind>, extended: bool) -> Vec<Refere
         if !traced_kinds.contains(&kind) {
             continue;
         }
+        reader.from_root = kind == FileKind::Playbook || is_role_main(&rel);
         // A playbook's entries are plays and a tasks file's are tasks,
         // but upstream reads both the same way: each entry's keys,
         // looked up in one table.
@@ -553,15 +617,28 @@ fn references(path: &Path, hint: Option<FileKind>, extended: bool) -> Vec<Refere
 struct ReferenceReader<'a> {
     dir: &'a Path,
     extended: bool,
+    /// See [`Reference::File::from_root`].
+    from_root: bool,
     found: &'a mut Vec<Reference>,
 }
 
 impl ReferenceReader<'_> {
     fn file(&mut self, target: &str, hint: Option<FileKind>) {
+        self.reference(target, hint, false);
+    }
+
+    /// A reference by an include action, `action` being its name.
+    fn include(&mut self, action: &str, target: &str, hint: Option<FileKind>) {
+        self.reference(target, hint, action.ends_with("import_tasks"));
+    }
+
+    fn reference(&mut self, target: &str, hint: Option<FileKind>, import: bool) {
         self.found.push(Reference::File {
             dir: self.dir.to_path_buf(),
             target: target.to_string(),
             hint,
+            import,
+            from_root: self.from_root,
         });
     }
 
@@ -616,7 +693,7 @@ impl ReferenceReader<'_> {
                     parent
                 };
                 if let Some(target) = include_target(value) {
-                    self.file(target, Some(reached));
+                    self.include(key, target, Some(reached));
                 }
             }
             _ => {}
@@ -640,7 +717,7 @@ impl ReferenceReader<'_> {
                     } else {
                         hint
                     };
-                    self.file(target, hint);
+                    self.include(action, target, hint);
                 }
                 return;
             }
@@ -682,13 +759,29 @@ impl Tracer<'_> {
             return;
         }
         let found = references(path, hint, self.extended);
-        self.follow_all(found);
+        self.follow_all(path, found);
     }
 
-    fn follow_all(&mut self, found: Vec<Reference>) {
+    /// Follow the references found in the file at `from`.
+    fn follow_all(&mut self, from: &Path, found: Vec<Reference>) {
         for reference in found {
             match reference {
-                Reference::File { dir, target, hint } => self.follow(&dir, &target, hint),
+                Reference::File {
+                    dir,
+                    target,
+                    hint,
+                    import,
+                    from_root,
+                } => {
+                    let reached = self.follow(&dir, &target, hint);
+                    if let (true, Some(to)) = (import, reached) {
+                        self.imports.push(Import {
+                            from: real_path(from),
+                            to: real_path(&to),
+                            from_root,
+                        });
+                    }
+                }
                 Reference::Role { dir, name } => self.role(&name, &dir),
             }
         }
@@ -741,21 +834,20 @@ impl Tracer<'_> {
 
     /// Resolve `target` the way upstream does — relative to `dir`, then
     /// `dir/tasks`, then each parent directory in turn — and, if found,
-    /// add it and trace it.
-    fn follow(&mut self, dir: &Path, target: &str, hint: Option<FileKind>) {
+    /// add it and trace it. Returns where it was found.
+    fn follow(&mut self, dir: &Path, target: &str, hint: Option<FileKind>) -> Option<PathBuf> {
         if is_templated(target) || target.contains('$') {
-            return;
+            return None;
         }
-        let Some(path) = resolve_include(dir, target) else {
-            return;
-        };
+        let path = resolve_include(dir, target)?;
         // An excluded file is not traced either: whatever it references
         // is reached through a file the config asked to stay out of.
         if self.collector.excludes.matches(&path) {
-            return;
+            return None;
         }
         self.collector.push(path.clone(), false, hint);
         self.trace(&path, hint);
+        Some(path)
     }
 }
 
@@ -780,7 +872,7 @@ fn resolve_include(dir: &Path, target: &str) -> Option<PathBuf> {
 /// shared/x.yml` is `shared/x.yml`. Without this the same file reached
 /// two ways would be linted twice, under two names. Lexical on purpose —
 /// resolving symlinks would change which path findings are reported at.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -1121,6 +1213,47 @@ mod tests {
         assert_eq!(
             project.discover_rel_paths_extended("site.yml"),
             vec!["extra.yml", "roles/common/tasks/main.yml", "site.yml"]
+        );
+    }
+
+    /// Only `import_tasks` chains starting in a playbook or a role's main
+    /// file are loaded with it; an `include_tasks` breaks the chain.
+    #[test]
+    fn static_imports_are_marked() {
+        let project = Project::new("static-imports");
+        project
+            .write(
+                "site.yml",
+                "---\n- hosts: all\n  tasks:\n    - import_tasks: tasks/a.yml\n",
+            )
+            .write(
+                "tasks/a.yml",
+                "---\n- import_tasks: b.yml\n- include_tasks: c.yml\n",
+            )
+            .write("tasks/b.yml", "---\n- debug: msg=b\n")
+            .write("tasks/c.yml", "---\n- import_tasks: d.yml\n")
+            .write("tasks/d.yml", "---\n- debug: msg=d\n")
+            .write(
+                "roles/r/tasks/main.yml",
+                "---\n- import_tasks: setup.yml\n- include_tasks: dyn.yml\n",
+            )
+            .write("roles/r/tasks/setup.yml", "---\n- debug: msg=s\n")
+            .write("roles/r/tasks/dyn.yml", "---\n- debug: msg=y\n");
+        let prefix = format!("{}/", display_path(&project.dir));
+        let mut marked: Vec<String> = discover(std::slice::from_ref(&project.dir), &[], false)
+            .into_iter()
+            .filter(|c| c.static_import)
+            .map(|c| {
+                c.rel_path
+                    .strip_prefix(&prefix)
+                    .unwrap_or(&c.rel_path)
+                    .to_string()
+            })
+            .collect();
+        marked.sort();
+        assert_eq!(
+            marked,
+            vec!["roles/r/tasks/setup.yml", "tasks/a.yml", "tasks/b.yml"]
         );
     }
 

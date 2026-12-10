@@ -1,0 +1,7 @@
+---
+# syntax-check reaches a tasks file a playbook imports statically.
+- name: Static import
+  hosts: all
+  tasks:
+    - name: Import tasks
+      ansible.builtin.import_tasks: ../includes/static_setup.yml
