@@ -28,6 +28,14 @@ fn run(args: Args) -> Result<ExitCode, String> {
         list_rules();
         return Ok(ExitCode::SUCCESS);
     }
+    if args.ansible_lint_version.as_deref() == Some("list") {
+        let selected = alint::upstream::select(
+            None,
+            alint::ansible::collections::installed_ansible_lint_version,
+        );
+        print!("{}", alint::upstream::describe(&selected));
+        return Ok(ExitCode::SUCCESS);
+    }
 
     // Serve LSP before anything else touches stdout: from here on that
     // stream carries protocol frames, and a stray byte would desynchronize

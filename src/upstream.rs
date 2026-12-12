@@ -85,6 +85,62 @@ impl Upstream {
             Upstream::Latest => "latest",
         }
     }
+
+    /// Every behaviour, oldest first.
+    pub const ALL: [Upstream; 2] = [Upstream::V6, Upstream::Latest];
+
+    /// The release whose findings alint's test corpus checks this
+    /// behaviour against.
+    pub fn tested_against(self) -> &'static str {
+        match self {
+            Upstream::V6 => "6.22.2",
+            Upstream::Latest => "26.11.0",
+        }
+    }
+
+    /// The releases matched this way.
+    pub fn stands_for(self) -> &'static str {
+        match self {
+            Upstream::V6 => "any release before 24.x (6.x, 5.x)",
+            Upstream::Latest => "24.x and later",
+        }
+    }
+}
+
+/// Releases compared on the test corpus but not reproduced: they are
+/// matched as the latest, from which each differs in a few findings.
+pub const MATCHED_AS_LATEST: &[&str] = &["24.12.2", "25.12.2"];
+
+/// What `--ansible-lint-version list` prints: the releases alint can
+/// match, and which one this machine selects and why.
+pub fn describe(selected: &Result<(Upstream, Source), String>) -> String {
+    let mut out = String::from("ansible-lint releases alint can match:\n\n");
+    for upstream in Upstream::ALL {
+        out.push_str(&format!(
+            "  {:<8} tested against {:<9} used for {}\n",
+            upstream.label(),
+            upstream.tested_against(),
+            upstream.stands_for()
+        ));
+    }
+    out.push_str(&format!(
+        "\nAlso compared, and matched as latest although they differ in a few findings: {}\n",
+        MATCHED_AS_LATEST.join(", ")
+    ));
+    let here = match selected {
+        Ok((upstream, source)) => {
+            let why = match source {
+                Source::Flag => "from --ansible-lint-version".to_string(),
+                Source::Environment => format!("from {ENV_VAR}"),
+                Source::Installed(version) => format!("from the installed ansible-lint {version}"),
+                Source::Default => "no ansible-lint found installed".to_string(),
+            };
+            format!("{} ({why})", upstream.label())
+        }
+        Err(e) => e.clone(),
+    };
+    out.push_str(&format!("\nSelected here: {here}\n"));
+    out
 }
 
 /// Pick the release to match: the flag, the environment, the installed
@@ -185,6 +241,18 @@ mod tests {
             None
         );
         assert_eq!(version_from_metadata_dir("ansible_lint-x.dist-info"), None);
+    }
+
+    #[test]
+    fn the_list_names_each_behaviour_and_the_selection() {
+        let text = describe(&Ok((Upstream::V6, Source::Installed("6.22.2".to_string()))));
+        assert!(text.contains("tested against 6.22.2"), "{text}");
+        assert!(text.contains("tested against 26.11.0"), "{text}");
+        assert!(text.contains("24.12.2, 25.12.2"), "{text}");
+        assert!(
+            text.contains("Selected here: 6.22 (from the installed ansible-lint 6.22.2)"),
+            "{text}"
+        );
     }
 
     #[test]
