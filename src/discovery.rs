@@ -303,8 +303,17 @@ impl Collector {
         {
             return found;
         }
+        // Outside a git checkout the `ignore` crate reads no `.gitignore`
+        // at all, where ansible-lint reads the one in every directory it
+        // walks, git or not — which is what keeps it out of a virtualenv,
+        // whose own `.gitignore` says `*`. So there they are read too, but
+        // only below the walk, as upstream reads them: one in a directory
+        // above it is no business of the project's.
+        let in_git = absolute.ancestors().any(|dir| dir.join(".git").exists());
         self.walked_dirs.insert(absolute);
         let walker = WalkBuilder::new(dir)
+            .require_git(in_git)
+            .parents(in_git)
             .follow_links(false)
             // The `ignore` crate's own default treats every dotfile and
             // dotdir as hidden and skips it outright — which drops
@@ -317,7 +326,10 @@ impl Collector {
             // instead — including the one entry on it that matters most
             // to get right: `.git` itself, which must never be walked.
             .hidden(false)
-            .filter_entry(|entry| !is_always_excluded(entry.file_name()))
+            .filter_entry(|entry| {
+                !is_always_excluded(entry.file_name())
+                    && !(entry.depth() > 0 && is_virtualenv(entry))
+            })
             .build();
         for entry in walker.flatten() {
             if !entry.file_type().is_some_and(|t| t.is_file()) {
@@ -355,6 +367,17 @@ const ALWAYS_EXCLUDED: &[&str] = &[
 
 fn is_always_excluded(name: &std::ffi::OsStr) -> bool {
     ALWAYS_EXCLUDED.iter().any(|excluded| name == *excluded)
+}
+
+/// A Python virtualenv, whatever it is called (`venv`, `.venv`, `env`,
+/// …): every one has a `pyvenv.cfg` at its top. Its `site-packages` are
+/// installed software — ansible, collections, pip's own vendored files —
+/// not the project's to lint. ansible-lint lints one that is neither
+/// gitignored nor carries its own `.gitignore` (older Pythons and
+/// `virtualenv` write none), which only buries the project's findings.
+/// A virtualenv named on the command line is still walked.
+fn is_virtualenv(entry: &ignore::DirEntry) -> bool {
+    entry.file_type().is_some_and(|t| t.is_dir()) && entry.path().join("pyvenv.cfg").is_file()
 }
 
 /// Whether a walked file is YAML to lint: a `.yml`/`.yaml` file, or one
@@ -1609,6 +1632,64 @@ mod tests {
         let rels: Vec<String> = candidates.into_iter().map(|c| c.rel_path).collect();
         assert!(!rels.iter().any(|r| r.contains(".git/")), "{rels:?}");
         assert_eq!(rels.len(), 1, "{rels:?}");
+    }
+
+    /// A virtualenv is skipped whatever it is called, by its `pyvenv.cfg`.
+    #[test]
+    fn virtualenvs_are_skipped() {
+        let project = Project::new("virtualenvs");
+        project
+            .write("site.yml", "---\n")
+            .write("venv/pyvenv.cfg", "home = /usr/bin\n")
+            .write(
+                "venv/lib/python3.12/site-packages/x/plugin.yml",
+                "---\nx: 1\n",
+            )
+            .write("tools/env/pyvenv.cfg", "home = /usr/bin\n")
+            .write("tools/env/lib/x.yml", "---\nx: 1\n")
+            // Not a virtualenv: merely called one.
+            .write("venv_notes/x.yml", "---\nx: 1\n");
+        let candidates = discover(std::slice::from_ref(&project.dir), &[], false);
+        let mut rels: Vec<String> = candidates
+            .iter()
+            .map(|c| {
+                c.path
+                    .strip_prefix(&project.dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        rels.sort();
+        assert_eq!(rels, ["site.yml", "venv_notes/x.yml"]);
+        // Named on the command line, it is linted.
+        let named = discover(&[project.dir.join("venv")], &[], false);
+        assert_eq!(named.len(), 1);
+    }
+
+    /// Outside a git checkout `.gitignore` files are read all the same,
+    /// as ansible-lint reads them; the temporary directory is none.
+    #[test]
+    fn gitignore_applies_outside_a_git_checkout() {
+        let project = Project::new("gitignore-no-git");
+        project
+            .write("site.yml", "---\n")
+            .write(".gitignore", "build/\n")
+            .write("build/x.yml", "---\nx: 1\n")
+            .write("cache/.gitignore", "*\n")
+            .write("cache/x.yml", "---\nx: 1\n");
+        let candidates = discover(std::slice::from_ref(&project.dir), &[], false);
+        let rels: Vec<String> = candidates
+            .iter()
+            .map(|c| {
+                c.path
+                    .strip_prefix(&project.dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(rels, ["site.yml"], "{rels:?}");
     }
 
     /// The rest of ansible-lint's own exclude list, all at once: none of
