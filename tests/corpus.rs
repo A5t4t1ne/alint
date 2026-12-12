@@ -8,8 +8,9 @@
 //! machine. How alint compares with ansible-lint on the same corpus is
 //! `scripts/corpus-compare.py`'s job.
 //!
-//! It is linted three ways: as the latest ansible-lint would see it
-//! (`expected.txt`), as ansible-lint 6.x would (`expected-6.22.2.txt`),
+//! It is linted five ways: as the latest ansible-lint would see it
+//! (`expected.txt`), as 25.x and 24.x would (`expected-25.12.2.txt`,
+//! `expected-24.12.2.txt`), as 6.x would (`expected-6.22.2.txt`),
 //! and as 6.x would with the files that fail its syntax check excluded
 //! (`-c .ansible-lint-clean`, `expected-6.22.2-clean.txt`) — 6.x reports
 //! nothing but those failures while one exists anywhere in the project,
@@ -77,6 +78,16 @@ fn findings(upstream: Upstream, config_name: &str) -> String {
 #[test]
 fn the_corpus_produces_the_expected_findings() {
     check(Upstream::Latest, ".ansible-lint", "expected.txt");
+}
+
+#[test]
+fn the_corpus_as_ansible_lint_24_sees_it() {
+    check(Upstream::V24, ".ansible-lint", "expected-24.12.2.txt");
+}
+
+#[test]
+fn the_corpus_as_ansible_lint_25_sees_it() {
+    check(Upstream::V25, ".ansible-lint", "expected-25.12.2.txt");
 }
 
 #[test]

@@ -75,7 +75,7 @@ impl Rule for RoleNotFoundRule {
     }
 
     fn check_document(&self, file: &LintFile, ctx: &mut Ctx) {
-        if file.upstream == Upstream::V6 {
+        if file.upstream < Upstream::V24 {
             return;
         }
         if file.kind != FileKind::Meta || !is_role_meta(file.rel_path) {
@@ -99,7 +99,7 @@ impl Rule for RoleNotFoundRule {
     }
 
     fn check_play(&self, play: &Play, ctx: &mut Ctx) {
-        if ctx.file.upstream == Upstream::V6 {
+        if ctx.file.upstream < Upstream::V24 {
             return;
         }
         let collections = string_list(play.get("collections"));
@@ -112,9 +112,10 @@ impl Rule for RoleNotFoundRule {
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
-        let checked: &[&str] = match ctx.file.upstream {
-            Upstream::V6 => &["include_role"],
-            Upstream::Latest => &["import_role", "include_role"],
+        let checked: &[&str] = if ctx.file.upstream < Upstream::V24 {
+            &["include_role"]
+        } else {
+            &["import_role", "include_role"]
         };
         if !checked.contains(&action.short_module()) {
             return;
@@ -145,7 +146,7 @@ enum Requirements {
 }
 
 /// The first role Ansible would not find among those its syntax check
-/// resolves in this file, and why — what ansible-lint 6.x reports as
+/// resolves in this file, and why — what ansible-lint reports as
 /// `syntax-check[specific]`: a play's `roles:` and `import_role` tasks in
 /// a playbook, `import_role` tasks in a tasks file Ansible loads with a
 /// role or playbook, a role's `dependencies`. `include_role` is resolved

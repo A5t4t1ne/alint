@@ -61,18 +61,19 @@ impl Rule for SyntaxCheckRule {
             ctx.report(error.id, error.span, error.message);
             return;
         }
-        // ansible-lint 6.x's syntax check fails on a role it cannot find,
-        // as Ansible does; alint matching it says so too, where the
-        // latest leaves it to `role-not-found` under `--extra`. Only for
-        // the files the syntax check reaches, and after everything else,
-        // as Ansible resolves roles once the play has loaded.
+        // ansible-lint's syntax check fails on a role it cannot find, as
+        // Ansible does; alint matching 6.x says so too, where later
+        // releases leave it to `role-not-found` under `--extra`.
+        // Only for the files the syntax check reaches, and after
+        // everything else, as Ansible resolves roles once the play has
+        // loaded.
         let reached = match file.kind {
             FileKind::Tasks | FileKind::Handlers => {
                 is_role_main(file.rel_path) || file.statically_imported
             }
             _ => true,
         };
-        if file.upstream == crate::upstream::Upstream::V6 && reached && !file.parse_failed {
+        if file.upstream < crate::upstream::Upstream::V24 && reached && !file.parse_failed {
             if let Some((span, message)) = super::role_not_found::first_missing_role(file) {
                 ctx.report("syntax-check[specific]", span, message);
             }

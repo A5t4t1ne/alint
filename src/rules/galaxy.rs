@@ -79,10 +79,12 @@ impl Rule for GalaxyRule {
         // at, so they anchor at the top of the manifest.
         let manifest = Span::point(root.span.start);
 
-        let v6 = file.upstream == Upstream::V6;
+        // What came with 24.x: `changelogs/changelog.yml` as a changelog,
+        // `eda` as a tag, the tag format, length and count checks, and
+        // `version-incorrect` made the opt-in `galaxy-version-incorrect`.
+        let v6 = file.upstream < Upstream::V24;
         check_dependencies(root, ctx);
 
-        // 6.x did not take `changelogs/changelog.yml` for a changelog.
         let changelogs: Vec<&str> = CHANGELOG_PATHS
             .iter()
             .copied()
@@ -132,7 +134,7 @@ impl Rule for GalaxyRule {
         }
         // Both came with 25.x, when the schema stopped requiring
         // `repository` itself.
-        if v6 {
+        if file.upstream < Upstream::V25 {
             return;
         }
         if !root.has("repository") {

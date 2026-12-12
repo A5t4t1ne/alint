@@ -29,8 +29,11 @@ use crate::rules::{Ctx, Rule};
 pub const SUPPORTED_ANSIBLE: &[&str] = &["2.15.", "2.16.", "2.17.", "2.18.", "2.19."];
 
 /// ansible-lint 6.x's list, which `supported_ansible_also` could not
-/// extend yet: that key came with 24.x.
+/// extend yet: that key came with 24.6.
 const V6_SUPPORTED_ANSIBLE: &[&str] = &["2.14.", "2.15.", "2.16."];
+
+/// ansible-lint 24.x's list; 2.18 and 2.19 joined in 25.x.
+const V24_SUPPORTED_ANSIBLE: &[&str] = &["2.15.", "2.16.", "2.17."];
 
 pub struct MetaRuntimeRule;
 
@@ -67,7 +70,10 @@ impl Rule for MetaRuntimeRule {
 
         let (listed, also): (&[&str], &[String]) = match ctx.file.upstream {
             crate::upstream::Upstream::V6 => (V6_SUPPORTED_ANSIBLE, &[]),
-            crate::upstream::Upstream::Latest => {
+            crate::upstream::Upstream::V24 => {
+                (V24_SUPPORTED_ANSIBLE, ctx.file.supported_ansible_also)
+            }
+            crate::upstream::Upstream::V25 | crate::upstream::Upstream::Latest => {
                 (SUPPORTED_ANSIBLE, ctx.file.supported_ansible_also)
             }
         };

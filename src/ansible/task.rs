@@ -212,11 +212,11 @@ pub fn tasks<'a>(file: &LintFile<'a>) -> Vec<Task<'a>> {
                 }
             }
         }
-        // ansible-lint 6.x took any task whose file path merely contains
-        // `handlers` (`tasks/restart_handlers.yml`) for a handler.
+        // Before 24.6 any task whose file path merely contains `handlers`
+        // (`tasks/restart_handlers.yml`) was taken for a handler.
         FileKind::Tasks => collect_tasks(
             root,
-            file.upstream == crate::upstream::Upstream::V6 && file.rel_path.contains("handlers"),
+            file.upstream < crate::upstream::Upstream::V24 && file.rel_path.contains("handlers"),
             false,
             &mut out,
         ),

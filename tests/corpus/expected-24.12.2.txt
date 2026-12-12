@@ -1,0 +1,99 @@
+.github/workflows/ci.yml:9:5: yaml[indentation] Wrong indentation: expected 6 but found 4
+collection/meta/runtime.yml:4:1: meta-runtime[unsupported-version] `requires_ansible` must refer to a currently supported version such as: >=2.15.0, >=2.16.0, >=2.17.0
+group_vars/all.yml:4:1: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `BadName`)
+group_vars/vault_tag.yml:6:1: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `Bad_Name`)
+host_vars/web1.yml:3:1: var-naming[no-keyword] Variable names must not be Python keywords (found `class`)
+includes/shared.yml:3:3: name[missing] All tasks should be named
+includes/static_setup.yml:5:3: syntax-check[specific] 'delegate_to' is not a valid attribute for a TaskInclude
+playbooks/args.yml:9:9: args[unknown] `stat` is not a parameter of `file`
+playbooks/args.yml:11:7: risky-file-permissions File permissions unset or incorrect; set `mode` on `file`
+playbooks/args.yml:13:16: args[choice] `state` must be one of absent, directory, file, hard, link, touch (found `presnt`)
+playbooks/args.yml:15:7: args[missing] `lineinfile` requires the `path` parameter
+playbooks/args_mutex.yml:8:7: inline-env-var Use the `environment:` keyword instead of setting variables inline in `command`
+playbooks/bare_vars.yml:11:19: deprecated-bare-vars Possible bare variable 'my_list' used in a 'with_items' loop. You should use the full variable syntax ('{{ my_list }}') or convert it to a list if that is not really a variable.
+playbooks/become.yml:20:22: schema[playbook] 'become_method' must be one of the currently available values: acme.tools.elevate, ansible.builtin.su, ansible.builtin.sudo
+playbooks/commands.yml:7:7: command-instead-of-shell Use shell only when shell functionality is required
+playbooks/commands.yml:10:7: risky-shell-pipe Shells that use pipes should set the pipefail option (e.g. `set -o pipefail` first)
+playbooks/commands.yml:24:7: no-changed-when Commands should not change things if nothing needs doing; declare `changed_when` (or `creates`/`removes`)
+playbooks/commands.yml:30:7: inline-env-var Use the `environment:` keyword instead of setting variables inline in `command`
+playbooks/commands.yml:33:7: command-instead-of-module Consider using the ansible.builtin.get_url or ansible.builtin.uri module rather than running 'curl'
+playbooks/commands.yml:36:7: command-instead-of-module Consider using the ansible.builtin.git module rather than running 'git'
+playbooks/commands.yml:39:7: no-free-form Avoid embedding `key=value` module parameters in the free-form command for `command`; use `args:` instead
+playbooks/commands.yml:42:7: no-free-form Avoid using free-form syntax when calling `copy`
+playbooks/exemptions.yml:10:7: command-instead-of-module Consider using the ansible.builtin.git module rather than running 'git'
+playbooks/exemptions.yml:13:7: command-instead-of-module Consider using the ansible.builtin.systemd_service module rather than running 'systemctl'
+playbooks/exemptions.yml:16:7: command-instead-of-module Consider using the ansible.builtin.systemd_service module rather than running 'systemctl'
+playbooks/exemptions.yml:19:7: inline-env-var Use the `environment:` keyword instead of setting variables inline in `command`
+playbooks/exemptions.yml:26:16: package-latest Package installs should not use latest; pin the version for repeatable runs
+playbooks/fqcn.yml:7:7: fqcn[action-core] Use `ansible.builtin.debug` instead of `debug`
+playbooks/fqcn.yml:13:7: fqcn[action-core] Use `ansible.builtin.debug` instead of `debug`
+playbooks/fqcn.yml:13:7: no-free-form Avoid using free-form syntax when calling `debug`
+playbooks/fqcn.yml:15:7: deprecated-local-action Do not use 'local_action', use 'delegate_to: localhost'
+playbooks/fqcn.yml:15:7: no-free-form Avoid using free-form syntax when calling `debug`
+playbooks/include_removed.yml:7:7: syntax-check[specific] The 'ansible.builtin.include' action plugin has been removed. Use include_tasks or import_tasks instead. This feature was removed from ansible-core in a release after 2023-05-16.
+playbooks/indentation.yml:10:5: yaml[indentation] Wrong indentation: expected 6 but found 4
+playbooks/indentation.yml:21:7: yaml[indentation] Wrong indentation: expected 11 but found 6
+playbooks/indentation.yml:28:11: yaml[indentation] Wrong indentation: expected 8 but found 10
+playbooks/jinja.yml:18:13: no-jinja-when `when` is already a raw Jinja2 expression; remove the `{{ }}` markers
+playbooks/jinja.yml:22:13: jinja[spacing] Jinja2 spacing could be improved: foo==1 -> foo == 1
+playbooks/jinja.yml:28:21: jinja[spacing] `changed_when` is already a raw Jinja2 expression, drop the `{{ }}`: {{ out.rc != 0 }} -> out.rc != 0
+playbooks/jinja.yml:29:20: jinja[spacing] `failed_when` is already a raw Jinja2 expression, drop the `{{ }}`
+playbooks/jinja.yml:34:14: jinja[spacing] `until` is already a raw Jinja2 expression, drop the `{{ }}`: {{polled is succeeded}} -> polled is succeeded
+playbooks/malformed_block.yml:7:7: syntax-check[malformed] A malformed block was encountered while loading block: The ds ({'name': 'Inner', 'ansible.builtin.debug': {'msg': 'hi'}}) should be a list but was a <class 'dict'>
+playbooks/malformed_tasks.yml:9:3: syntax-check[specific] A malformed block was encountered while loading tasks: {'name': 'Not a list', 'ansible.builtin.debug': {'msg': 'hi'}} should be a list or None but is <class 'dict'>
+playbooks/misc.yml:3:9: name[casing] All names should start with an uppercase letter
+playbooks/misc.yml:6:7: name[missing] All tasks should be named
+playbooks/misc.yml:8:7: name[missing] All tasks should be named
+playbooks/misc.yml:11:13: name[template] Jinja templates should only be at the end of 'name'
+playbooks/misc.yml:16:22: ignore-errors Use failed_when and specify error conditions instead of using ignore_errors
+playbooks/misc.yml:26:16: package-latest Package installs should not use latest; pin the version for repeatable runs
+playbooks/misc.yml:28:7: latest[git] Result may vary between runs; pin `version` to an explicit value
+playbooks/misc.yml:34:7: partial-become[task] `become_user` should have a corresponding `become` at the same level
+playbooks/misc.yml:38:13: literal-compare Don't compare to literal True/False; use `when: var` or `when: not var`
+playbooks/misc.yml:42:13: no-handler Tasks that run when changed should likely be handlers; consider `notify:` plus a handler instead
+playbooks/misc.yml:43:7: key-order[task] You can improve the task key order to: name, ansible.builtin.debug
+playbooks/misc.yml:48:14: no-relative-paths Do not use parent-relative paths (`../`) in `src`; rely on role file/template search paths instead
+playbooks/misc.yml:52:7: risky-file-permissions File permissions unset or incorrect; set `mode` on `file`
+playbooks/moves.yml:9:7: schema[moves] with_flattened was moved to with_community.general.flattened in 2.10
+playbooks/moves.yml:14:7: schema[moves] with_cartesian was moved to with_community.general.flattened in 2.10
+playbooks/noqa.yml:10:7: no-changed-when Commands should not change things if nothing needs doing; declare `changed_when` (or `creates`/`removes`)
+playbooks/noqa.yml:12:7: no-changed-when Commands should not change things if nothing needs doing; declare `changed_when` (or `creates`/`removes`)
+playbooks/noqa.yml:13:1: warning[outdated-tag] Replaced outdated tag '301' with 'no-changed-when', replace it to avoid future errors
+playbooks/schema_extra_key.yml:5:3: syntax-check[specific] 'not_a_keyword' is not a valid attribute for a Play
+playbooks/schema_type.yml:5:3: partial-become[play] `become_user` should have a corresponding `become` at the same level
+playbooks/v6_commands.yml:13:7: command-instead-of-module Consider using the ansible.builtin.git module rather than running 'git'
+playbooks/v6_commands.yml:13:7: inline-env-var Use the `environment:` keyword instead of setting variables inline in `command`
+playbooks/v6_commands.yml:18:7: no-changed-when Commands should not change things if nothing needs doing; declare `changed_when` (or `creates`/`removes`)
+playbooks/var_naming.yml:6:5: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `CamelCase`)
+playbooks/var_naming.yml:7:5: syntax-check[specific] Invalid variable name 'accent_é'.
+playbooks/var_naming.yml:7:5: var-naming[non-ascii] Variable names must be ASCII (found `accent_é`)
+role_paths.yml:6:7: role-name[path] Avoid using paths when importing roles. (sub/one_role)
+role_paths.yml:7:13: role-name[path] Avoid using paths when importing roles. (sub/two_role)
+role_paths.yml:12:15: role-name[path] Avoid using paths when importing roles. (sub/three_role)
+roles/bad-role:1:1: role-name Role name bad-role does not match ``^[a-z][a-z0-9_]*$`` pattern.
+roles/bad-role/meta/main.yml:12:3: meta-no-tags Use 'galaxy_tags' rather than 'categories'
+roles/bad_deps/meta/main.yml:13:5: syntax-check[specific] role definitions must contain a role name
+roles/deps/meta/main.yml:13:11: role-name[path] Avoid using paths when importing roles. (sub/one_role)
+roles/deps/meta/main.yml:14:5: role-name[path] Avoid using paths when importing roles. (sub/two_role)
+roles/meta_named:1:1: role-name Role name Bad_Name does not match ``^[a-z][a-z0-9_]*$`` pattern.
+roles/static_import/tasks/setup.yml:6:3: syntax-check[specific] 'delegate_to' is not a valid attribute for a IncludeRole
+roles/web/defaults/main.yml:4:1: var-naming[no-reserved] Variable names must not be Ansible reserved names (found `port`)
+roles/web/defaults/main.yml:5:1: var-naming[no-role-prefix] Variable names within a role should start with `web_` (found `other_var`)
+roles/web/defaults/main.yml:9:1: var-naming[no-role-prefix] Variable names within a role should start with `web_` (found `ansible_port`)
+roles/web/meta/main.yml:14:7: meta-no-tags Tags must contain lowercase letters and digits only., invalid: 'Bad Tag'
+roles/web/tasks/handlers_helper.yml:8:9: no-handler Tasks that run when changed should likely be handlers; consider `notify:` plus a handler instead
+roles/web/tasks/main.yml:21:11: role-name[path] Avoid using paths when importing roles. (sub/one_role)
+roles/web/tasks/main.yml:24:5: var-naming[no-role-prefix] Variable names within a role should start with `one_role_` (found `wrong_prefix`)
+site.yml:5:3: name[play] All plays should be named
+site.yml:7:5: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `BadImportVar`)
+yaml/broken.yml:4:2: load-failure[runtimeerror] failed to parse YAML: illegal placement of ':' indicator at byte 52 line 4 column 2
+yaml/inconsistent.yml:6:5: yaml[indentation] Wrong indentation: expected 2 but found 4
+yaml/text_rules.yml:3:9: yaml[truthy] Truthy value should be `true` or `false` (found `yes`)
+yaml/text_rules.yml:4:8: yaml[octal-values] Forbidden implicit octal value "0644"
+yaml/text_rules.yml:5:17: yaml[octal-values] Forbidden explicit octal value "0o644"
+yaml/text_rules.yml:6:17: yaml[trailing-spaces] Trailing spaces
+yaml/text_rules.yml:7:2: yaml[comments] Missing starting space in comment
+yaml/text_rules.yml:9:1: yaml[key-duplicates] duplicate key "key"
+yaml/text_rules.yml:12:1: yaml[empty-lines] Too many blank lines (3 > 2)
+yaml/text_rules.yml:14:161: yaml[line-length] Line too long (166 > 160 characters)
+yaml/text_rules.yml:15:1: yaml[new-line-at-end-of-file] No new line character at the end of file

@@ -5,11 +5,13 @@
 # does. The commit ids are ansible-lint's. upstream-<VERSION>.txt has
 # that release's full output.
 #
-# alint reproduces 6.22.2 (`--ansible-lint-version 6`; see
-# src/upstream.rs), compared on upstream-6.22.2.txt and, with the files
-# that fail its syntax check excluded, upstream-6.22.2-clean.txt — 6.x
-# reports nothing else while one such file exists. 24.x and 25.x are
-# matched as the latest, so their differences below are not reproduced.
+# alint reproduces each of these releases (`--ansible-lint-version`; see
+# src/upstream.rs), and `scripts/corpus-compare.py --ansible-lint-version
+# VERSION` checks it against upstream-VERSION.txt, expecting
+# divergences-VERSION.txt. 6.22.2 is compared on its failures alone and,
+# with the files that fail its syntax check excluded, on
+# upstream-6.22.2-clean.txt: 6.x reports nothing else while one such file
+# exists. Its differences are in the README rather than here.
 
 # 25.12.2 (ansible-core 2.20.1)
 

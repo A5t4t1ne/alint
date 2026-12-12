@@ -138,10 +138,10 @@ pub fn parse_as(content: &str, upstream: Upstream) -> NoqaMap {
     }
     // A `# noqa` alone on its line (indentation aside) also covers the
     // next non-empty line — upstream's `_continue_skip_next_lines`, which
-    // is how a comment above a multi-line value silences it. 6.x had no
-    // such thing: there, the comment reaches only the node it is
-    // attached to, which for a comment between two tasks is the first.
-    if upstream == Upstream::V6 {
+    // is how a comment above a multi-line value silences it, since 25.x.
+    // Before, the comment reached only the node it is attached to, which
+    // for a comment between two tasks is the first.
+    if upstream < Upstream::V25 {
         return map;
     }
     let own_line: Vec<(usize, Directive)> = lines
