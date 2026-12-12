@@ -18,6 +18,7 @@ mod args;
 mod coerce;
 mod commands;
 mod deprecated_bare_vars;
+mod deprecated_module;
 mod fqcn;
 mod galaxy;
 mod jinja;
@@ -239,6 +240,7 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &permissions::RiskyOctalRule,
     &misc::DeprecatedLocalActionRule,
     &deprecated_bare_vars::DeprecatedBareVarsRule,
+    &deprecated_module::DeprecatedModuleRule,
     &misc::IgnoreErrorsRule,
     &misc::PackageLatestRule,
     &misc::LatestRule,
@@ -336,6 +338,15 @@ pub(crate) mod testutil {
             .into_iter()
             .map(|v| (v.rule.to_string(), v.span.start.line))
             .collect()
+    }
+
+    /// Lint as ansible-lint 6.x would.
+    pub fn lint_as_v6(path: &str, src: &str) -> Vec<(String, u32)> {
+        let config = Config {
+            upstream: crate::upstream::Upstream::V6,
+            ..default_config()
+        };
+        lint_with_config(path, src, &config)
     }
 
     /// Lint a snippet as a role tasks file.

@@ -3,3 +3,8 @@
   ansible.builtin.service:
     name: nginx
     state: restarted
+
+# var-naming[no-role-prefix] in a role's handlers (25.x).
+- name: Record the restart
+  ansible.builtin.set_fact:
+    restarted_at: now

@@ -31,14 +31,21 @@
 //! install, a roles path set by CI), so a miss here can be the machine
 //! rather than the playbook. It is on under `--extra` and in the editor,
 //! and can be silenced like any other rule.
+//!
+//! Matching ansible-lint 6.x, the references its syntax check resolves —
+//! a play's `roles:`, an `import_role` in what Ansible loads with the
+//! playbook or role, a role's `dependencies` — are `syntax-check`'s
+//! instead, on by default as upstream's are (see [`first_missing_role`]),
+//! and only `include_role` is left here.
 
 use std::path::{Path, PathBuf};
 
-use crate::ansible::{FileKind, LintFile, Play, Task};
+use crate::ansible::{plays, tasks, FileKind, LintFile, Play, Task};
 use crate::config::Profile;
 use crate::discovery::normalize;
 use crate::rules::{Ctx, Rule};
-use crate::yaml::Node;
+use crate::upstream::Upstream;
+use crate::yaml::{Node, Span};
 
 pub struct RoleNotFoundRule;
 
@@ -68,6 +75,9 @@ impl Rule for RoleNotFoundRule {
     }
 
     fn check_document(&self, file: &LintFile, ctx: &mut Ctx) {
+        if file.upstream == Upstream::V6 {
+            return;
+        }
         if file.kind != FileKind::Meta || !is_role_meta(file.rel_path) {
             return;
         }
@@ -89,6 +99,9 @@ impl Rule for RoleNotFoundRule {
     }
 
     fn check_play(&self, play: &Play, ctx: &mut Ctx) {
+        if ctx.file.upstream == Upstream::V6 {
+            return;
+        }
         let collections = string_list(play.get("collections"));
         for entry in play.get("roles").and_then(Node::as_seq).unwrap_or(&[]) {
             if let Some(name) = role_entry_name(entry) {
@@ -99,7 +112,11 @@ impl Rule for RoleNotFoundRule {
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
-        if !matches!(action.short_module(), "import_role" | "include_role") {
+        let checked: &[&str] = match ctx.file.upstream {
+            Upstream::V6 => &["include_role"],
+            Upstream::Latest => &["import_role", "include_role"],
+        };
+        if !checked.contains(&action.short_module()) {
             return;
         }
         let Some(name) = action.arg("name").filter(|n| n.as_str().is_some()) else {
@@ -112,14 +129,80 @@ impl Rule for RoleNotFoundRule {
 
 fn check(file: &LintFile, name: &Node, collections: &[String], ctx: &mut Ctx) {
     let Some(text) = name.as_str() else { return };
-    if let Some(message) = missing(file, text, collections) {
+    if let Some(message) = missing(file, text, collections, Requirements::Nearby) {
         ctx.report("role-not-found", name.span, message);
+    }
+}
+
+/// Which `requirements.yml` files count as installing what they name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Requirements {
+    /// Any beside the file or above it, the project's, or the role's
+    /// own: what is declared somewhere gets installed somehow.
+    Nearby,
+    /// Only the project's, which ansible-lint installs before it lints.
+    Project,
+}
+
+/// The first role Ansible would not find among those its syntax check
+/// resolves in this file, and why — what ansible-lint 6.x reports as
+/// `syntax-check[specific]`: a play's `roles:` and `import_role` tasks in
+/// a playbook, `import_role` tasks in a tasks file Ansible loads with a
+/// role or playbook, a role's `dependencies`. `include_role` is resolved
+/// only when the task runs, so the syntax check never sees it.
+pub(crate) fn first_missing_role(file: &LintFile) -> Option<(Span, String)> {
+    let missing_in = |name: &Node, collections: &[String]| {
+        let text = name.as_str()?;
+        missing(file, text, collections, Requirements::Project).map(|message| (name.span, message))
+    };
+    let imported = |collections: &[String]| {
+        tasks(file).into_iter().find_map(|task| {
+            let action = task.action.as_ref()?;
+            if action.short_module() != "import_role" {
+                return None;
+            }
+            missing_in(action.arg("name")?, collections)
+        })
+    };
+    match file.kind {
+        FileKind::Playbook => {
+            for play in plays(file) {
+                let collections = string_list(play.get("collections"));
+                let roles = play.get("roles").and_then(Node::as_seq).unwrap_or(&[]);
+                if let Some(found) = roles
+                    .iter()
+                    .filter_map(role_entry_name)
+                    .find_map(|name| missing_in(name, &collections))
+                {
+                    return Some(found);
+                }
+            }
+            imported(&file_collections(file))
+        }
+        FileKind::Meta if is_role_meta(file.rel_path) => {
+            let root = file.root?;
+            let collections = string_list(root.get("collections"));
+            root.get("dependencies")
+                .and_then(Node::as_seq)
+                .unwrap_or(&[])
+                .iter()
+                .filter(|entry| entry.as_str().is_some() || entry.has("role") || entry.has("name"))
+                .filter_map(role_entry_name)
+                .find_map(|name| missing_in(name, &collections))
+        }
+        FileKind::Tasks | FileKind::Handlers => imported(&file_collections(file)),
+        _ => None,
     }
 }
 
 /// Why Ansible would not find the role, or `None` if it would — or if
 /// that cannot be told from here.
-fn missing(file: &LintFile, name: &str, collections: &[String]) -> Option<String> {
+fn missing(
+    file: &LintFile,
+    name: &str,
+    collections: &[String],
+    requirements: Requirements,
+) -> Option<String> {
     if name.is_empty()
         || name.contains("{{")
         || name.contains("{%")
@@ -132,7 +215,10 @@ fn missing(file: &LintFile, name: &str, collections: &[String]) -> Option<String
     // does it, before the directory is looked for.
     let dir = std::env::current_dir().ok()?.join(dir);
     let installed = file.collections?;
-    let required = |name: &str| installed.is_required(&dir, SEARCH_DEPTH, name);
+    let required = |name: &str| match requirements {
+        Requirements::Nearby => installed.is_required(&dir, SEARCH_DEPTH, name),
+        Requirements::Project => installed.is_required_by_project(name),
+    };
     let parts: Vec<&str> = name.split('.').collect();
     // `namespace.collection.role`, or `...subdir.role` for a role in a
     // subdirectory of the collection's `roles/`.
@@ -185,6 +271,11 @@ fn missing(file: &LintFile, name: &str, collections: &[String]) -> Option<String
         return None;
     }
     let paths: Vec<String> = roles_paths.iter().map(|p| home_relative(p)).collect();
+    if paths.is_empty() {
+        return Some(format!(
+            "The role '{name}' was not found in roles/ beside or above this file"
+        ));
+    }
     Some(format!(
         "The role '{name}' was not found in roles/ beside or above this file, nor in: {}",
         paths.join(":")

@@ -92,6 +92,8 @@ pub struct Collections {
     fragments: Memo<String, Option<Arc<Options>>>,
     /// Every installed become plugin's FQCN, sorted.
     become_plugins: OnceLock<Vec<String>>,
+    /// See [`Collections::builtin_tasks`].
+    builtin_tasks: OnceLock<Vec<String>>,
     /// See [`Collections::roles_paths`].
     roles_paths: OnceLock<Vec<PathBuf>>,
     /// What each `requirements.yml` read so far names, by path.
@@ -247,6 +249,7 @@ impl Collections {
             resolved: Memo::new(),
             fragments: Memo::new(),
             become_plugins: OnceLock::new(),
+            builtin_tasks: OnceLock::new(),
             roles_paths: OnceLock::new(),
             required: Memo::new(),
         }
@@ -403,6 +406,31 @@ impl Collections {
         })
     }
 
+    /// Whether one of the requirement files ansible-lint installs before
+    /// it lints names the role or collection `name`: the project's own,
+    /// at the locations ansible-compat's `REQUIREMENT_LOCATIONS` lists.
+    /// Unlike [`Collections::is_required`], a `requirements.yml` further
+    /// down the tree does not count, because nothing installs it.
+    pub fn is_required_by_project(&self, name: &str) -> bool {
+        const LOCATIONS: [&str; 6] = [
+            "requirements.yml",
+            "roles/requirements.yml",
+            "collections/requirements.yml",
+            "tests/requirements.yml",
+            "tests/integration/requirements.yml",
+            "tests/unit/requirements.yml",
+        ];
+        LOCATIONS.iter().any(|location| {
+            let path = self.project_dir.join(location);
+            self.required
+                .get_or_load(&path, || {
+                    Arc::new(crate::ansible::roles::required_names(&path))
+                })
+                .iter()
+                .any(|required| required == name)
+        })
+    }
+
     /// Where the installed ansible-lint keeps its JSON schemas, if it is
     /// installed: alint reads them rather than shipping copies.
     pub fn schema_dir(&self) -> Option<&Path> {
@@ -500,6 +528,27 @@ impl Collections {
         })
     }
 
+    /// Whether the installed ansible-core handles `short` itself, before
+    /// looking for a plugin: its parser's `BUILTIN_TASKS` (`meta`, the
+    /// includes and imports). ansible-core 2.16 still lists `include`
+    /// there, so a task using it loads although the routing table
+    /// already tombstones the plugin; 2.17 dropped it, and the tombstone
+    /// is what Ansible then reports. Such a task is not a plugin, so it
+    /// does not [resolve](Collections::resolve_action).
+    pub fn is_builtin_task(&self, short: &str) -> bool {
+        self.builtin_tasks
+            .get_or_init(|| {
+                self.locations()
+                    .core
+                    .as_ref()
+                    .and_then(|core| std::fs::read_to_string(core.join("parsing/mod_args.py")).ok())
+                    .map(|source| builtin_tasks(&source))
+                    .unwrap_or_default()
+            })
+            .iter()
+            .any(|name| name == short)
+    }
+
     /// Ansible's message when the action `name` names a removed plugin
     /// (an action plugin or module whose routing ends in a tombstone),
     /// following redirects the way [`Collections::resolve_action`] does.
@@ -535,7 +584,7 @@ impl Collections {
         } else {
             let core = locations.core.as_ref()?;
             let is_file = |dir: &str| core.join(dir).join(format!("{short}.py")).is_file();
-            if is_file("plugins/action") || is_file("modules") {
+            if is_file("plugins/action") || is_file("modules") || self.is_builtin_task(short) {
                 return None;
             }
             let routing = self.builtin_routing();
@@ -648,7 +697,7 @@ impl Locations {
             .map(|site| site.join("ansiblelint/schemas"))
             .find(|dir| dir.join("playbook.json").is_file());
         if scan_sys_path() {
-            roots.extend(sites);
+            roots.extend(sites.iter().cloned());
         }
 
         let mut seen = std::collections::HashSet::new();
@@ -849,10 +898,28 @@ fn ini_value(content: &str, section: &str, keys: &[&str]) -> Option<String> {
     None
 }
 
+/// The version of the ansible-lint installed where ansible-core is
+/// looked for (see [`python_site_dirs`]): the first `site-packages` that
+/// holds the `ansiblelint` package, read from its metadata. Nothing is
+/// executed, and the answer is the copy the `ansible-lint` on `PATH`
+/// runs from whenever there is one.
+pub fn installed_ansible_lint_version() -> Option<String> {
+    python_site_dirs()
+        .iter()
+        .find_map(|site| crate::upstream::installed_in(site))
+}
+
 /// The `site-packages` (or Debian `dist-packages`) directories of the
 /// Python interpreters `ansible-lint` and `ansible` are installed for,
-/// plus the user site directory, in that order.
-fn python_site_dirs() -> Vec<PathBuf> {
+/// plus the user site directory, in that order — found once per process,
+/// since both the ansible-lint version and ansible-core are looked up
+/// there.
+fn python_site_dirs() -> &'static [PathBuf] {
+    static SITES: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    SITES.get_or_init(find_python_site_dirs)
+}
+
+fn find_python_site_dirs() -> Vec<PathBuf> {
     let mut prefixes: Vec<PathBuf> = Vec::new();
     let mut versions: Vec<(PathBuf, String)> = Vec::new();
     for tool in ["ansible-lint", "ansible", "ansible-playbook"] {
@@ -880,6 +947,21 @@ fn python_site_dirs() -> Vec<PathBuf> {
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
     site_dirs(&prefixes, &versions, home.as_deref())
+}
+
+/// The names in `BUILTIN_TASKS = frozenset(add_internal_fqcns((...)))`
+/// of ansible-core's `parsing/mod_args.py`.
+fn builtin_tasks(source: &str) -> Vec<String> {
+    let Some(start) = source.find("BUILTIN_TASKS") else {
+        return Vec::new();
+    };
+    let body = &source[start..];
+    let body = &body[..body.find(")))").unwrap_or(body.len())];
+    body.split(['\'', '"'])
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
 }
 
 /// `python3.12` for an interpreter that is, or links to, `python3.12`.
@@ -1156,6 +1238,7 @@ impl Collections {
             // cases no argument can be called unknown.
             arbitrary_params: params.is_empty() || !complete,
             params: Box::leak(params.into_boxed_slice()),
+            has_main: has_main(source),
         })
     }
 }
@@ -1645,6 +1728,16 @@ fn unescape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn builtin_tasks_are_read_from_the_parser_source() {
+        let core_2_16 = "BUILTIN_TASKS = frozenset(add_internal_fqcns((\n    'meta',\n    'include',\n    'include_tasks',\n)))\n\nclass X:\n    'other'\n";
+        assert_eq!(
+            builtin_tasks(core_2_16),
+            ["meta", "include", "include_tasks"]
+        );
+        assert!(builtin_tasks("nothing = 1\n").is_empty());
+    }
 
     #[test]
     fn python_literals_of_every_shape_are_read() {

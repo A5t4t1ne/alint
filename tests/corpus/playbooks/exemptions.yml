@@ -1,0 +1,27 @@
+---
+# Tasks 24.x flags and 25.x exempts: `git clean`, `systemctl
+# set-environment`/`unset-environment` (command-instead-of-module),
+# `expand_argument_vars` (inline-env-var), `download_only`
+# (package-latest).
+- name: Exemptions
+  hosts: all
+  tasks:
+    - name: Git clean
+      ansible.builtin.command: git clean -fdx
+      changed_when: false
+    - name: Systemctl set-environment
+      ansible.builtin.command: systemctl set-environment FOO=bar
+      changed_when: false
+    - name: Systemctl unset-environment
+      ansible.builtin.command: systemctl unset-environment FOO
+      changed_when: false
+    - name: Expand argument vars
+      ansible.builtin.command:
+        cmd: echo $HOME
+        expand_argument_vars: false
+      changed_when: false
+    - name: Download only
+      ansible.builtin.dnf:
+        name: httpd
+        state: latest
+        download_only: true

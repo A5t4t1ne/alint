@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use crate::ansible::Workspace;
-use crate::config::{discover_config, discover_yamllint, load_config, load_yamllint, Config};
+use crate::config::{discover_config_for, discover_yamllint, load_config, load_yamllint, Config};
 use crate::discovery::display_path;
 use crate::fix::Fix;
 use crate::lsp::codec::{read_message, write_message, Incoming};
@@ -253,7 +253,26 @@ impl<W: Write> Server<W> {
     fn reload_config(&mut self) -> Vec<(u32, String)> {
         let root = self.root.clone().unwrap_or_else(|| PathBuf::from("."));
         let mut notices = Vec::new();
-        let mut config = match discover_config(&root) {
+        let upstream = match crate::upstream::select(
+            None,
+            crate::ansible::collections::installed_ansible_lint_version,
+        ) {
+            Ok((upstream, _)) => upstream,
+            Err(e) => {
+                notices.push((
+                    LOG_WARNING,
+                    format!("{e}; matching the latest ansible-lint"),
+                ));
+                crate::upstream::Upstream::Latest
+            }
+        };
+        if upstream != crate::upstream::Upstream::Latest {
+            notices.push((
+                LOG_INFO,
+                format!("matching ansible-lint {}", upstream.label()),
+            ));
+        }
+        let mut config = match discover_config_for(&root, upstream) {
             Some(path) => match load_config(&path) {
                 Ok(config) => {
                     notices.push((LOG_INFO, format!("using config {}", path.display())));
@@ -293,6 +312,7 @@ impl<W: Write> Server<W> {
         // where the only question is whether the line is wrong.
         let mut config = config.merge_cli(None, &[], &[], &[]);
         config.extra_checks = true;
+        config.upstream = upstream;
         // A fresh one on every reload, which is also how an editor picks
         // up a collection upgraded while it was open.
         config.collections = Some(std::sync::Arc::new(

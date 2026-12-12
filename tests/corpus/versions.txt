@@ -1,0 +1,77 @@
+# How older ansible-lint releases differ from upstream.txt (26.11.0) on
+# this corpus, one finding per line: `VERSION +|- path rule  # why`.
+# + is a finding only that release reports, - one only 26.11.0 does.
+# Findings are compared as (file, rule) counts, as corpus-compare.py
+# does. The commit ids are ansible-lint's. upstream-<VERSION>.txt has
+# that release's full output.
+#
+# alint reproduces 6.22.2 (`--ansible-lint-version 6`; see
+# src/upstream.rs), compared on upstream-6.22.2.txt and, with the files
+# that fail its syntax check excluded, upstream-6.22.2-clean.txt — 6.x
+# reports nothing else while one such file exists. 24.x and 25.x are
+# matched as the latest, so their differences below are not reproduced.
+
+# 25.12.2 (ansible-core 2.20.1)
+
+# 635c0a5d (26.4.0): a fire-and-forget task (`async`, `poll: 0`) still
+# owed a `changed_when`.
+25.12.2 + playbooks/v6_commands.yml no-changed-when
+
+# 04922352 (26.8.0): Ansible's own `ansible_*` variables still needed the
+# role prefix.
+25.12.2 + roles/web/defaults/main.yml var-naming[no-role-prefix]
+
+# 24.12.2 (ansible-core 2.18.1)
+
+# Both differences of 25.12.2, for the same reasons.
+24.12.2 + playbooks/v6_commands.yml no-changed-when
+24.12.2 + roles/web/defaults/main.yml var-naming[no-role-prefix]
+
+# 5a74f30e: galaxy.yml's schema required `repository`; galaxy[no-license]
+# and galaxy[no-repository] came with the change that dropped it.
+24.12.2 + collection/galaxy.yml schema[galaxy]
+24.12.2 - collection/galaxy.yml galaxy[no-license]
+24.12.2 - collection/galaxy.yml galaxy[no-repository]
+
+# c43a5efc, 359d866c: 2.18 and 2.19 joined the supported list, which was
+# 2.15, 2.16 and 2.17.
+24.12.2 + collection/meta/runtime.yml meta-runtime[unsupported-version]
+
+# a2dafd92: `cmd` with `argv` became args[module], and `argv` joined
+# inline-env-var's expected arguments.
+24.12.2 + playbooks/args_mutex.yml inline-env-var
+24.12.2 - playbooks/args_mutex.yml args[module]
+
+# 0e9b1004, 0a09e916: `git clean` and `systemctl set-environment` and
+# `unset-environment` joined command-instead-of-module's exemptions.
+24.12.2 + playbooks/exemptions.yml command-instead-of-module
+24.12.2 + playbooks/exemptions.yml command-instead-of-module
+24.12.2 + playbooks/exemptions.yml command-instead-of-module
+
+# ad27d5e2: `expand_argument_vars` joined inline-env-var's expected
+# arguments.
+24.12.2 + playbooks/exemptions.yml inline-env-var
+
+# d4467e1d: `download_only` joined package-latest's exemptions.
+24.12.2 + playbooks/exemptions.yml package-latest
+
+# 49d30166: a `# noqa` on a line of its own did not reach the next line.
+24.12.2 + playbooks/noqa.yml no-changed-when
+
+# 08118942: a file that failed its syntax check still got the other
+# rules' findings.
+24.12.2 + roles/bad_deps/meta/main.yml schema[meta]
+
+# 249cd4cc: no-role-prefix checked `set_fact` and `register` in a role
+# against an empty prefix, so never flagged them; 61a8e7ba then took the
+# role from the file's path, reaching handlers too.
+24.12.2 - roles/web/tasks/main.yml var-naming[no-role-prefix]
+24.12.2 - roles/web/tasks/main.yml var-naming[no-role-prefix]
+24.12.2 - roles/web/handlers/main.yml var-naming[no-role-prefix]
+
+# 331be65d: the play-argspec kind and its schema did not exist.
+24.12.2 - site.meta.yml schema[play-argspec]
+
+# ec12a6d4: a YAML syntax error was load-failure[runtimeerror].
+24.12.2 + yaml/broken.yml load-failure[runtimeerror]
+24.12.2 - yaml/broken.yml load-failure[yaml]

@@ -1,0 +1,8 @@
+---
+# A role nothing installs: upstream's syntax check fails on it. alint
+# reports it as syntax-check when matching ansible-lint 6.x, and as
+# role-not-found under --extra otherwise.
+- name: A missing role
+  hosts: all
+  roles:
+    - not_installed_role

@@ -1,0 +1,204 @@
+//! Which ansible-lint release alint's findings match.
+//!
+//! ansible-lint's rules change between releases: checks are added,
+//! exemptions grow, what a rule looks at moves. A project linted in CI by
+//! an older ansible-lint wants alint to check what that release checks,
+//! not what the newest one would. So alint carries the differences
+//! itself, as a few branches on [`Upstream`] in the rules they concern,
+//! and picks the release in this order (see [`select`]):
+//!
+//! 1. `--ansible-lint-version` on the command line;
+//! 2. the `ALINT_ANSIBLE_LINT_VERSION` environment variable;
+//! 3. the ansible-lint installed where alint already looks for
+//!    ansible-core, read from its package metadata, without running it;
+//! 4. otherwise the latest.
+//!
+//! Two behaviours exist. [`Upstream::V6`] is ansible-lint 6.x, matched
+//! against 6.22.2, its last release. [`Upstream::Latest`] is every
+//! release since, matched against 26.x; 25.x finds the same on alint's
+//! test corpus, while 24.x still differs in the ways
+//! `tests/corpus/versions.txt` lists, which alint does not reproduce.
+//!
+//! What is reproduced is the rules — which run, and what each checks —
+//! not where upstream gives up. ansible-lint 6.x lints nothing else once
+//! one file in the project fails its syntax check; alint lints the rest
+//! regardless, as it does for the latest.
+
+use std::path::Path;
+
+/// The ansible-lint behaviour alint reproduces.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Upstream {
+    /// ansible-lint 6.x, as of 6.22.2.
+    V6,
+    /// ansible-lint 24.x and later, as of 26.x.
+    #[default]
+    Latest,
+}
+
+/// Where the choice of [`Upstream`] came from, for the run's summary.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// `--ansible-lint-version`.
+    Flag,
+    /// `ALINT_ANSIBLE_LINT_VERSION`.
+    Environment,
+    /// The installed ansible-lint, with its version.
+    Installed(String),
+    /// Nothing said otherwise.
+    Default,
+}
+
+/// The environment variable that selects the release.
+pub const ENV_VAR: &str = "ALINT_ANSIBLE_LINT_VERSION";
+
+impl Upstream {
+    /// The behaviour for an ansible-lint version as written: `6`,
+    /// `6.22`, `v6.22.2`, `26.4.0`, or `latest`. Releases before 24.x
+    /// are 6.x (24.2.0 followed 6.22.2; 7 to 23 were never released).
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.eq_ignore_ascii_case("latest") {
+            return Some(Upstream::Latest);
+        }
+        let digits = text.strip_prefix(['v', 'V']).unwrap_or(text);
+        let major: u32 = digits.split('.').next()?.parse().ok()?;
+        let rest_is_numeric = digits
+            .split('.')
+            .skip(1)
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+        if !rest_is_numeric {
+            return None;
+        }
+        Some(if major < 24 {
+            Upstream::V6
+        } else {
+            Upstream::Latest
+        })
+    }
+
+    /// How a summary names the release: what is reproduced, not every
+    /// release it stands for.
+    pub fn label(self) -> &'static str {
+        match self {
+            Upstream::V6 => "6.22",
+            Upstream::Latest => "latest",
+        }
+    }
+}
+
+/// Pick the release to match: the flag, the environment, the installed
+/// ansible-lint, the latest — in that order. `installed` is asked only
+/// when neither of the first two answers, so a run that names its
+/// release never looks at the disk for one.
+pub fn select(
+    flag: Option<&str>,
+    installed: impl FnOnce() -> Option<String>,
+) -> Result<(Upstream, Source), String> {
+    let invalid = |from: &str, value: &str| {
+        format!("{from}: `{value}` is not an ansible-lint version (e.g. 6.22, 26.4 or latest)")
+    };
+    if let Some(value) = flag {
+        let upstream =
+            Upstream::parse(value).ok_or_else(|| invalid("--ansible-lint-version", value))?;
+        return Ok((upstream, Source::Flag));
+    }
+    if let Some(value) = std::env::var(ENV_VAR).ok().filter(|v| !v.trim().is_empty()) {
+        let upstream = Upstream::parse(&value).ok_or_else(|| invalid(ENV_VAR, &value))?;
+        return Ok((upstream, Source::Environment));
+    }
+    if let Some(version) = installed() {
+        if let Some(upstream) = Upstream::parse(&version) {
+            return Ok((upstream, Source::Installed(version)));
+        }
+    }
+    Ok((Upstream::Latest, Source::Default))
+}
+
+/// The version of the ansible-lint installed in a `site-packages`
+/// directory, from the metadata pip (or a distribution's package) left
+/// beside it: `ansible_lint-6.22.2.dist-info`, or the older
+/// `ansible_lint-6.22.2-py3.11.egg-info`. Only a directory that also
+/// holds the `ansiblelint` package counts, so stale metadata of an
+/// uninstalled copy does not.
+pub fn installed_in(site: &Path) -> Option<String> {
+    if !site.join("ansiblelint").is_dir() {
+        return None;
+    }
+    let mut versions = std::fs::read_dir(site).ok()?.filter_map(|entry| {
+        let name = entry.ok()?.file_name();
+        version_from_metadata_dir(name.to_str()?)
+    });
+    versions.next()
+}
+
+/// `6.22.2` from `ansible_lint-6.22.2.dist-info` (or `ansible-lint-…`,
+/// or `….egg-info` with a `-py3.X` tag).
+fn version_from_metadata_dir(name: &str) -> Option<String> {
+    let rest = name
+        .strip_prefix("ansible_lint-")
+        .or_else(|| name.strip_prefix("ansible-lint-"))?;
+    let rest = rest
+        .strip_suffix(".dist-info")
+        .or_else(|| rest.strip_suffix(".egg-info"))?;
+    let version = rest.split('-').next()?;
+    version
+        .starts_with(|c: char| c.is_ascii_digit())
+        .then(|| version.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_before_24_are_6x() {
+        for text in ["6", "6.22", "6.22.2", "v6.22.2", "5.4.0", "6.0.0"] {
+            assert_eq!(Upstream::parse(text), Some(Upstream::V6), "{text}");
+        }
+        for text in [
+            "24.2.0", "24.12.2", "25.12", "26", "v26.11.0", "latest", "LATEST",
+        ] {
+            assert_eq!(Upstream::parse(text), Some(Upstream::Latest), "{text}");
+        }
+        for text in ["", "six", "6.x", "6..2", "26.4.0rc1"] {
+            assert_eq!(Upstream::parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn metadata_directories_name_the_version() {
+        assert_eq!(
+            version_from_metadata_dir("ansible_lint-6.22.2.dist-info").as_deref(),
+            Some("6.22.2")
+        );
+        assert_eq!(
+            version_from_metadata_dir("ansible_lint-6.13.1-py3.11.egg-info").as_deref(),
+            Some("6.13.1")
+        );
+        assert_eq!(
+            version_from_metadata_dir("ansible-lint-26.11.0.dist-info").as_deref(),
+            Some("26.11.0")
+        );
+        assert_eq!(
+            version_from_metadata_dir("ansible_compat-25.1.0.dist-info"),
+            None
+        );
+        assert_eq!(version_from_metadata_dir("ansible_lint-x.dist-info"), None);
+    }
+
+    #[test]
+    fn the_flag_wins_and_the_installed_copy_is_asked_last() {
+        let asked = std::cell::Cell::new(false);
+        let installed = || {
+            asked.set(true);
+            Some("6.22.2".to_string())
+        };
+        assert_eq!(
+            select(Some("26.4"), installed),
+            Ok((Upstream::Latest, Source::Flag))
+        );
+        assert!(!asked.get());
+        assert!(select(Some("six"), || None).is_err());
+    }
+}

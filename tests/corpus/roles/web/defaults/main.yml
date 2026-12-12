@@ -5,3 +5,5 @@ port: 81
 other_var: 1
 _web_private: 2
 ansible_user: deploy
+# Ansible's own variables need no prefix; 6.x wanted one on all but a few.
+ansible_port: 2222

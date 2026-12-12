@@ -1,0 +1,105 @@
+# ansible-lint 6.22.2, ansible-core 2.16.2, ansible 9.1.0 (dependencies as of 2024-01-20): ansible-lint --nocolor -f pep8 -c .ansible-lint-clean, run in tests/corpus
+.github/workflows/ci.yml:9: yaml[indentation]: Wrong indentation: expected 6 but found 4
+changelogs/changelog.yaml:1: schema[changelog]: $ None is not of type 'object'. See https://github.com/ansible-community/antsibull-changelog/blob/main/docs/changelog.yaml-format.md
+collection/galaxy.yml:1: galaxy[no-changelog]: No changelog found. Please add a changelog file. Refer to the galaxy.md file for more info.
+collection/galaxy.yml:1: galaxy[tags]: galaxy.yaml must have one of the required tags: ['application', 'cloud', 'database', 'infrastructure', 'linux', 'monitoring', 'networking', 'security', 'storage', 'tools', 'windows']
+collection/galaxy.yml:1: schema[galaxy]: $ 'repository' is a required property. See https://docs.ansible.com/ansible/latest/dev_guide/collections_galaxy_meta.html
+collection/galaxy.yml:9: galaxy[version-incorrect]: collection version should be greater than or equal to 1.0.0
+collection/meta/runtime.yml:1: meta-runtime[unsupported-version]: 'requires_ansible' key must refer to a currently supported version such as: >=2.14.0, >=2.15.0, >=2.16.0
+execution-environment.yml:1: schema[execution-environment]: $.version 3 is not one of [1]. See https://ansible-builder.readthedocs.io/en/latest/definition/
+group_vars/all.yml:4: var-naming[pattern]: Variables names should match ^*$ regex. (BadName) (vars: BadName)
+group_vars/vault_tag.yml:6: var-naming[pattern]: Variables names should match ^*$ regex. (Bad_Name) (vars: Bad_Name)
+host_vars/web1.yml:1: schema[vars]: $ 'class' does not match any of the regexes: '^(?!(False|None|True|and|any_errors_fatal|as|assert|async|await|become|become_exe|become_flags|become_method|become_user|break|check_mode|class|collections|connection|continue|debugger|def|del|diff|elif|else|environment|except|fact_path|finally|for|force_handlers|from|gather_facts|gather_subset|gather_timeout|global|handlers|hosts|if|ignore_errors|ignore_unreachable|import|in|is|lambda|max_fail_percentage|module_defaults|name|no_log|nonlocal|not|or|order|pass|port|post_tasks|pre_tasks|raise|remote_user|return|roles|run_once|serial|strategy|tags|tasks|throttle|timeout|try|vars|vars_files|vars_prompt|while|with|yield)$)[\\w]*$'. See https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_variables.html
+host_vars/web1.yml:3: var-naming[no-keyword]: Variables names must not be Python keywords. (class) (vars: class)
+includes/shared.yml:3: name[missing]: All tasks should be named.
+inventory/hosts.yml:1: schema[inventory]: $.all Additional properties are not allowed ('foo' was unexpected). See https://docs.ansible.com/ansible/latest/inventory_guide/intro_inventory.html
+playbooks/args.yml:6: args[module]: Unsupported parameters for (basic.py) module: stat. Supported parameters include: _diff_peek, _original_basename, access_time, access_time_format, attributes, follow, force, group, mode, modification_time, modification_time_format, owner, path, recurse, selevel, serole, setype, seuser, src, state, unsafe_writes (attr, dest, name). (warning)
+playbooks/args.yml:10: args[module]: value of state must be one of: absent, directory, file, hard, link, touch, got: presnt (warning)
+playbooks/args.yml:10: risky-file-permissions: File permissions unset or incorrect.
+playbooks/args.yml:14: args[module]: missing required arguments: path (warning)
+playbooks/args_mutex.yml:7: inline-env-var: Command module does not accept setting environment variables inline.
+playbooks/bare_vars.yml:1: schema[playbook]: $[0].tasks[0].with_items 'my_list' does not match '^\\{[\\{%](.|[\r\n])*[\\}%]\\}$'
+playbooks/bare_vars.yml:8: deprecated-bare-vars: Possible bare variable 'my_list' used in a 'with_items' loop. You should use the full variable syntax ('{{ my_list }}') or convert it to a list if that is not really a variable.
+playbooks/become.yml:4: schema[playbook]: 'become_method' must be one of the currently available values: ansible.builtin.runas, ansible.builtin.su, ansible.builtin.sudo, ansible.netcommon.enable, community.general.doas, community.general.dzdo, community.general.ksu, community.general.machinectl, community.general.pbrun, community.general.pfexec, community.general.pmrun, community.general.sesu, community.general.sudosu, containers.podman.podman_unshare
+playbooks/become.yml:17: schema[playbook]: 'become_method' must be one of the currently available values: ansible.builtin.runas, ansible.builtin.su, ansible.builtin.sudo, ansible.netcommon.enable, community.general.doas, community.general.dzdo, community.general.ksu, community.general.machinectl, community.general.pbrun, community.general.pfexec, community.general.pmrun, community.general.sesu, community.general.sudosu, containers.podman.podman_unshare
+playbooks/commands.yml:6: command-instead-of-shell: Use shell only when shell functionality is required.
+playbooks/commands.yml:9: risky-shell-pipe: Shells that use pipes should set the pipefail option.
+playbooks/commands.yml:23: no-changed-when: Commands should not change things if nothing needs doing.
+playbooks/commands.yml:29: inline-env-var: Command module does not accept setting environment variables inline.
+playbooks/commands.yml:32: command-instead-of-module: curl used in place of get_url or uri module
+playbooks/commands.yml:35: command-instead-of-module: git used in place of git module
+playbooks/commands.yml:41: no-free-form: Avoid using free-form when calling module actions. (ansible.builtin.copy)
+playbooks/exemptions.yml:9: command-instead-of-module: git used in place of git module
+playbooks/exemptions.yml:12: command-instead-of-module: systemctl used in place of systemd module
+playbooks/exemptions.yml:15: command-instead-of-module: systemctl used in place of systemd module
+playbooks/exemptions.yml:18: inline-env-var: Command module does not accept setting environment variables inline.
+playbooks/exemptions.yml:23: package-latest: Package installs should not use latest.
+playbooks/fqcn.yml:6: fqcn[action-core]: Use FQCN for builtin module actions (debug).
+playbooks/fqcn.yml:12: fqcn[action-core]: Use FQCN for builtin module actions (debug).
+playbooks/fqcn.yml:14: deprecated-local-action: Do not use 'local_action', use 'delegate_to: localhost'.
+playbooks/indentation.yml:10: yaml[indentation]: Wrong indentation: expected 6 but found 4
+playbooks/indentation.yml:21: yaml[indentation]: Wrong indentation: expected 11 but found 6
+playbooks/indentation.yml:28: yaml[indentation]: Wrong indentation: expected 8 but found 10
+playbooks/jinja.yml:15: jinja[spacing]: Jinja2 spacing could be improved: {{ foo }} -> foo (warning)
+playbooks/jinja.yml:15: no-jinja-when: No Jinja2 in when.
+playbooks/jinja.yml:19: jinja[spacing]: Jinja2 spacing could be improved: foo==1 -> foo == 1 (warning)
+playbooks/jinja.yml:25: jinja[spacing]: Jinja2 spacing could be improved: {{ out.rc != 0 }} -> out.rc != 0 (warning)
+playbooks/jinja.yml:25: jinja[spacing]: Jinja2 spacing could be improved: {{ out.rc }} != 0 -> {{out.rc}} != 0 (warning)
+playbooks/jinja.yml:30: jinja[spacing]: Jinja2 spacing could be improved: {{polled is succeeded}} -> polled is succeeded (warning)
+playbooks/misc.yml:3: name[casing]: All names should start with an uppercase letter.
+playbooks/misc.yml:6: name[missing]: All tasks should be named.
+playbooks/misc.yml:8: name[missing]: All tasks should be named.
+playbooks/misc.yml:11: name[template]: Jinja templates should only be at the end of 'name'
+playbooks/misc.yml:14: ignore-errors: Use failed_when and specify error conditions instead of using ignore_errors.
+playbooks/misc.yml:23: package-latest: Package installs should not use latest.
+playbooks/misc.yml:27: latest[git]: Result of the command may vary on subsequent runs.
+playbooks/misc.yml:31: partial-become[task]: ``become_user`` should have a corresponding ``become`` at the play or task level.
+playbooks/misc.yml:35: literal-compare: Don't compare to literal True/False.
+playbooks/misc.yml:39: no-handler: Tasks that run when changed should likely be handlers.
+playbooks/misc.yml:43: key-order[task]: You can improve the task key order to: name, ansible.builtin.debug
+playbooks/misc.yml:46: no-relative-paths: The src argument should not use a relative path.
+playbooks/misc.yml:51: risky-file-permissions: File permissions unset or incorrect.
+playbooks/moves.yml:6: schema[moves]: with_flattened was moved to with_community.general.flattened in 2.10
+playbooks/moves.yml:11: schema[moves]: with_cartesian was moved to with_community.general.flattened in 2.10
+playbooks/noqa.yml:9: no-changed-when: Commands should not change things if nothing needs doing.
+playbooks/noqa.yml:11: no-changed-when: Commands should not change things if nothing needs doing.
+playbooks/noqa.yml:13: warning[outdated-tag]: Replaced outdated tag '301' with 'no-changed-when', replace it to avoid future errors (warning)
+playbooks/schema_type.yml:1: schema[playbook]: $[0].become_user True is not of type 'string'
+playbooks/schema_type.yml:3: partial-become[play]: ``become_user`` should have a corresponding ``become`` at the play or task level.
+playbooks/schema_vars_prompt.yml:1: schema[playbook]: $[0].vars_prompt[0] Additional properties are not allowed ('salt' was unexpected)
+playbooks/v6_commands.yml:9: command-instead-of-shell: Use shell only when shell functionality is required.
+playbooks/v6_commands.yml:12: args[module]: Unsupported parameters for (basic.py) module: warn. Supported parameters include: _raw_params, _uses_shell, argv, chdir, creates, executable, expand_argument_vars, removes, stdin, stdin_add_newline, strip_empty_ends. (warning)
+playbooks/v6_commands.yml:17: no-changed-when: Commands should not change things if nothing needs doing.
+playbooks/var_naming_roles.yml:9: var-naming[no-role-prefix]: Variables names from within roles should use web_ as a prefix. (register: included)
+playbooks/var_naming_roles.yml:13: var-naming[no-role-prefix]: Variables names from within roles should use web_ as a prefix. (vars: other_setting)
+playbooks/var_naming_roles.yml:13: var-naming[pattern]: Variables names should match ^*$ regex. (BadName) (vars: BadName)
+playbooks/var_naming_roles.yml:18: var-naming[no-jinja]: Variables names must not contain jinja2 templating. (set_fact: {{ fact_prefix }}_value)
+role_paths.yml:3: role-name[path]: Avoid using paths when importing roles. (sub/one_role)
+role_paths.yml:7: role-name[path]: Avoid using paths when importing roles. (sub/two_role)
+role_paths.yml:12: role-name[path]: Avoid using paths when importing roles. (sub/three_role)
+roles/bad-role:1: role-name: Role name bad-role does not match ``^*$`` pattern.
+roles/bad-role/meta/main.yml:1: meta-no-tags: Use 'galaxy_tags' rather than 'categories'
+roles/bad-role/meta/main.yml:1: schema[meta]: $.galaxy_info Additional properties are not allowed ('categories' was unexpected). See https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_reuse_roles.html#using-role-dependencies
+roles/deps/meta/main.yml:1: schema[meta]: $.dependencies[1] 'sub/two_role' is not of type 'object'. See https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_reuse_roles.html#role-dependencies
+roles/meta_named:1: role-name: Role name Bad_Name does not match ``^*$`` pattern.
+roles/meta_named/meta/main.yml:1: schema[meta]: $.galaxy_info.role_name 'Bad_Name' does not match '^+$'. See https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_reuse_roles.html#using-role-dependencies
+roles/web/defaults/main.yml:1: schema[vars]: $ 'port' does not match any of the regexes: '^(?!(False|None|True|and|any_errors_fatal|as|assert|async|await|become|become_exe|become_flags|become_method|become_user|break|check_mode|class|collections|connection|continue|debugger|def|del|diff|elif|else|environment|except|fact_path|finally|for|force_handlers|from|gather_facts|gather_subset|gather_timeout|global|handlers|hosts|if|ignore_errors|ignore_unreachable|import|in|is|lambda|max_fail_percentage|module_defaults|name|no_log|nonlocal|not|or|order|pass|port|post_tasks|pre_tasks|raise|remote_user|return|roles|run_once|serial|strategy|tags|tasks|throttle|timeout|try|vars|vars_files|vars_prompt|while|with|yield)$)[\\w]*$'. See https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_variables.html
+roles/web/defaults/main.yml:4: var-naming[no-reserved]: Variables names must not be Ansible reserved names. (port) (vars: port)
+roles/web/defaults/main.yml:5: var-naming[no-role-prefix]: Variables names from within roles should use web_ as a prefix. (vars: other_var)
+roles/web/defaults/main.yml:9: var-naming[no-role-prefix]: Variables names from within roles should use web_ as a prefix. (vars: ansible_port)
+roles/web/meta/main.yml:1: meta-no-tags: Tags must contain lowercase letters and digits only., invalid: 'Bad Tag'
+roles/web/meta/requirements.yml:1: schema[requirements]: $ {'foo': 'bar'} is not of type 'array'. See https://docs.ansible.com/ansible/latest/galaxy/user_guide.html#installing-roles-and-collections-from-the-same-requirements-yml-file
+roles/web/tasks/main.yml:21: role-name[path]: Avoid using paths when importing roles. (sub/one_role)
+roles/web/tasks/main.yml:23: var-naming[no-role-prefix]: Variables names from within roles should use one_role_ as a prefix. (vars: wrong_prefix)
+site.yml:5: name[play]: All plays should be named.
+site.yml:7: var-naming[pattern]: Variables names should match ^*$ regex. (BadImportVar)
+yaml/inconsistent.yml:6: yaml[indentation]: Wrong indentation: expected 2 but found 4
+yaml/text_rules.yml:3: yaml[truthy]: Truthy value should be one of 
+yaml/text_rules.yml:4: yaml[octal-values]: Forbidden implicit octal value "0644"
+yaml/text_rules.yml:5: yaml[octal-values]: Forbidden explicit octal value "0o644"
+yaml/text_rules.yml:6: yaml[trailing-spaces]: Trailing spaces
+yaml/text_rules.yml:7: yaml[comments]: Missing starting space in comment
+yaml/text_rules.yml:9: yaml[key-duplicates]: Duplication of key "key" in mapping
+yaml/text_rules.yml:12: yaml[empty-lines]: Too many blank lines (3 > 2)
+yaml/text_rules.yml:14: yaml[line-length]: Line too long (166 > 160 characters)
+yaml/text_rules.yml:15: yaml[new-line-at-end-of-file]: No new line character at the end of file

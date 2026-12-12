@@ -1,0 +1,30 @@
+---
+# name[unique] (25.x) never fires: upstream skips every task that lacks
+# a `__line__`, and the tasks a play hands it never have one. Repeated
+# names, across sections, inside a block and in another play.
+- name: Repeated task names
+  hosts: all
+  pre_tasks:
+    - name: Say hello
+      ansible.builtin.debug:
+        msg: one
+  tasks:
+    - name: Say hello
+      ansible.builtin.debug:
+        msg: two
+    - name: Grouped
+      block:
+        - name: Say hello
+          ansible.builtin.debug:
+            msg: inside a block
+  handlers:
+    - name: Grouped
+      ansible.builtin.debug:
+        msg: a handler named like a task
+
+- name: Another play
+  hosts: all
+  tasks:
+    - name: Say hello
+      ansible.builtin.debug:
+        msg: a play of its own

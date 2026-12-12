@@ -1,0 +1,18 @@
+---
+# The corpus without the files that fail to load or fail upstream's
+# syntax check (`-c .ansible-lint-clean`). ansible-lint 6.x reports
+# nothing else in a project with one such file, so this is what its
+# other rules are compared on. `include_removed.yml` fails only with
+# ansible-core 2.17 or later, but that is every core alint is tested on.
+exclude_paths:
+  - excluded/
+  - includes/static_setup.yml
+  - playbooks/include_removed.yml
+  - playbooks/malformed_block.yml
+  - playbooks/malformed_tasks.yml
+  - playbooks/missing_role.yml
+  - playbooks/schema_extra_key.yml
+  - playbooks/var_naming.yml
+  - roles/bad_deps/meta/main.yml
+  - roles/static_import/tasks/setup.yml
+  - yaml/broken.yml

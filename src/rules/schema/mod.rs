@@ -100,7 +100,7 @@ impl Rule for SchemaRule {
         let Some(dir) = file.collections.and_then(|c| c.schema_dir()) else {
             return;
         };
-        let Some((kind, id)) = schema_kind(file.rel_path, file.root) else {
+        let Some((kind, id)) = schema_kind(file.rel_path, file.root, file.upstream) else {
             return;
         };
         let instance = match file.root {
@@ -200,9 +200,30 @@ pub(crate) fn has_jinja(text: &str) -> bool {
 
 /// The schema upstream validates a file against, by the kind it gives
 /// the file: from the path, or for generic YAML from its first entry.
-fn schema_kind(rel_path: &str, root: Option<&Node>) -> Option<(&'static str, &'static str)> {
+fn schema_kind(
+    rel_path: &str,
+    root: Option<&Node>,
+    upstream: crate::upstream::Upstream,
+) -> Option<(&'static str, &'static str)> {
     use crate::ansible::kinds::{kind_of_path, Kind};
-    let kind = match kind_of_path(rel_path) {
+    let mut path_kind = kind_of_path(rel_path);
+    // Kinds ansible-lint 6.x did not have yet, whose files it read as
+    // plain YAML: `.ansible-lint.yml` beside `.ansible-lint`, a
+    // `changelog.yml` beside `changelog.yaml`, a playbook's
+    // `*.meta.yml` argument spec.
+    if upstream == crate::upstream::Upstream::V6 {
+        let file_name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+        let newer = match path_kind {
+            Kind::Other("ansible-lint-config") => file_name.starts_with(".ansible-lint."),
+            Kind::Other("changelog") => file_name.ends_with(".yml"),
+            Kind::Other("play-argspec") => true,
+            _ => false,
+        };
+        if newer {
+            path_kind = Kind::Yaml;
+        }
+    }
+    let kind = match path_kind {
         Kind::Playbook => "playbook",
         Kind::Tasks => "tasks",
         Kind::Vars => "vars",

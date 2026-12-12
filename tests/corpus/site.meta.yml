@@ -1,0 +1,6 @@
+---
+# schema[play-argspec] (25.x): a playbook's argument spec without the
+# `options` each entry needs.
+argument_specs:
+  main:
+    short_description: No options

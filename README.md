@@ -63,6 +63,7 @@ alint -x yaml,name[casing]   # skip rules or whole variants/tags
 alint -w fqcn                # demote a rule to warning
 alint -f pep8                # or json, sarif (for CI)
 alint --extra                # also report what ansible-lint has no rule for
+alint --ansible-lint-version 6.22   # find what ansible-lint 6.x would
 alint --fix                  # repair what can be repaired mechanically
 alint --diff                 # ...or just show what --fix would change
 alint -L                     # list rules
@@ -359,6 +360,99 @@ so neither `--extra` nor the language server turns them on; only
 | file classification | a bare list of task-shaped mappings is treated as a tasks file, wherever it lives |
 | reference following | from a single file: everything Ansible can reach, not only what ansible-lint follows (see above) |
 
+### Matching an older ansible-lint (`--ansible-lint-version`)
+
+What ansible-lint finds changes from release to release. By default alint
+matches the latest; it can also match **ansible-lint 6.x**, as of its last
+release, 6.22.2. The release is picked in this order:
+
+1. `--ansible-lint-version` (`6`, `6.22`, `6.22.2`, … or `latest`);
+2. the `ALINT_ANSIBLE_LINT_VERSION` environment variable;
+3. the installed ansible-lint: the one the `ansible-lint` on `PATH` runs
+   from (where alint already looks for ansible-core), read from its
+   package metadata without running it;
+4. otherwise the latest.
+
+So on a machine whose CI image has ansible-lint 6.22 installed, plain
+`alint` already finds what that ansible-lint finds. A run matching 6.x
+ends its summary with `matching ansible-lint 6.22`. The language server
+picks the release the same way, without the flag.
+
+Every release from 24.x on is matched as the latest. 25.x finds the same
+on alint's test corpus, except for two exemptions that came in 26.x.
+24.x differs in the ways `tests/corpus/versions.txt` lists, and alint
+does not reproduce those.
+
+What is different under 6.x:
+
+- **A missing role is a syntax failure.** 6.x's syntax check fails on
+  a role Ansible would not find, so alint reports one as
+  `syntax-check[specific]` too: one named in a play's `roles:`, by an
+  `import_role` in what Ansible loads with the playbook or role, or in a
+  role's `dependencies`. A role named in the project's own
+  `requirements.yml` (or `roles/`, `collections/` or `tests/` one) counts
+  as installed, since ansible-lint installs those before it lints; one
+  named only in a `requirements.yml` further down does not. Latest keeps
+  this to `role-not-found`, under `--extra`.
+- **The rules as 6.22 had them:**
+  - `command-instead-of-module`: the shorter read-only list (no
+    `git clean`, `yum history`/`info`, or `systemctl get-default`,
+    `reset-failed`, `set-environment`, `unset-environment`), and
+    `warn: false` still silences it.
+  - `command-instead-of-shell`: `!` does not count as a shell feature.
+  - `inline-env-var`: `warn` is an expected parameter; `argv` and
+    `expand_argument_vars` are not.
+  - `no-free-form`: a parameter counts only at the start of a command
+    line.
+  - `no-changed-when`: `async` with `poll: 0` is not exempt.
+  - `package-latest`: `download_only` is not exempt.
+  - `args`: every module with a `main()` is validated, whatever action
+    plugin stands in front of it (`command`, `copy`, `service`, `dnf`,
+    …), and there is no `cmd`/`argv` check.
+  - `var-naming`: a role's `set_fact` and `register` are not held to its
+    prefix (only a `register` on an `include_role` is, to the included
+    role's). A fully qualified role's own name is the prefix
+    (`acme.tools.web` → `web_`). `ansible_*` names need it too,
+    templated names are `var-naming[no-jinja]`, and the pattern applies
+    to variables for a fully qualified role.
+  - `role-name[path]`: nothing is reported for a role's dependencies
+    when one of them is a bare name rather than a `role:` mapping (6.x
+    failed on it).
+  - `galaxy`: `version-incorrect` below 1.0.0. `eda` is no categorizing
+    tag. `changelogs/changelog.yml` is no changelog. No `tags-format`,
+    `tags-length`, `tags-count`, `no-repository` or `no-license`.
+  - `meta-runtime`: the supported list is 2.14 to 2.16, and
+    `supported_ansible_also` does not extend it.
+  - `no-handler`: a tasks file whose path contains `handlers` counts as
+    a handlers file.
+- **And around them:** a `# noqa` on a line of its own does not reach
+  the next line. A file that is not YAML is
+  `load-failure[runtimeerror]`. `.ansible-lint.yml` and
+  `.ansible-lint.yaml` are neither found as the config nor validated as
+  one. `changelogs/changelog.yml` and playbook argument specs
+  (`*.meta.yml`) are plain YAML.
+
+What alint does not reproduce is where 6.x gives up. While any file
+fails to load or fails its syntax check, 6.x reports those failures and
+nothing else, for the whole project. alint reports the failures and then
+lints the rest, as it does for the latest (see
+[What a default run promises](#what-a-default-run-promises)). The rules
+are 6.22's either way. A project without such a failure gets the same
+findings from both.
+
+Some of what differs between releases comes from what is installed, not
+from alint, and follows it automatically. The JSON schemas are read from
+the installed ansible-lint, so a 6.22 install validates against 6.22's.
+Modules, their documentation and their removal are read from the
+installed ansible-core: with ansible-core 2.16, which still loads
+`include`, a playbook using it passes the syntax check and gets
+`deprecated-module` instead.
+
+Releases before 6.22 are matched as 6.22.2. Each of the differences
+above is checked against 6.22.2 itself on alint's test corpus
+(`scripts/corpus-compare.py --ansible-lint-version 6.22.2`); the
+differences the corpus does not reach are not known.
+
 ## Editor integration (LSP)
 
 `alint --lsp` runs as a language server on stdin/stdout, linting the
@@ -473,6 +567,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `risky-shell-pipe` | `\|` without pipefail (`\|\|` is not a pipe, nor a Jinja filter in `{{ }}`/`{% %}`) |
 | `risky-file-permissions` | creating modules need `mode`; `create: true` modules included |
 | `deprecated-local-action` | |
+| `deprecated-module` | upstream's list (`include`, `docker`, `ec2_vpc`, …); a module the installed ansible-core has removed is left to `syntax-check` |
 | `deprecated-bare-vars` | `with_items: users` (a bare name, or a fully qualified one) instead of `{{ users }}`, with upstream's per-lookup exceptions (`with_fileglob` globs, `with_filetree` directories, `with_sequence`…) |
 | `ignore-errors` | exempt when `register` is used |
 | `package-latest` | `state: latest` on upstream's 26 package managers, exempt with `version`, `only_upgrade`, `update_only` or `download_only`; another collection's FQCN (`community.general.pacman`) and `dnf5` under `--extra` |

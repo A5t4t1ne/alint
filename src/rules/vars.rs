@@ -30,6 +30,7 @@ use crate::ansible::keywords::{
 };
 use crate::ansible::{FileKind, LintFile, Play, Task};
 use crate::rules::{Ctx, Rule};
+use crate::upstream::Upstream;
 use crate::yaml::Node;
 
 pub struct VarNamingRule;
@@ -54,8 +55,7 @@ impl Rule for VarNamingRule {
             return;
         }
         if let Some(root) = file.root {
-            let prefix = file.role;
-            check_map_keys(root, prefix, ctx);
+            check_map_keys(root, Prefix::of_role(file.role), ctx);
         }
     }
 
@@ -63,7 +63,7 @@ impl Rule for VarNamingRule {
         // A play's own `vars:` belong to the play, not to any role, so
         // nothing here imposes a prefix.
         if let Some(vars) = play.get("vars") {
-            check_map_keys(vars, None, ctx);
+            check_map_keys(vars, Prefix::NONE, ctx);
         }
         for entry in play.get("roles").and_then(Node::as_seq).unwrap_or(&[]) {
             // `roles: [common]` — a bare name, with no variables to check.
@@ -75,7 +75,7 @@ impl Rule for VarNamingRule {
                 .or_else(|| entry.get("name"))
                 .and_then(Node::as_str)
                 .unwrap_or_default();
-            let prefix = prefix_from_role_name(name);
+            let prefix = prefix_from_role_name(name, ctx.file.upstream);
             // Variables can be passed either inline beside the role name
             // or under `vars:`; both are the role's variables.
             for (key, _) in pairs {
@@ -94,12 +94,20 @@ impl Rule for VarNamingRule {
     }
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
-        let role = ctx.file.role;
+        let upstream = ctx.file.upstream;
+        let included = included_role_prefix(task, upstream);
+        // ansible-lint 6.x held `set_fact` and `register` to the prefix
+        // of the role the task itself includes, which `set_fact` never
+        // does: in a role's tasks, neither was checked against the role.
+        let role = match upstream {
+            Upstream::V6 => included,
+            Upstream::Latest => Prefix::of_role(ctx.file.role),
+        };
         if let Some(vars) = task.get("vars") {
             // A task's `vars:` are scoped to that task and need no
             // prefix — unless the task is handing them to a role, which
             // is exactly the case `include_role:` covers.
-            check_map_keys(vars, included_role_prefix(task), ctx);
+            check_map_keys(vars, included, ctx);
         }
         if let Some(action) = &task.action {
             if action.short_module() == "set_fact" {
@@ -116,18 +124,44 @@ impl Rule for VarNamingRule {
     }
 }
 
+/// The prefix variables must carry, and where it came from.
+#[derive(Clone, Copy)]
+struct Prefix<'a> {
+    /// The role's name, when there is a role to prefix with.
+    role: Option<&'a str>,
+    /// The variables are handed to a role named by its collection
+    /// (`acme.tools.web`). Since 24.x upstream leaves their names to that
+    /// collection's conventions and does not check them against the
+    /// pattern either.
+    fqcn: bool,
+}
+
+impl<'a> Prefix<'a> {
+    const NONE: Prefix<'static> = Prefix {
+        role: None,
+        fqcn: false,
+    };
+
+    fn of_role(role: Option<&'a str>) -> Self {
+        Prefix { role, fqcn: false }
+    }
+}
+
 /// The prefix a task's `vars:` must carry, which is only ever set when
 /// the task passes them into a role.
-fn included_role_prefix<'a>(task: &'a Task<'_>) -> Option<&'a str> {
-    let action = task.action.as_ref()?;
+fn included_role_prefix<'a>(task: &'a Task<'_>, upstream: Upstream) -> Prefix<'a> {
+    let Some(action) = task.action.as_ref() else {
+        return Prefix::NONE;
+    };
     if !matches!(action.short_module(), "include_role" | "import_role") {
-        return None;
+        return Prefix::NONE;
     }
     prefix_from_role_name(
         action
             .arg("name")
             .and_then(Node::as_str)
             .unwrap_or_default(),
+        upstream,
     )
 }
 
@@ -135,13 +169,35 @@ fn included_role_prefix<'a>(task: &'a Task<'_>) -> Option<&'a str> {
 ///
 /// A collection-qualified name yields none: whether the prefix should
 /// then be the collection, the role, or both is genuinely ambiguous, and
-/// ansible-lint declines to guess. So do we.
-fn prefix_from_role_name(name: &str) -> Option<&str> {
+/// ansible-lint declines to guess. So do we. ansible-lint 6.x did guess:
+/// the role's own name, the last part of `acme.tools.web`.
+fn prefix_from_role_name(name: &str, upstream: Upstream) -> Prefix<'_> {
+    if upstream == Upstream::V6 {
+        let separator = if name.contains('/') { '/' } else { '.' };
+        return Prefix::of_role(
+            name.rsplit(separator)
+                .next()
+                .filter(|part| !part.is_empty()),
+        );
+    }
+    let fqcn = is_fqcn(name);
     if name.contains('.') {
-        return None;
+        return Prefix { role: None, fqcn };
     }
     // `roles/../common` and `common` name the same role.
-    name.rsplit('/').next().filter(|part| !part.is_empty())
+    Prefix {
+        role: name.rsplit('/').next().filter(|part| !part.is_empty()),
+        fqcn,
+    }
+}
+
+/// Upstream's `is_fqcn`: three or more dotted words, `ns.collection.role`.
+fn is_fqcn(name: &str) -> bool {
+    let parts: Vec<&str> = name.split('.').collect();
+    (3..=101).contains(&parts.len())
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_'))
 }
 
 /// Keys of a `roles:` entry that configure how the role runs rather than
@@ -153,11 +209,11 @@ fn is_role_entry_keyword(key: &str) -> bool {
     is_task_keyword(key) || matches!(key, "role" | "port")
 }
 
-fn check_map_keys(node: &Node, prefix: Option<&str>, ctx: &mut Ctx) {
+fn check_map_keys(node: &Node, prefix: Prefix, ctx: &mut Ctx) {
     check_map_keys_except(node, &[], prefix, ctx);
 }
 
-fn check_map_keys_except(node: &Node, except: &[&str], prefix: Option<&str>, ctx: &mut Ctx) {
+fn check_map_keys_except(node: &Node, except: &[&str], prefix: Prefix, ctx: &mut Ctx) {
     let Some(entries) = node.as_map() else { return };
     for (key, _) in entries {
         let Some(name) = key.as_str() else {
@@ -179,7 +235,7 @@ fn check_map_keys_except(node: &Node, except: &[&str], prefix: Option<&str>, ctx
 /// them. The order is what decides *which* complaint a name that breaks
 /// several rules gets, and telling someone their reserved name also
 /// wants a role prefix is advice about a name they cannot keep anyway.
-fn report_if_invalid(name: &str, node: &Node, prefix: Option<&str>, ctx: &mut Ctx) {
+fn report_if_invalid(name: &str, node: &Node, prefix: Prefix, ctx: &mut Ctx) {
     // Variables Ansible expects people to set, whatever they are named.
     if is_allowed_special_var_name(name) {
         return;
@@ -216,11 +272,19 @@ fn report_if_invalid(name: &str, node: &Node, prefix: Option<&str>, ctx: &mut Ct
         );
         return;
     }
-    // Templated names cannot be judged statically.
+    // Templated names cannot be judged statically. ansible-lint 6.x
+    // reported them all the same.
     if name.contains("{{") {
+        if ctx.file.upstream == Upstream::V6 {
+            ctx.report(
+                "var-naming[no-jinja]",
+                node.span,
+                format!("Variable names must not contain Jinja templating (found `{name}`)"),
+            );
+        }
         return;
     }
-    if !is_valid_var_name(name) {
+    if !is_valid_var_name(name) && !(prefix.fqcn && ctx.file.upstream == Upstream::Latest) {
         ctx.report(
             "var-naming[pattern]",
             node.span,
@@ -228,8 +292,11 @@ fn report_if_invalid(name: &str, node: &Node, prefix: Option<&str>, ctx: &mut Ct
         );
         return;
     }
-    if let Some(prefix) = prefix.filter(|p| is_role_name(p)) {
-        if needs_role_prefix(name, prefix) {
+    if !is_valid_var_name(name) {
+        return;
+    }
+    if let Some(prefix) = prefix.role.filter(|p| is_role_name(p)) {
+        if needs_role_prefix(name, prefix, ctx.file.upstream) {
             ctx.report(
                 "var-naming[no-role-prefix]",
                 node.span,
@@ -249,9 +316,12 @@ fn report_if_invalid(name: &str, node: &Node, prefix: Option<&str>, ctx: &mut Ct
 /// role they are set. A leading underscore marks a variable as private
 /// but says nothing about what it should be called, so it is stripped
 /// before either comparison.
-fn needs_role_prefix(name: &str, prefix: &str) -> bool {
+///
+/// ansible-lint 6.x had no such exemption: only its few allowed special
+/// names (`ansible_host`, `ansible_user`, ...) escaped the prefix.
+fn needs_role_prefix(name: &str, prefix: &str, upstream: Upstream) -> bool {
     let bare = name.trim_start_matches('_');
-    !bare.starts_with("ansible_")
+    (upstream == Upstream::V6 || !bare.starts_with("ansible_"))
         && !bare
             .strip_prefix(prefix)
             .is_some_and(|rest| rest.starts_with('_'))
@@ -282,7 +352,59 @@ fn is_valid_var_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::rules::testutil::{has_rule, lint, lint_tasks};
+    use crate::rules::testutil::{has_rule, lint, lint_as_v6, lint_tasks};
+
+    const INCLUDE_FQCN_ROLE: &str = "\
+- name: T
+  ansible.builtin.include_role:
+    name: acme.tools.web
+  vars:
+    BadName: 1
+    other_setting: 2
+  register: included
+";
+
+    /// Since 24.x, variables handed to a role named by its collection are
+    /// that collection's business: neither the pattern nor a prefix.
+    #[test]
+    fn variables_for_a_collection_role_are_left_alone() {
+        let results = lint("playbooks/tasks/x.yml", INCLUDE_FQCN_ROLE);
+        assert!(!has_rule(&results, "var-naming[pattern]"), "{results:?}");
+        assert!(
+            !has_rule(&results, "var-naming[no-role-prefix]"),
+            "{results:?}"
+        );
+    }
+
+    /// 6.x took the role's own name for the prefix, held the include's
+    /// `register` to it too, and checked the pattern.
+    #[test]
+    fn ansible_lint_6_prefixed_a_collection_role_with_its_name() {
+        let results = lint_as_v6("playbooks/tasks/x.yml", INCLUDE_FQCN_ROLE);
+        assert!(has_rule(&results, "var-naming[pattern]"), "{results:?}");
+        let prefixed = results
+            .iter()
+            .filter(|(id, _)| id == "var-naming[no-role-prefix]")
+            .count();
+        assert_eq!(prefixed, 2, "other_setting and included: {results:?}");
+    }
+
+    /// 6.x checked neither `set_fact` nor `register` in a role's tasks
+    /// against the role, and reported templated names.
+    #[test]
+    fn ansible_lint_6_on_facts_and_templated_names() {
+        let src =
+            "- name: T\n  ansible.builtin.set_fact:\n    unprefixed: 1\n    \"{{ x }}_y\": 2\n";
+        let v6 = lint_as_v6("roles/web/tasks/main.yml", src);
+        assert!(!has_rule(&v6, "var-naming[no-role-prefix]"), "{v6:?}");
+        assert!(has_rule(&v6, "var-naming[no-jinja]"), "{v6:?}");
+        let latest = lint_tasks(src);
+        assert!(
+            has_rule(&latest, "var-naming[no-role-prefix]"),
+            "{latest:?}"
+        );
+        assert!(!has_rule(&latest, "var-naming[no-jinja]"), "{latest:?}");
+    }
 
     #[test]
     fn non_ascii_and_non_string_names_have_their_own_variants() {

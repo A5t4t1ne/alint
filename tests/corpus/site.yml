@@ -1,0 +1,7 @@
+---
+# A playbook found by its content when its only key is the fully
+# qualified `ansible.builtin.import_playbook` (25.x); var-naming shows it
+# is linted as one.
+- ansible.builtin.import_playbook: playbooks/clean.yml
+  vars:
+    BadImportVar: 1

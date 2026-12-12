@@ -77,6 +77,9 @@ pub struct LintFile<'a> {
     /// `None` where none should be consulted. See
     /// [`crate::config::Config::collections`].
     pub collections: Option<&'a crate::ansible::collections::Collections>,
+    /// The ansible-lint release whose findings to match. See
+    /// [`crate::upstream`].
+    pub upstream: crate::upstream::Upstream,
 }
 
 /// Filesystem context for the handful of checks that must ask about

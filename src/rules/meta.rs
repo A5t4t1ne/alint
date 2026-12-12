@@ -28,6 +28,10 @@ use crate::rules::{Ctx, Rule};
 /// ansible-lint on real collections, so it stays.
 pub const SUPPORTED_ANSIBLE: &[&str] = &["2.15.", "2.16.", "2.17.", "2.18.", "2.19."];
 
+/// ansible-lint 6.x's list, which `supported_ansible_also` could not
+/// extend yet: that key came with 24.x.
+const V6_SUPPORTED_ANSIBLE: &[&str] = &["2.14.", "2.15.", "2.16."];
+
 pub struct MetaRuntimeRule;
 
 impl Rule for MetaRuntimeRule {
@@ -61,12 +65,18 @@ impl Rule for MetaRuntimeRule {
             return;
         };
 
-        let supported = SUPPORTED_ANSIBLE
+        let (listed, also): (&[&str], &[String]) = match ctx.file.upstream {
+            crate::upstream::Upstream::V6 => (V6_SUPPORTED_ANSIBLE, &[]),
+            crate::upstream::Upstream::Latest => {
+                (SUPPORTED_ANSIBLE, ctx.file.supported_ansible_also)
+            }
+        };
+        let supported = listed
             .iter()
             .copied()
-            .chain(ctx.file.supported_ansible_also.iter().map(String::as_str));
+            .chain(also.iter().map(String::as_str));
         if !supported.into_iter().any(|version| spec.contains(version)) {
-            let wanted: Vec<String> = SUPPORTED_ANSIBLE
+            let wanted: Vec<String> = listed
                 .iter()
                 .map(|version| format!(">={version}0"))
                 .collect();

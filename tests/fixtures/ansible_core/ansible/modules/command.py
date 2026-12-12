@@ -14,6 +14,10 @@ options:
     type: path
   removes:
     type: path
+  argv:
+    type: list
+  expand_argument_vars:
+    type: bool
 '''
 
 

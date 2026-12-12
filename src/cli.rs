@@ -59,6 +59,13 @@ pub struct Args {
     #[arg(long = "extra")]
     pub extra: bool,
 
+    /// Match the findings of this ansible-lint release: 6.x (reproduced as
+    /// 6.22) or 24.x and later (as the latest). Default: the version of the
+    /// installed ansible-lint, else the latest. Also read from the
+    /// ALINT_ANSIBLE_LINT_VERSION environment variable
+    #[arg(long, value_name = "VERSION")]
+    pub ansible_lint_version: Option<String>,
+
     /// Apply fixes for rules that can be repaired mechanically, rewriting
     /// files in place
     #[arg(long)]

@@ -25,6 +25,7 @@
 use std::collections::HashMap;
 
 use crate::config::id_matches;
+use crate::upstream::Upstream;
 use crate::yaml::Span;
 
 /// Rule ids ansible-lint has retired, and what each is called now
@@ -123,6 +124,11 @@ pub enum Directive {
 pub type NoqaMap = HashMap<u32, Directive>;
 
 pub fn parse(content: &str) -> NoqaMap {
+    parse_as(content, Upstream::Latest)
+}
+
+/// [`parse`] the way the given ansible-lint release reads directives.
+pub fn parse_as(content: &str, upstream: Upstream) -> NoqaMap {
     let mut map = NoqaMap::new();
     let lines: Vec<&str> = content.lines().collect();
     for (idx, line) in lines.iter().enumerate() {
@@ -132,7 +138,12 @@ pub fn parse(content: &str) -> NoqaMap {
     }
     // A `# noqa` alone on its line (indentation aside) also covers the
     // next non-empty line — upstream's `_continue_skip_next_lines`, which
-    // is how a comment above a multi-line value silences it.
+    // is how a comment above a multi-line value silences it. 6.x had no
+    // such thing: there, the comment reaches only the node it is
+    // attached to, which for a comment between two tasks is the first.
+    if upstream == Upstream::V6 {
+        return map;
+    }
     let own_line: Vec<(usize, Directive)> = lines
         .iter()
         .enumerate()
@@ -237,6 +248,15 @@ pub fn find_directive(line: &str) -> Option<(usize, Directive)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 6.x did not carry a `# noqa` on a line of its own to the next one.
+    #[test]
+    fn an_own_line_directive_reaches_the_next_line_since_24() {
+        let src = "- name: A\n  command: x\n# noqa: no-changed-when\n- name: B\n";
+        assert!(parse(src).contains_key(&4));
+        assert!(!parse_as(src, Upstream::V6).contains_key(&4));
+        assert!(parse_as(src, Upstream::V6).contains_key(&3));
+    }
 
     #[test]
     fn blanket_and_specific_directives() {

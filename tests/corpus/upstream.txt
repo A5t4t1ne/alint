@@ -1,6 +1,8 @@
 # ansible-lint 26.11.0, ansible-core 2.22.0: ansible-lint --nocolor -f pep8, run in tests/corpus
 .github/workflows/ci.yml:9: yaml[indentation][/]: Wrong indentation: expected 6 but found 4
 changelogs/changelog.yaml:1: schema[changelog][/]: $ None is not of type 'object'. See https://github.com/ansible-community/antsibull-changelog/blob/main/docs/changelog.yaml-format.md
+collection/galaxy.yml:1: galaxy[no-license]: galaxy.yaml should have a license or license_file key for publication to Galaxy. See https://docs.ansible.com/projects/ansible/latest/dev_guide/collections_galaxy_meta.html
+collection/galaxy.yml:1: galaxy[no-repository]: galaxy.yaml should have a repository key for publication to Galaxy. See https://docs.ansible.com/projects/ansible/latest/dev_guide/collections_galaxy_meta.html
 execution-environment.yml:1: schema[execution-environment]: $.version 3 is not one of [1]. See https://docs.ansible.com/projects/builder/en/latest/definition/[/]
 group_vars/all.yml:4:1: var-naming[pattern][/]: Variables names should match ^[a-z_][a-z0-9_]*$ regex. (BadName) (vars: BadName)
 group_vars/vault_tag.yml:6:1: var-naming[pattern][/]: Variables names should match ^[a-z_][a-z0-9_]*$ regex. (Bad_Name) (vars: Bad_Name)
@@ -13,6 +15,7 @@ playbooks/args.yml:6: args[module][/]: Unsupported parameters for (basic.py) mod
 playbooks/args.yml:10: args[module][/]: value of state must be one of: absent, directory, file, hard, link, touch, got: presnt (warning)
 playbooks/args.yml:10: risky-file-permissions: File permissions unset or incorrect.
 playbooks/args.yml:14: args[module][/]: missing required arguments: path (warning)
+playbooks/args_mutex.yml:7: args[module][/]: Module arguments {'argv', 'cmd'} are mutually exclusive (warning)
 playbooks/bare_vars.yml:1: schema[playbook][/]: $[0].tasks[0].with_items 'my_list' does not match '^\\{[\\{%](.|[\r\n])*[\\}%]\\}$'[/]
 playbooks/bare_vars.yml:8: deprecated-bare-vars: Possible bare variable 'my_list' used in a 'with_items' loop. You should use the full variable syntax ('{{ my_list }}') or convert it to a list if that is not really a variable.
 playbooks/become.yml:7:18: schema[playbook][/]: 'become_method' must be one of the currently available values: ansible.builtin.runas, ansible.builtin.su, ansible.builtin.sudo, ansible.netcommon.enable, community.general.doas, community.general.dzdo, community.general.ksu, community.general.machinectl, community.general.pbrun, community.general.pfexec, community.general.pmrun, community.general.run0, community.general.sesu, community.general.sudosu, containers.podman.podman_unshare
@@ -53,6 +56,7 @@ playbooks/misc.yml:42:13: no-handler: Tasks that run when changed should likely 
 playbooks/misc.yml:43: key-order[task][/]: You can improve the task key order to: name, ansible.builtin.debug
 playbooks/misc.yml:46: no-relative-paths: The src argument should not use a relative path.
 playbooks/misc.yml:51: risky-file-permissions: File permissions unset or incorrect.
+playbooks/missing_role.yml:8:7: syntax-check[specific][/]: The role 'not_installed_role' was not found in: /tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/f-26.11.0/playbooks/roles:/tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/f-26.11.0/.ansible/roles:/tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/f-26.11.0/roles:/home/dave/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles:/tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/f-26.11.0/playbooks
 playbooks/moves.yml:6: schema[moves][/]: with_flattened was moved to with_community.general.flattened in 2.10
 playbooks/moves.yml:11: schema[moves][/]: with_cartesian was moved to with_community.general.flattened in 2.10
 playbooks/noqa.yml:11: no-changed-when: Commands should not change things if nothing needs doing.
@@ -61,6 +65,8 @@ playbooks/schema_extra_key.yml:5:3: syntax-check[specific][/]: 'not_a_keyword' i
 playbooks/schema_type.yml:1: schema[playbook][/]: $[0].become_user True is not of type 'string'[/]
 playbooks/schema_type.yml:3:3: partial-become[play][/]: ``become_user`` should have a corresponding ``become`` at the same level as itself.
 playbooks/schema_vars_prompt.yml:1: schema[playbook][/]: $[0].vars_prompt[0] Additional properties are not allowed ('salt' was unexpected)[/]
+playbooks/v6_commands.yml:12: command-instead-of-module: git used in place of git module
+playbooks/v6_commands.yml:12: inline-env-var: Command module does not accept setting environment variables inline.
 playbooks/var_naming.yml:7:5: syntax-check[specific][/]: Invalid variable name 'accent_é'.
 role_paths.yml:3:3: role-name[path][/]: Avoid using paths when importing roles. (sub/one_role)
 role_paths.yml:7:7: role-name[path][/]: Avoid using paths when importing roles. (sub/two_role)
@@ -77,12 +83,17 @@ roles/static_import/tasks/setup.yml:3:3: syntax-check[specific][/]: 'delegate_to
 roles/web/defaults/main.yml:1: schema[vars][/]: $ 'port' does not match any of the regexes: '^(?!(False|None|True|and|any_errors_fatal|as|assert|async|await|become|become_exe|become_flags|become_method|become_user|break|check_mode|class|collections|connection|continue|debugger|def|del|diff|elif|else|environment|except|fact_path|finally|for|force_handlers|from|gather_facts|gather_subset|gather_timeout|global|handlers|hosts|if|ignore_errors|ignore_unreachable|import|in|is|lambda|max_fail_percentage|module_defaults|name|no_log|nonlocal|not|or|order|pass|port|post_tasks|pre_tasks|raise|remote_user|return|roles|run_once|serial|strategy|tags|tasks|throttle|timeout|try|validate_argspec|vars|vars_files|vars_prompt|while|with|yield)$)[a-zA-Z_][\\w]*$'. See https://docs.ansible.com/projects/ansible/latest/playbook_guide/playbooks_variables.html
 roles/web/defaults/main.yml:4:1: var-naming[no-reserved]: Variables names must not be Ansible reserved names. (port) (vars: port)
 roles/web/defaults/main.yml:5:1: var-naming[no-role-prefix]: Variables names from within roles should use web_ as a prefix. (vars: other_var)
+roles/web/handlers/main.yml:8:5: var-naming[no-role-prefix]: Variables names from within roles should use web_ as a prefix. (set_fact: restarted_at)
 roles/web/meta/main.yml:1: meta-no-tags: Tags must contain lowercase letters and digits only., invalid: 'Bad Tag'
 roles/web/meta/requirements.yml:1: schema[requirements][/]: $ {'foo': 'bar'} is not of type 'array'. See https://docs.ansible.com/projects/ansible/latest/galaxy/user_guide.html#installing-roles-and-collections-from-the-same-requirements-yml-file
+roles/web/tasks/handlers_helper.yml:8:9: no-handler: Tasks that run when changed should likely be handlers.
 roles/web/tasks/main.yml:3:5: var-naming[no-role-prefix]: Variables names from within roles should use web_ as a prefix. (set_fact: unprefixed_fact)
 roles/web/tasks/main.yml:9:13: var-naming[no-role-prefix]: Variables names from within roles should use web_ as a prefix. (register: unprefixed_result)
 roles/web/tasks/main.yml:19: role-name[path][/]: Avoid using paths when importing roles. (sub/one_role)
 roles/web/tasks/main.yml:24:5: var-naming[no-role-prefix]: Variables names from within roles should use one_role_ as a prefix. (vars: wrong_prefix)
+site.meta.yml:1: schema[play-argspec]: $.argument_specs.main 'options' is a required property. See https://docs.ansible.com/projects/ansible/latest/collections/ansible/builtin/validate_argument_spec_module.html
+site.yml:5:3: name[play][/]: All plays should be named.
+site.yml:7:5: var-naming[pattern][/]: Variables names should match ^[a-z_][a-z0-9_]*$ regex. (BadImportVar)
 yaml/broken.yml:4:2: load-failure[yaml][/]: Failed to load YAML file (warning)
 yaml/inconsistent.yml:6: yaml[indentation][/]: Wrong indentation: expected 2 but found 4
 yaml/text_rules.yml:3: yaml[truthy][/]: Truthy value should be one of [false, true]
