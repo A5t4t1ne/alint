@@ -373,6 +373,10 @@ release, 6.22.2. The release is picked in this order:
    package metadata without running it;
 4. otherwise the latest.
 
+`alint --ansible-lint-version list` shows the releases alint can
+match, the exact version each is tested against, and which one it
+selects on this machine, and why.
+
 So on a machine whose CI image has ansible-lint 6.22 installed, plain
 `alint` already finds what that ansible-lint finds. A run matching 6.x
 ends its summary with `matching ansible-lint 6.22`. The language server
