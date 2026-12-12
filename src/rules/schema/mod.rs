@@ -92,8 +92,13 @@ impl Rule for SchemaRule {
             return;
         }
         // A playbook Ansible cannot load fails upstream's syntax check,
-        // and a file that fails it is not validated (nor its tasks).
-        if super::syntax_check::first_error(file).is_some() {
+        // and a file that fails it is not validated (nor its tasks). Until
+        // 25.x upstream recorded a role's failure against the role rather
+        // than against the file in it (a `meta/main.yml`, a tasks file),
+        // so those were still validated.
+        let own_failure = file.kind == crate::ansible::FileKind::Playbook
+            || file.upstream >= crate::upstream::Upstream::V25;
+        if own_failure && super::syntax_check::first_error(file).is_some() {
             ctx.flag_file();
             return;
         }
@@ -207,21 +212,22 @@ fn schema_kind(
 ) -> Option<(&'static str, &'static str)> {
     use crate::ansible::kinds::{kind_of_path, Kind};
     let mut path_kind = kind_of_path(rel_path);
-    // Kinds ansible-lint 6.x did not have yet, whose files it read as
-    // plain YAML: `.ansible-lint.yml` beside `.ansible-lint`, a
-    // `changelog.yml` beside `changelog.yaml`, a playbook's
-    // `*.meta.yml` argument spec.
-    if upstream == crate::upstream::Upstream::V6 {
-        let file_name = rel_path.rsplit('/').next().unwrap_or(rel_path);
-        let newer = match path_kind {
-            Kind::Other("ansible-lint-config") => file_name.starts_with(".ansible-lint."),
-            Kind::Other("changelog") => file_name.ends_with(".yml"),
-            Kind::Other("play-argspec") => true,
-            _ => false,
-        };
-        if newer {
-            path_kind = Kind::Yaml;
+    // Kinds an older release did not have yet, whose files it read as
+    // plain YAML: `.ansible-lint.yml` beside `.ansible-lint` and a
+    // `changelog.yml` beside `changelog.yaml` (24.x), a playbook's
+    // `*.meta.yml` argument spec (25.x).
+    use crate::upstream::Upstream;
+    let file_name = rel_path.rsplit('/').next().unwrap_or(rel_path);
+    let newer = match path_kind {
+        Kind::Other("ansible-lint-config") => {
+            upstream < Upstream::V24 && file_name.starts_with(".ansible-lint.")
         }
+        Kind::Other("changelog") => upstream < Upstream::V24 && file_name.ends_with(".yml"),
+        Kind::Other("play-argspec") => upstream < Upstream::V25,
+        _ => false,
+    };
+    if newer {
+        path_kind = Kind::Yaml;
     }
     let kind = match path_kind {
         Kind::Playbook => "playbook",

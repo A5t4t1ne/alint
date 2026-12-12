@@ -21,16 +21,17 @@ syntax check). Each file says at the top what it is about.
   release alint finds here with the real installed ansible, and lists
   every difference not explained in `divergences.txt`.
 - `upstream-<version>.txt` — the same, from an older ansible-lint
-  release (and `upstream-<version>-clean.txt` under
-  `.ansible-lint-clean`), and `versions.txt` — each way 24.x and 25.x
-  differ from `upstream.txt`, with the upstream commit behind it.
-  alint reproduces 6.22.2, and `scripts/corpus-compare.py
-  --ansible-lint-version 6.22.2` checks it against both 6.22.2 files,
-  expecting the differences in `divergences-6.22.2.txt`; it needs
-  6.22.2's ansible-core and collections on `PATH`, as when they were
-  captured. 24.x and 25.x are references only. To capture one, install
-  the release in its own virtualenv, with the `ansible` package for its
-  collections and every dependency frozen at its release date:
+  release (and `upstream-6.22.2-clean.txt` under `.ansible-lint-clean`),
+  and `versions.txt` — each way 24.x and 25.x differ from `upstream.txt`,
+  with the upstream commit behind it. alint reproduces each release, and
+  `scripts/corpus-compare.py --ansible-lint-version <version>` checks it
+  against its files, expecting the differences in
+  `divergences-<version>.txt`; it needs that release's ansible-core and
+  collections on `PATH`, as when they were captured. `tests/corpus.rs`
+  checks alint's own findings in each mode (`expected-<version>*.txt`).
+  To capture one, install the release in its own virtualenv, with the
+  `ansible` package for its collections and every dependency frozen at
+  its release date:
 
       uv venv -p 3.12 /tmp/al-6.22.2
       uv pip install -p /tmp/al-6.22.2/bin/python --exclude-newer 2024-01-20 \

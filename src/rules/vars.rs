@@ -96,12 +96,13 @@ impl Rule for VarNamingRule {
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let upstream = ctx.file.upstream;
         let included = included_role_prefix(task, upstream);
-        // ansible-lint 6.x held `set_fact` and `register` to the prefix
+        // Before 25.x `set_fact` and `register` were held to the prefix
         // of the role the task itself includes, which `set_fact` never
         // does: in a role's tasks, neither was checked against the role.
-        let role = match upstream {
-            Upstream::V6 => included,
-            Upstream::Latest => Prefix::of_role(ctx.file.role),
+        let role = if upstream < Upstream::V25 {
+            included
+        } else {
+            Prefix::of_role(ctx.file.role)
         };
         if let Some(vars) = task.get("vars") {
             // A task's `vars:` are scoped to that task and need no
@@ -132,7 +133,7 @@ struct Prefix<'a> {
     /// The variables are handed to a role named by its collection
     /// (`acme.tools.web`). Since 24.x upstream leaves their names to that
     /// collection's conventions and does not check them against the
-    /// pattern either.
+    /// pattern either (since 24.9).
     fqcn: bool,
 }
 
@@ -169,10 +170,10 @@ fn included_role_prefix<'a>(task: &'a Task<'_>, upstream: Upstream) -> Prefix<'a
 ///
 /// A collection-qualified name yields none: whether the prefix should
 /// then be the collection, the role, or both is genuinely ambiguous, and
-/// ansible-lint declines to guess. So do we. ansible-lint 6.x did guess:
+/// ansible-lint declines to guess. So do we. Before 24.x it did guess:
 /// the role's own name, the last part of `acme.tools.web`.
 fn prefix_from_role_name(name: &str, upstream: Upstream) -> Prefix<'_> {
-    if upstream == Upstream::V6 {
+    if upstream < Upstream::V24 {
         let separator = if name.contains('/') { '/' } else { '.' };
         return Prefix::of_role(
             name.rsplit(separator)
@@ -272,10 +273,10 @@ fn report_if_invalid(name: &str, node: &Node, prefix: Prefix, ctx: &mut Ctx) {
         );
         return;
     }
-    // Templated names cannot be judged statically. ansible-lint 6.x
-    // reported them all the same.
+    // Templated names cannot be judged statically. Before 24.10
+    // ansible-lint reported them all the same.
     if name.contains("{{") {
-        if ctx.file.upstream == Upstream::V6 {
+        if ctx.file.upstream < Upstream::V24 {
             ctx.report(
                 "var-naming[no-jinja]",
                 node.span,
@@ -284,7 +285,7 @@ fn report_if_invalid(name: &str, node: &Node, prefix: Prefix, ctx: &mut Ctx) {
         }
         return;
     }
-    if !is_valid_var_name(name) && !(prefix.fqcn && ctx.file.upstream == Upstream::Latest) {
+    if !is_valid_var_name(name) && !(prefix.fqcn && ctx.file.upstream >= Upstream::V24) {
         ctx.report(
             "var-naming[pattern]",
             node.span,
@@ -317,11 +318,11 @@ fn report_if_invalid(name: &str, node: &Node, prefix: Prefix, ctx: &mut Ctx) {
 /// but says nothing about what it should be called, so it is stripped
 /// before either comparison.
 ///
-/// ansible-lint 6.x had no such exemption: only its few allowed special
+/// The exemption came with 26.8; before, only the few allowed special
 /// names (`ansible_host`, `ansible_user`, ...) escaped the prefix.
 fn needs_role_prefix(name: &str, prefix: &str, upstream: Upstream) -> bool {
     let bare = name.trim_start_matches('_');
-    (upstream == Upstream::V6 || !bare.starts_with("ansible_"))
+    (upstream < Upstream::Latest || !bare.starts_with("ansible_"))
         && !bare
             .strip_prefix(prefix)
             .is_some_and(|rest| rest.starts_with('_'))

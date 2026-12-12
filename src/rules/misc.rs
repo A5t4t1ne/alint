@@ -169,9 +169,10 @@ impl Rule for PackageLatestRule {
             return;
         }
         // `download_only` joined the exemptions in 25.x.
-        let exempting: &[&str] = match ctx.file.upstream {
-            crate::upstream::Upstream::V6 => &LATEST_EXEMPTING_ARGS[..3],
-            crate::upstream::Upstream::Latest => LATEST_EXEMPTING_ARGS,
+        let exempting: &[&str] = if ctx.file.upstream < crate::upstream::Upstream::V25 {
+            &LATEST_EXEMPTING_ARGS[..3]
+        } else {
+            LATEST_EXEMPTING_ARGS
         };
         if exempting
             .iter()

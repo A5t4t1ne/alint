@@ -79,8 +79,8 @@ impl Rule for ArgsRule {
         // `command` takes its command line as `cmd` or as `argv`, never
         // both; upstream checks this one before anything else, and even
         // though `command` is otherwise left to its action plugin. (Since
-        // 25.x: 6.x had no such check.)
-        if ctx.file.upstream == crate::upstream::Upstream::Latest
+        // 25.x.)
+        if ctx.file.upstream >= crate::upstream::Upstream::V25
             && action.short_module() == "command"
             && action.has_param("cmd")
             && action.has_param("argv")
@@ -126,10 +126,10 @@ fn module_spec<'a>(action: &Action<'a>, ctx: &Ctx) -> Option<(&'static ModuleSpe
     let target = collections.resolve_action(action.module)?;
     match target.strip_prefix("ansible.builtin.") {
         Some(short) => {
-            // ansible-lint 6.x asked only the module loader, and validated
-            // any module with a `main()`, whatever action plugin stood in
-            // front of it (`command`, `copy`, `service`, `dnf`, ...).
-            if ctx.file.upstream == crate::upstream::Upstream::V6 {
+            // Before 24.5 ansible-lint asked only the module loader, and
+            // validated any module with a `main()`, whatever action plugin
+            // stood in front of it (`command`, `copy`, `service`, `dnf`, ...).
+            if ctx.file.upstream < crate::upstream::Upstream::V24 {
                 let spec = collections
                     .builtin_spec(short)
                     .filter(|spec| spec.has_main)?;

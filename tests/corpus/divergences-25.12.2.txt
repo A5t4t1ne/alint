@@ -1,0 +1,25 @@
+# divergences.txt for ansible-lint 25.12.2 (`scripts/corpus-compare.py
+# --ansible-lint-version 25.12.2`): the same deliberate differences.
+
+# `become_method: sudo`: upstream knows only fully qualified become
+# plugin names; Ansible accepts the short one.
+UP playbooks/become.yml schema[playbook]
+
+# `when: "{{ foo }}"`: upstream suggests rewriting it to `foo`, which is
+# no-jinja-when's finding rather than a spacing one.
+UP playbooks/jinja.yml jinja[spacing]
+
+# `action: debug msg=hi` and `local_action: ... msg=hi` are free-form all
+# the same; upstream looks the module up under the wrong key and misses it.
+ALINT playbooks/fqcn.yml no-free-form
+ALINT playbooks/fqcn.yml no-free-form
+
+# Upstream reports nothing else in a playbook that fails its syntax check
+# (`accent_é`); alint still reports what is in it.
+ALINT playbooks/var_naming.yml var-naming[non-ascii]
+ALINT playbooks/var_naming.yml var-naming[pattern]
+
+# A role that is not installed fails upstream's syntax check; alint, which
+# cannot see what CI installs, leaves it to role-not-found under --extra
+# (and reports it as syntax-check only when matching ansible-lint 6.x).
+UP playbooks/missing_role.yml syntax-check[specific]

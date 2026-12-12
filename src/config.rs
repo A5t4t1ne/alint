@@ -443,9 +443,11 @@ pub fn discover_config(dir: &Path) -> Option<PathBuf> {
 /// [`discover_config`] under the names the given ansible-lint release
 /// looks for.
 pub fn discover_config_for(dir: &Path, upstream: crate::upstream::Upstream) -> Option<PathBuf> {
-    let names: &[&str] = match upstream {
-        crate::upstream::Upstream::V6 => &V6_CONFIG_NAMES,
-        crate::upstream::Upstream::Latest => &DEFAULT_CONFIG_NAMES,
+    // `.ansible-lint.y*ml` came with 24.12.
+    let names: &[&str] = if upstream < crate::upstream::Upstream::V24 {
+        &V6_CONFIG_NAMES
+    } else {
+        &DEFAULT_CONFIG_NAMES
     };
     let start = std::env::current_dir()
         .map(|cwd| cwd.join(dir))

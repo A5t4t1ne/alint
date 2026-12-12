@@ -320,10 +320,12 @@ fn lint_source_as(
             // Anchor the failure where the parser actually gave up rather
             // than at the top of the file. The budget errors have no such
             // position and keep the line 1 fallback.
-            // 6.x named the failure after the exception that carried it.
-            let id = match config.upstream {
-                Upstream::V6 => "load-failure[runtimeerror]",
-                Upstream::Latest => "load-failure[yaml]",
+            // Before 25.x the failure was named after the exception that
+            // carried it.
+            let id = if config.upstream < Upstream::V25 {
+                "load-failure[runtimeerror]"
+            } else {
+                "load-failure[yaml]"
             };
             let mut failure = load_failure(
                 id,

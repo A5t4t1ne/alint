@@ -33,10 +33,11 @@ fn is_command_like(short: &str) -> bool {
 /// it), that also covers a one-line `cmd: >` whose body happens to fit
 /// on one line; upstream behaves the same way, verified against it.
 fn needs_shell(text: &str, upstream: Upstream) -> bool {
-    // `!` (`! grep -q x file`) joined the set in 24.x.
-    let chars = match upstream {
-        Upstream::V6 => "&|<>;$\n*[]{}?`",
-        Upstream::Latest => "&|<>;$\n*[]{}?`!",
+    // `!` (`! grep -q x file`) joined the set in 24.12.
+    let chars = if upstream < Upstream::V24 {
+        "&|<>;$\n*[]{}?`"
+    } else {
+        "&|<>;$\n*[]{}?`!"
     };
     text.chars().any(|c| chars.contains(c))
 }
@@ -204,17 +205,18 @@ impl Rule for NoFreeFormRule {
 
         if takes_a_command_line(short) {
             // A command line is what these modules are for; only a
-            // module parameter hidden inside one is a mistake. 6.x
-            // looked for it at the start of the line only (`re.match`),
-            // so `echo hi chdir=/tmp` passed there.
+            // module parameter hidden inside one is a mistake. Before
+            // 24.6 it was looked for at the start of the line only
+            // (`re.match`), so `echo hi chdir=/tmp` passed.
             let is_param = |token: &str| {
                 token
                     .split_once('=')
                     .is_some_and(|(key, _)| INLINE_PARAM_KEYS.contains(&key))
             };
-            let embedded = match ctx.file.upstream {
-                Upstream::V6 => text.split_whitespace().next().is_some_and(is_param),
-                Upstream::Latest => text.split_whitespace().any(is_param),
+            let embedded = if ctx.file.upstream < Upstream::V24 {
+                text.split_whitespace().next().is_some_and(is_param)
+            } else {
+                text.split_whitespace().any(is_param)
             };
             if embedded {
                 ctx.report(
@@ -399,6 +401,27 @@ const V6_READ_ONLY_SUBCOMMANDS: &[(&str, &[&str])] = &[
     ("rpm", &["--nodeps"]),
 ];
 
+/// [`READ_ONLY_SUBCOMMANDS`] as ansible-lint 24.x had it, before `git
+/// clean` and `systemctl set-environment`/`unset-environment` joined.
+const V24_READ_ONLY_SUBCOMMANDS: &[(&str, &[&str])] = &[
+    ("git", &["branch", "lfs", "log", "rev-parse"]),
+    (
+        "systemctl",
+        &[
+            "--version",
+            "get-default",
+            "kill",
+            "reset-failed",
+            "set-default",
+            "set-property",
+            "show-environment",
+            "status",
+        ],
+    ),
+    ("yum", &["clean", "history", "info"]),
+    ("rpm", &["--nodeps"]),
+];
+
 /// Whether a value reads as false the way ansible-lint's
 /// `convert_to_boolean` reads it: anything but a true-ish word is false.
 fn is_falsy(node: &Node) -> bool {
@@ -441,9 +464,9 @@ impl Rule for CommandInsteadOfModuleRule {
         let Some(program) = first_program(text) else {
             return;
         };
-        // 6.x still honoured the `warn: false` that ansible-core 2.14
-        // removed from `command` and `shell`.
-        if ctx.file.upstream == Upstream::V6 && action.arg("warn").is_some_and(is_falsy) {
+        // Until 24.6 the `warn: false` that ansible-core 2.14 removed from
+        // `command` and `shell` was still honoured.
+        if ctx.file.upstream < Upstream::V24 && action.arg("warn").is_some_and(is_falsy) {
             return;
         }
         let extras = ctx.file.extra_checks;
@@ -461,7 +484,8 @@ impl Rule for CommandInsteadOfModuleRule {
         if let Some(sub) = words.next() {
             let read_only_subcommands = match ctx.file.upstream {
                 Upstream::V6 => V6_READ_ONLY_SUBCOMMANDS,
-                Upstream::Latest => READ_ONLY_SUBCOMMANDS,
+                Upstream::V24 => V24_READ_ONLY_SUBCOMMANDS,
+                Upstream::V25 | Upstream::Latest => READ_ONLY_SUBCOMMANDS,
             };
             let read_only = read_only_subcommands
                 .iter()
@@ -518,7 +542,8 @@ impl Rule for InlineEnvVarRule {
         };
         let expected = match ctx.file.upstream {
             Upstream::V6 => V6_COMMAND_PARAMS,
-            Upstream::Latest => COMMAND_PARAMS,
+            Upstream::V24 => V24_COMMAND_PARAMS,
+            Upstream::V25 | Upstream::Latest => COMMAND_PARAMS,
         };
         let unexpected = action
             .params()
@@ -544,6 +569,19 @@ const COMMAND_PARAMS: &[&str] = &[
     "creates",
     "executable",
     "expand_argument_vars",
+    "removes",
+    "stdin",
+    "stdin_add_newline",
+    "strip_empty_ends",
+    "cmd",
+];
+
+/// [`COMMAND_PARAMS`] as ansible-lint 24.x had it: `warn` gone (24.6),
+/// `argv` and `expand_argument_vars` not there yet (25.x).
+const V24_COMMAND_PARAMS: &[&str] = &[
+    "chdir",
+    "creates",
+    "executable",
     "removes",
     "stdin",
     "stdin_add_newline",
@@ -624,7 +662,8 @@ impl Rule for NoChangedWhenRule {
             return;
         }
         // Fire-and-forget: nothing is waiting on the result, so there is
-        // no change to report either way. 6.x reported these too.
+        // no change to report either way. Before 26.4 these were
+        // reported too.
         if ctx.file.upstream == Upstream::Latest
             && task.get("async").is_some()
             && task.get("poll").and_then(Node::as_int) == Some(0)

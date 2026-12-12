@@ -51,10 +51,10 @@ impl Rule for RoleNameRule {
             .and_then(|root| root.get("dependencies"))
             .and_then(Node::as_seq)
             .unwrap_or(&[]);
-        // ansible-lint 6.x read every dependency as `role:` in a mapping,
+        // Before 24.x every dependency was read as `role:` in a mapping,
         // and a bare name or a `name:` one made the rule fail on the
         // file, quietly, losing what it had found in it so far.
-        if file.upstream == crate::upstream::Upstream::V6
+        if file.upstream < crate::upstream::Upstream::V24
             && !dependencies.iter().all(|entry| entry.get("role").is_some())
         {
             return;
