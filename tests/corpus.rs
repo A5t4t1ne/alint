@@ -8,29 +8,38 @@
 //! machine. How alint compares with ansible-lint on the same corpus is
 //! `scripts/corpus-compare.py`'s job.
 //!
-//! After a deliberate change, regenerate the expectation and review it:
+//! It is linted three ways: as the latest ansible-lint would see it
+//! (`expected.txt`), as ansible-lint 6.x would (`expected-6.22.2.txt`),
+//! and as 6.x would with the files that fail its syntax check excluded
+//! (`-c .ansible-lint-clean`, `expected-6.22.2-clean.txt`) — 6.x reports
+//! nothing but those failures while one exists anywhere in the project,
+//! which alint does not copy, so the clean corpus is where the two can be
+//! compared rule by rule.
+//!
+//! After a deliberate change, regenerate the expectations and review them:
 //!
 //! ```text
 //! ALINT_BLESS=1 cargo test --test corpus
-//! git diff tests/corpus/expected.txt
+//! git diff tests/corpus/expected*.txt
 //! ```
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use alint::ansible::collections::Collections;
-use alint::config::{discover_config, load_config};
+use alint::config::load_config;
 use alint::discovery::discover_in;
 use alint::rules::active_rules;
 use alint::runner::lint_files;
+use alint::upstream::Upstream;
 
 const CORPUS: &str = "tests/corpus";
 
-fn findings() -> String {
+fn findings(upstream: Upstream, config_name: &str) -> String {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let corpus = manifest.join(CORPUS);
-    let config_path = discover_config(&corpus).expect("the corpus has its own .ansible-lint");
-    let mut config = load_config(&config_path).expect("the corpus config loads");
+    let mut config = load_config(&corpus.join(config_name)).expect("the corpus config loads");
+    config.upstream = upstream;
     let fixtures = manifest.join("tests/fixtures");
     // No JSON schemas: the fixture ones are stand-ins too small to say
     // anything about real files, and the validator has its own tests.
@@ -67,10 +76,28 @@ fn findings() -> String {
 
 #[test]
 fn the_corpus_produces_the_expected_findings() {
-    let actual = findings();
+    check(Upstream::Latest, ".ansible-lint", "expected.txt");
+}
+
+#[test]
+fn the_corpus_as_ansible_lint_6_sees_it() {
+    check(Upstream::V6, ".ansible-lint", "expected-6.22.2.txt");
+}
+
+#[test]
+fn the_corpus_without_syntax_errors_as_ansible_lint_6_sees_it() {
+    check(
+        Upstream::V6,
+        ".ansible-lint-clean",
+        "expected-6.22.2-clean.txt",
+    );
+}
+
+fn check(upstream: Upstream, config_name: &str, expected_name: &str) {
+    let actual = findings(upstream, config_name);
     let expected_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join(CORPUS)
-        .join("expected.txt");
+        .join(expected_name);
     if std::env::var_os("ALINT_BLESS").is_some() {
         std::fs::write(&expected_path, &actual).expect("expected.txt is writable");
         return;
@@ -91,8 +118,8 @@ fn the_corpus_produces_the_expected_findings() {
             }
         }
         panic!(
-            "the corpus findings changed (- expected, + now); if that is intended, \
-             rerun with ALINT_BLESS=1 and review the diff:\n{report}"
+            "the corpus findings in {expected_name} changed (- expected, + now); if that \
+             is intended, rerun with ALINT_BLESS=1 and review the diff:\n{report}"
         );
     }
 }

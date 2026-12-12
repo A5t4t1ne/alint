@@ -1,0 +1,18 @@
+---
+# var-naming on what a task hands to a role. ansible-lint 6.x took the
+# prefix from a fully qualified role's own name (`web_` for
+# `acme.tools.web`), checked a `register` on the include against it, and
+# reported templated names (`[no-jinja]`); 24.x and later do none of it.
+- name: Variables for roles
+  hosts: all
+  tasks:
+    - name: Include a role by its full name
+      ansible.builtin.include_role:
+        name: acme.tools.web
+      vars:
+        BadName: 1
+        other_setting: 2
+      register: included
+    - name: A templated fact name
+      ansible.builtin.set_fact:
+        "{{ fact_prefix }}_value": 1

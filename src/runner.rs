@@ -19,6 +19,7 @@ use crate::config::Config;
 use crate::discovery::Candidate;
 use crate::noqa;
 use crate::rules::{Ctx, Rule};
+use crate::upstream::Upstream;
 use crate::violation::{Severity, Violation};
 use crate::yaml::{parse_str, Node, Pos, Span};
 
@@ -32,6 +33,8 @@ pub struct Summary {
     pub duration: std::time::Duration,
     pub errors: usize,
     pub warnings: usize,
+    /// The ansible-lint release the findings match.
+    pub upstream: Upstream,
 }
 
 /// Lint all candidate files in parallel and return sorted violations.
@@ -63,6 +66,7 @@ pub fn lint_files(
         duration: started.elapsed(),
         errors,
         warnings,
+        upstream: config.upstream,
     }
 }
 
@@ -316,8 +320,13 @@ fn lint_source_as(
             // Anchor the failure where the parser actually gave up rather
             // than at the top of the file. The budget errors have no such
             // position and keep the line 1 fallback.
+            // 6.x named the failure after the exception that carried it.
+            let id = match config.upstream {
+                Upstream::V6 => "load-failure[runtimeerror]",
+                Upstream::Latest => "load-failure[yaml]",
+            };
             let mut failure = load_failure(
-                "load-failure[yaml]",
+                id,
                 path.clone(),
                 format!("failed to parse YAML: {e}"),
                 Severity::Error,
@@ -364,6 +373,7 @@ fn lint_source_as(
                 parse_failed,
                 statically_imported,
                 collections: config.collections.as_deref(),
+                upstream: config.upstream,
             };
             // `tags: [skip_ansible_lint]` opts a play or task out of
             // every rule that looks at structure. Filtering here rather
@@ -405,9 +415,10 @@ fn lint_source_as(
         parse_failed,
         statically_imported,
         collections: config.collections.as_deref(),
+        upstream: config.upstream,
     };
 
-    let noqa_map = noqa::parse(content);
+    let noqa_map = noqa::parse_as(content, config.upstream);
     // A retired rule id in a `# noqa` still works, but upstream says so.
     for (line, old, new) in noqa::outdated_tags(content) {
         if config.is_skipped("warning[outdated-tag]", "warning", &[]) {

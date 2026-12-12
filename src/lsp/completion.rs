@@ -480,6 +480,7 @@ fn handler_items(rel_path: &str, content: &str) -> Vec<Item> {
             role: role_of(rel_path),
             workspace: Workspace::default(),
             collections: None,
+            upstream: crate::upstream::Upstream::Latest,
         };
         for task in tasks(&file) {
             if !task.is_handler {

@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use crate::ansible::{Action, Task};
 use crate::config::Profile;
 use crate::rules::{Ctx, Rule};
+use crate::upstream::Upstream;
 use crate::yaml::Node;
 
 /// Modules that run a command whose effect Ansible cannot see, so the
@@ -31,8 +32,13 @@ fn is_command_like(short: &str) -> bool {
 /// scalar keeps its final line break (`|`, `>` — only `|-`/`>-` strip
 /// it), that also covers a one-line `cmd: >` whose body happens to fit
 /// on one line; upstream behaves the same way, verified against it.
-fn needs_shell(text: &str) -> bool {
-    text.chars().any(|c| "&|<>;$\n*[]{}?`!".contains(c))
+fn needs_shell(text: &str, upstream: Upstream) -> bool {
+    // `!` (`! grep -q x file`) joined the set in 24.x.
+    let chars = match upstream {
+        Upstream::V6 => "&|<>;$\n*[]{}?`",
+        Upstream::Latest => "&|<>;$\n*[]{}?`!",
+    };
+    text.chars().any(|c| chars.contains(c))
 }
 
 /// Replace every Jinja expression, statement and comment with an opaque
@@ -198,12 +204,18 @@ impl Rule for NoFreeFormRule {
 
         if takes_a_command_line(short) {
             // A command line is what these modules are for; only a
-            // module parameter hidden inside one is a mistake.
-            let embedded = text.split_whitespace().any(|token| {
+            // module parameter hidden inside one is a mistake. 6.x
+            // looked for it at the start of the line only (`re.match`),
+            // so `echo hi chdir=/tmp` passed there.
+            let is_param = |token: &str| {
                 token
                     .split_once('=')
                     .is_some_and(|(key, _)| INLINE_PARAM_KEYS.contains(&key))
-            });
+            };
+            let embedded = match ctx.file.upstream {
+                Upstream::V6 => text.split_whitespace().next().is_some_and(is_param),
+                Upstream::Latest => text.split_whitespace().any(is_param),
+            };
             if embedded {
                 ctx.report(
                     "no-free-form",
@@ -268,7 +280,7 @@ impl Rule for CommandInsteadOfShellRule {
         let Some(text) = shell_command_line(action) else {
             return;
         };
-        if !needs_shell(&text) {
+        if !needs_shell(&text, ctx.file.upstream) {
             ctx.report(
                 "command-instead-of-shell",
                 action.key_span,
@@ -368,6 +380,39 @@ const READ_ONLY_SUBCOMMANDS: &[(&str, &[&str])] = &[
     ("rpm", &["--nodeps"]),
 ];
 
+/// [`READ_ONLY_SUBCOMMANDS`] as ansible-lint 6.x had it, before `git
+/// clean`, `yum history`/`info` and five `systemctl` subcommands joined.
+const V6_READ_ONLY_SUBCOMMANDS: &[(&str, &[&str])] = &[
+    ("git", &["branch", "lfs", "log", "rev-parse"]),
+    (
+        "systemctl",
+        &[
+            "--version",
+            "kill",
+            "set-default",
+            "set-property",
+            "show-environment",
+            "status",
+        ],
+    ),
+    ("yum", &["clean"]),
+    ("rpm", &["--nodeps"]),
+];
+
+/// Whether a value reads as false the way ansible-lint's
+/// `convert_to_boolean` reads it: anything but a true-ish word is false.
+fn is_falsy(node: &Node) -> bool {
+    match &node.value {
+        crate::yaml::Value::Bool(b) => !b,
+        crate::yaml::Value::Int(i) => *i == 0,
+        crate::yaml::Value::Str(text) => !matches!(
+            text.to_ascii_lowercase().as_str(),
+            "yes" | "on" | "1" | "true" | "y" | "t"
+        ),
+        _ => false,
+    }
+}
+
 impl Rule for CommandInsteadOfModuleRule {
     fn id(&self) -> &'static str {
         "command-instead-of-module"
@@ -396,6 +441,11 @@ impl Rule for CommandInsteadOfModuleRule {
         let Some(program) = first_program(text) else {
             return;
         };
+        // 6.x still honoured the `warn: false` that ansible-core 2.14
+        // removed from `command` and `shell`.
+        if ctx.file.upstream == Upstream::V6 && action.arg("warn").is_some_and(is_falsy) {
+            return;
+        }
         let extras = ctx.file.extra_checks;
         let table = COMMAND_TO_MODULE
             .iter()
@@ -409,7 +459,11 @@ impl Rule for CommandInsteadOfModuleRule {
         });
         words.next(); // the program itself
         if let Some(sub) = words.next() {
-            let read_only = READ_ONLY_SUBCOMMANDS
+            let read_only_subcommands = match ctx.file.upstream {
+                Upstream::V6 => V6_READ_ONLY_SUBCOMMANDS,
+                Upstream::Latest => READ_ONLY_SUBCOMMANDS,
+            };
+            let read_only = read_only_subcommands
                 .iter()
                 .chain(EXTRA_READ_ONLY_SUBCOMMANDS.iter().filter(|_| extras))
                 .find(|(cmd, _)| *cmd == program)
@@ -462,13 +516,17 @@ impl Rule for InlineEnvVarRule {
         else {
             return;
         };
+        let expected = match ctx.file.upstream {
+            Upstream::V6 => V6_COMMAND_PARAMS,
+            Upstream::Latest => COMMAND_PARAMS,
+        };
         let unexpected = action
             .params()
             .and_then(Node::as_map)
             .unwrap_or(&[])
             .iter()
             .filter_map(|(key, _)| key.as_str())
-            .any(|key| !COMMAND_PARAMS.contains(&key));
+            .any(|key| !expected.contains(&key));
         if unexpected || first.contains('=') {
             ctx.report(
                 "inline-env-var",
@@ -490,6 +548,20 @@ const COMMAND_PARAMS: &[&str] = &[
     "stdin",
     "stdin_add_newline",
     "strip_empty_ends",
+    "cmd",
+];
+
+/// [`COMMAND_PARAMS`] as ansible-lint 6.x had it: with the `warn` that
+/// ansible-core 2.14 removed, without `argv` and `expand_argument_vars`.
+const V6_COMMAND_PARAMS: &[&str] = &[
+    "chdir",
+    "creates",
+    "executable",
+    "removes",
+    "stdin",
+    "stdin_add_newline",
+    "strip_empty_ends",
+    "warn",
     "cmd",
 ];
 
@@ -552,8 +624,11 @@ impl Rule for NoChangedWhenRule {
             return;
         }
         // Fire-and-forget: nothing is waiting on the result, so there is
-        // no change to report either way.
-        if task.get("async").is_some() && task.get("poll").and_then(Node::as_int) == Some(0) {
+        // no change to report either way. 6.x reported these too.
+        if ctx.file.upstream == Upstream::Latest
+            && task.get("async").is_some()
+            && task.get("poll").and_then(Node::as_int) == Some(0)
+        {
             return;
         }
         ctx.report(
@@ -669,7 +744,40 @@ fn line_sets_pipefail(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::rules::testutil::{has_rule, lint_tasks};
+    use crate::rules::testutil::{has_rule, lint_as_v6, lint_tasks};
+
+    /// Each of the command rules as ansible-lint 6.x had it, against the
+    /// same task linted as the latest sees it.
+    #[test]
+    fn command_rules_as_ansible_lint_6_had_them() {
+        let both = |src: &str, id: &str| {
+            let v6 = has_rule(&lint_as_v6("roles/r/tasks/main.yml", src), id);
+            let latest = has_rule(&lint_tasks(src), id);
+            (v6, latest)
+        };
+        // `!` was no shell word.
+        let negated =
+            "- name: T\n  ansible.builtin.shell: \"! grep -q x /f\"\n  changed_when: false\n";
+        assert_eq!(both(negated, "command-instead-of-shell"), (true, false));
+        // `warn: false` silenced command-instead-of-module, and `warn`
+        // was a parameter inline-env-var expected.
+        let warn = "- name: T\n  ansible.builtin.command:\n    cmd: git pull\n    warn: false\n  changed_when: false\n";
+        assert_eq!(both(warn, "command-instead-of-module"), (false, true));
+        assert_eq!(both(warn, "inline-env-var"), (false, true));
+        // `git clean` was not exempt yet.
+        let clean = "- name: T\n  ansible.builtin.command: git clean -fd\n  changed_when: false\n";
+        assert_eq!(both(clean, "command-instead-of-module"), (true, false));
+        // A parameter in the free-form line counted only at its start.
+        let late =
+            "- name: T\n  ansible.builtin.command: echo hi chdir=/tmp\n  changed_when: false\n";
+        assert_eq!(both(late, "no-free-form"), (false, true));
+        let early =
+            "- name: T\n  ansible.builtin.command: chdir=/tmp echo hi\n  changed_when: false\n";
+        assert_eq!(both(early, "no-free-form"), (true, true));
+        // Fire-and-forget still owed a `changed_when`.
+        let async_task = "- name: T\n  ansible.builtin.command: /bin/job\n  async: 60\n  poll: 0\n";
+        assert_eq!(both(async_task, "no-changed-when"), (true, false));
+    }
 
     /// PowerShell has no `pipefail`; upstream exempts a `pwsh` shell.
     #[test]

@@ -38,5 +38,6 @@ pub mod noqa;
 pub mod output;
 pub mod rules;
 pub mod runner;
+pub mod upstream;
 pub mod violation;
 pub mod yaml;

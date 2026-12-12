@@ -17,6 +17,7 @@
 use crate::ansible::{FileKind, LintFile};
 use crate::config::Profile;
 use crate::rules::{Ctx, Rule};
+use crate::upstream::Upstream;
 use crate::yaml::{Node, Span};
 
 /// Tags Ansible Automation Hub certifies against. A collection carrying
@@ -78,24 +79,25 @@ impl Rule for GalaxyRule {
         // at, so they anchor at the top of the manifest.
         let manifest = Span::point(root.span.start);
 
+        let v6 = file.upstream == Upstream::V6;
         check_dependencies(root, ctx);
 
-        if file.workspace.is_known()
-            && !CHANGELOG_PATHS
-                .iter()
-                .any(|path| file.workspace.has_file(path))
+        // 6.x did not take `changelogs/changelog.yml` for a changelog.
+        let changelogs: Vec<&str> = CHANGELOG_PATHS
+            .iter()
+            .copied()
+            .filter(|path| !v6 || *path != "changelogs/changelog.yml")
+            .collect();
+        if file.workspace.is_known() && !changelogs.iter().any(|path| file.workspace.has_file(path))
         {
             ctx.report(
                 "galaxy[no-changelog]",
                 manifest,
-                format!(
-                    "No changelog found; add one of {}",
-                    list_of(CHANGELOG_PATHS)
-                ),
+                format!("No changelog found; add one of {}", changelogs.join(", ")),
             );
         }
 
-        check_tags(root, manifest, ctx);
+        check_tags(root, manifest, v6, ctx);
 
         if !root.has("version") {
             ctx.report(
@@ -109,12 +111,29 @@ impl Rule for GalaxyRule {
             return;
         }
 
+        // 6.x wanted a collection at 1.0.0 or later; 24.x made that the
+        // opt-in `galaxy-version-incorrect`, which alint does not have.
+        if v6 {
+            if let Some(version) = root.get("version").filter(|v| is_before_1_0_0(v)) {
+                ctx.report(
+                    "galaxy[version-incorrect]",
+                    version.span,
+                    "The collection's version should be 1.0.0 or later",
+                );
+            }
+        }
+
         if file.workspace.is_known() && !file.workspace.has_file("meta/runtime.yml") {
             ctx.report(
                 "galaxy[no-runtime]",
                 manifest,
                 "`meta/runtime.yml` not found; a collection must declare `requires_ansible`",
             );
+        }
+        // Both came with 25.x, when the schema stopped requiring
+        // `repository` itself.
+        if v6 {
+            return;
         }
         if !root.has("repository") {
             ctx.report(
@@ -158,7 +177,21 @@ fn check_dependencies(root: &Node, ctx: &mut Ctx) {
     }
 }
 
-fn check_tags(root: &Node, manifest: Span, ctx: &mut Ctx) {
+/// Whether a `version` is below 1.0.0 the way ansible-lint 6.x compared
+/// versions: its dot-separated parts against `1`, `0`, `0`, as strings,
+/// so `0.10.0` is below and `10.0.0` is not.
+fn is_before_1_0_0(version: &Node) -> bool {
+    let text = match &version.value {
+        crate::yaml::Value::Str(text) => text.clone(),
+        crate::yaml::Value::Int(i) => i.to_string(),
+        crate::yaml::Value::Float(f) => f.to_string(),
+        _ => return false,
+    };
+    let parts: Vec<&str> = text.split('.').collect();
+    parts < vec!["1", "0", "0"]
+}
+
+fn check_tags(root: &Node, manifest: Span, v6: bool, ctx: &mut Ctx) {
     let entry = root.entry("tags");
     let tags: &[Node] = entry
         .map(|(_, value)| value)
@@ -168,19 +201,29 @@ fn check_tags(root: &Node, manifest: Span, ctx: &mut Ctx) {
     // tags at all has only the manifest to blame.
     let tags_span = entry.map_or(manifest, |(key, _)| key.span);
 
+    // `eda` joined the list in 24.x.
+    let required: Vec<&str> = REQUIRED_TAGS
+        .iter()
+        .copied()
+        .filter(|tag| !v6 || *tag != "eda")
+        .collect();
     if !tags
         .iter()
         .filter_map(Node::as_str)
-        .any(|tag| REQUIRED_TAGS.contains(&tag))
+        .any(|tag| required.contains(&tag))
     {
         ctx.report(
             "galaxy[tags]",
             tags_span,
             format!(
                 "Collections should carry at least one categorizing tag: {}",
-                list_of(REQUIRED_TAGS)
+                required.join(", ")
             ),
         );
+    }
+    // The format, length and count checks came with 24.x too.
+    if v6 {
+        return;
     }
 
     for tag in tags {
@@ -226,16 +269,27 @@ fn is_valid_tag(tag: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-fn list_of(items: &[&str]) -> String {
-    items.join(", ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rules::testutil::{has_rule, lint};
 
     const PATH: &str = "galaxy.yml";
+
+    /// 6.x compared versions part by part, as strings.
+    #[test]
+    fn versions_below_1_0_0_as_ansible_lint_6_compared_them() {
+        let below = |version: &str| {
+            let parsed = crate::yaml::parse_str(&format!("v: {version}\n")).unwrap();
+            is_before_1_0_0(parsed.docs[0].get("v").unwrap())
+        };
+        assert!(below("0.9.0"));
+        assert!(below("0.10.0"));
+        assert!(!below("1.0.0"));
+        assert!(!below("1.0.1"));
+        assert!(!below("10.0.0"));
+        assert!(!below("9.0.0"));
+    }
 
     /// A manifest with nothing wrong in it *as a document* — the
     /// filesystem-dependent checks cannot fire through `lint`, which is

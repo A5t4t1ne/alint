@@ -5,7 +5,7 @@ use std::process::ExitCode;
 use clap::Parser;
 
 use alint::cli::Args;
-use alint::config::{discover_config, discover_yamllint, load_config, load_yamllint, Config};
+use alint::config::{discover_config_for, discover_yamllint, load_config, load_yamllint, Config};
 use alint::discovery::{discover_in, Candidate};
 use alint::fix::{fix_source, unified_diff};
 use alint::output::{write_report, Colors, Format};
@@ -167,14 +167,20 @@ fn repair(
 /// Load the config file (explicit or discovered) and fold CLI options in.
 /// CLI scalar options win; list options are appended.
 fn resolve_config(args: &Args) -> Result<Config, String> {
+    // First, since it decides which config file names are looked for.
+    let (upstream, _) = alint::upstream::select(
+        args.ansible_lint_version.as_deref(),
+        alint::ansible::collections::installed_ansible_lint_version,
+    )?;
     let config_path = match &args.config {
         Some(path) => Some(path.clone()),
-        None => discover_config(&PathBuf::from(".")),
+        None => discover_config_for(&PathBuf::from("."), upstream),
     };
     let mut config = match &config_path {
         Some(path) => load_config(path).map_err(|e| e.to_string())?,
         None => Config::default(),
     };
+    config.upstream = upstream;
     if let Some(path) = discover_yamllint(&PathBuf::from(".")) {
         config.yamllint = load_yamllint(&path).map_err(|e| e.to_string())?;
     }

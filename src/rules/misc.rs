@@ -168,7 +168,12 @@ impl Rule for PackageLatestRule {
         if package_manager(action.module, ctx.file.extra_checks).is_none() {
             return;
         }
-        if LATEST_EXEMPTING_ARGS
+        // `download_only` joined the exemptions in 25.x.
+        let exempting: &[&str] = match ctx.file.upstream {
+            crate::upstream::Upstream::V6 => &LATEST_EXEMPTING_ARGS[..3],
+            crate::upstream::Upstream::Latest => LATEST_EXEMPTING_ARGS,
+        };
+        if exempting
             .iter()
             .any(|name| action.arg(name).is_some_and(Node::py_truthy))
         {

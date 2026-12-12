@@ -143,9 +143,16 @@ fn write_pretty(
         } else {
             format!("{}Passed{}", colors.bold(), colors.reset())
         };
+        // A run matching an older ansible-lint says so: when the release
+        // was picked up from what is installed, the findings would
+        // otherwise differ from the latest's without a word why.
+        let matching = match summary.upstream {
+            crate::upstream::Upstream::Latest => String::new(),
+            older => format!(", matching ansible-lint {}", older.label()),
+        };
         writeln!(
             w,
-            "{outcome}: {} error(s), {} warning(s) in {} file(s) scanned ({:.0?})",
+            "{outcome}: {} error(s), {} warning(s) in {} file(s) scanned ({:.0?}){matching}",
             summary.errors, summary.warnings, summary.files_scanned, summary.duration
         )?;
     }
@@ -259,6 +266,7 @@ mod tests {
             duration: Duration::from_millis(5),
             errors: 1,
             warnings: 0,
+            upstream: crate::upstream::Upstream::Latest,
         }
     }
 

@@ -135,6 +135,10 @@ pub struct Config {
     pub config_dir: Option<PathBuf>,
     /// Settings individual rules take from `.ansible-lint`.
     pub rule_options: RuleOptions,
+    /// The ansible-lint release whose findings to match. Not a key of
+    /// `.ansible-lint`: ansible-lint validates that file against its own
+    /// schema and would reject it. See [`crate::upstream`].
+    pub upstream: crate::upstream::Upstream,
 }
 
 /// The subset of a project's `.yamllint` file that alint's own `yaml[*]`
@@ -420,16 +424,34 @@ const DEFAULT_CONFIG_NAMES: [&str; 5] = [
     ".config/ansible-lint.yaml",
 ];
 
+/// The same for ansible-lint 6.x, which did not look for
+/// `.ansible-lint.yml` or `.ansible-lint.yaml` yet.
+const V6_CONFIG_NAMES: [&str; 3] = [
+    ".ansible-lint",
+    ".config/ansible-lint.yml",
+    ".config/ansible-lint.yaml",
+];
+
 /// Find the config file the way ansible-lint does: in `dir`, else in
 /// each parent directory in turn — but not past the root of the git
 /// checkout `dir` is in, so a project without a config never picks up
 /// one belonging to some enclosing project.
 pub fn discover_config(dir: &Path) -> Option<PathBuf> {
+    discover_config_for(dir, crate::upstream::Upstream::Latest)
+}
+
+/// [`discover_config`] under the names the given ansible-lint release
+/// looks for.
+pub fn discover_config_for(dir: &Path, upstream: crate::upstream::Upstream) -> Option<PathBuf> {
+    let names: &[&str] = match upstream {
+        crate::upstream::Upstream::V6 => &V6_CONFIG_NAMES,
+        crate::upstream::Upstream::Latest => &DEFAULT_CONFIG_NAMES,
+    };
     let start = std::env::current_dir()
         .map(|cwd| cwd.join(dir))
         .unwrap_or_else(|_| dir.to_path_buf());
     for dir in start.ancestors() {
-        if let Some(found) = DEFAULT_CONFIG_NAMES
+        if let Some(found) = names
             .iter()
             .map(|name| dir.join(name))
             .find(|p| p.is_file())
@@ -787,6 +809,20 @@ fn string_list(node: Option<&Node>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 6.x looked for `.ansible-lint` and `.config/ansible-lint.y*ml`
+    /// only.
+    #[test]
+    fn ansible_lint_6_did_not_look_for_ansible_lint_yml() {
+        let dir = std::env::temp_dir().join(format!("alint-config-names-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join(".ansible-lint.yml"), "---\n").unwrap();
+        let latest = discover_config_for(&dir, crate::upstream::Upstream::Latest);
+        let v6 = discover_config_for(&dir, crate::upstream::Upstream::V6);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(latest, Some(dir.join(".ansible-lint.yml")));
+        assert_eq!(v6, None);
+    }
 
     #[test]
     fn pattern_matching_covers_full_base_and_tags() {

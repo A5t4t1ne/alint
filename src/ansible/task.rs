@@ -212,7 +212,14 @@ pub fn tasks<'a>(file: &LintFile<'a>) -> Vec<Task<'a>> {
                 }
             }
         }
-        FileKind::Tasks => collect_tasks(root, false, false, &mut out),
+        // ansible-lint 6.x took any task whose file path merely contains
+        // `handlers` (`tasks/restart_handlers.yml`) for a handler.
+        FileKind::Tasks => collect_tasks(
+            root,
+            file.upstream == crate::upstream::Upstream::V6 && file.rel_path.contains("handlers"),
+            false,
+            &mut out,
+        ),
         FileKind::Handlers => collect_tasks(root, true, false, &mut out),
         _ => {}
     }
@@ -465,6 +472,7 @@ mod tests {
             role: role_of(path),
             workspace: Workspace::default(),
             collections: None,
+            upstream: crate::upstream::Upstream::Latest,
         };
         f(&file)
     }

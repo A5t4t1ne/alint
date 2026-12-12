@@ -1,0 +1,4 @@
+---
+# meta-runtime[unsupported-version]: 2.18 and 2.19 joined the supported
+# list in 25.x.
+requires_ansible: ">=2.18.0"

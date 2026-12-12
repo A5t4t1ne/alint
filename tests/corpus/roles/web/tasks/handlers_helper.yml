@@ -1,0 +1,8 @@
+---
+# no-handler: ansible-lint 6.x took any tasks file whose path contains
+# `handlers` for a handlers file, and skipped it.
+- name: Restart when the config changed
+  ansible.builtin.service:
+    name: nginx
+    state: restarted
+  when: web_result.changed

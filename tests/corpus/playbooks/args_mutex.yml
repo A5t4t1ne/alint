@@ -1,0 +1,11 @@
+---
+# args[module] (25.x): `cmd` and `argv` are mutually exclusive, which
+# command's documentation doesn't say.
+- name: Mutually exclusive arguments
+  hosts: all
+  tasks:
+    - name: Both cmd and argv
+      ansible.builtin.command:
+        cmd: echo one
+        argv: [echo, two]
+      changed_when: false

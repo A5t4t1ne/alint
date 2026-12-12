@@ -20,3 +20,8 @@ ALINT playbooks/fqcn.yml no-free-form
 # (`accent_é`); alint still reports what is in it.
 ALINT playbooks/var_naming.yml var-naming[non-ascii]
 ALINT playbooks/var_naming.yml var-naming[pattern]
+
+# A role that is not installed fails upstream's syntax check; alint, which
+# cannot see what CI installs, leaves it to role-not-found under --extra
+# (and reports it as syntax-check only when matching ansible-lint 6.x).
+UP playbooks/missing_role.yml syntax-check[specific]

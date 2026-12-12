@@ -47,6 +47,9 @@ pub struct ModuleSpec {
     /// The module accepts keys beyond those it documents (`set_fact`
     /// takes any fact name), so unknown parameters cannot be detected.
     pub arbitrary_params: bool,
+    /// The module's source defines (or imports) a `main()`: it runs as a
+    /// module rather than only documenting an action plugin.
+    pub has_main: bool,
 }
 
 impl ModuleSpec {

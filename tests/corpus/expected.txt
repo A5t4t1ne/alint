@@ -1,4 +1,6 @@
 .github/workflows/ci.yml:9:5: yaml[indentation] Wrong indentation: expected 6 but found 4
+collection/galaxy.yml:7:1: galaxy[no-license] `galaxy.yml` should have a `license` or `license_file` key for publication to Galaxy
+collection/galaxy.yml:7:1: galaxy[no-repository] `galaxy.yml` should have a `repository` key for publication to Galaxy
 group_vars/all.yml:4:1: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `BadName`)
 group_vars/vault_tag.yml:6:1: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `Bad_Name`)
 host_vars/web1.yml:3:1: var-naming[no-keyword] Variable names must not be Python keywords (found `class`)
@@ -8,6 +10,7 @@ playbooks/args.yml:9:9: args[unknown] `stat` is not a parameter of `file`
 playbooks/args.yml:11:7: risky-file-permissions File permissions unset or incorrect; set `mode` on `file`
 playbooks/args.yml:13:16: args[choice] `state` must be one of absent, directory, file, hard, link, touch (found `presnt`)
 playbooks/args.yml:15:7: args[missing] `lineinfile` requires the `path` parameter
+playbooks/args_mutex.yml:8:7: args[mutex] `cmd` and `argv` are mutually exclusive
 playbooks/bare_vars.yml:11:19: deprecated-bare-vars Possible bare variable 'my_list' used in a 'with_items' loop. You should use the full variable syntax ('{{ my_list }}') or convert it to a list if that is not really a variable.
 playbooks/become.yml:20:22: schema[playbook] 'become_method' must be one of the currently available values: acme.tools.elevate, ansible.builtin.su, ansible.builtin.sudo
 playbooks/commands.yml:7:7: command-instead-of-shell Use shell only when shell functionality is required
@@ -53,6 +56,8 @@ playbooks/noqa.yml:12:7: no-changed-when Commands should not change things if no
 playbooks/noqa.yml:13:1: warning[outdated-tag] Replaced outdated tag '301' with 'no-changed-when', replace it to avoid future errors
 playbooks/schema_extra_key.yml:5:3: syntax-check[specific] 'not_a_keyword' is not a valid attribute for a Play
 playbooks/schema_type.yml:5:3: partial-become[play] `become_user` should have a corresponding `become` at the same level
+playbooks/v6_commands.yml:13:7: command-instead-of-module Consider using the ansible.builtin.git module rather than running 'git'
+playbooks/v6_commands.yml:13:7: inline-env-var Use the `environment:` keyword instead of setting variables inline in `command`
 playbooks/var_naming.yml:6:5: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `CamelCase`)
 playbooks/var_naming.yml:7:5: syntax-check[specific] Invalid variable name 'accent_é'.
 playbooks/var_naming.yml:7:5: var-naming[non-ascii] Variable names must be ASCII (found `accent_é`)
@@ -68,11 +73,15 @@ roles/meta_named:1:1: role-name Role name Bad_Name does not match ``^[a-z][a-z0-
 roles/static_import/tasks/setup.yml:6:3: syntax-check[specific] 'delegate_to' is not a valid attribute for a IncludeRole
 roles/web/defaults/main.yml:4:1: var-naming[no-reserved] Variable names must not be Ansible reserved names (found `port`)
 roles/web/defaults/main.yml:5:1: var-naming[no-role-prefix] Variable names within a role should start with `web_` (found `other_var`)
+roles/web/handlers/main.yml:10:5: var-naming[no-role-prefix] Variable names within a role should start with `web_` (found `restarted_at`)
 roles/web/meta/main.yml:14:7: meta-no-tags Tags must contain lowercase letters and digits only., invalid: 'Bad Tag'
+roles/web/tasks/handlers_helper.yml:8:9: no-handler Tasks that run when changed should likely be handlers; consider `notify:` plus a handler instead
 roles/web/tasks/main.yml:6:5: var-naming[no-role-prefix] Variable names within a role should start with `web_` (found `unprefixed_fact`)
 roles/web/tasks/main.yml:11:13: var-naming[no-role-prefix] Variable names within a role should start with `web_` (found `unprefixed_result`)
 roles/web/tasks/main.yml:21:11: role-name[path] Avoid using paths when importing roles. (sub/one_role)
 roles/web/tasks/main.yml:24:5: var-naming[no-role-prefix] Variable names within a role should start with `one_role_` (found `wrong_prefix`)
+site.yml:5:3: name[play] All plays should be named
+site.yml:7:5: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `BadImportVar`)
 yaml/broken.yml:4:2: load-failure[yaml] failed to parse YAML: illegal placement of ':' indicator at byte 52 line 4 column 2
 yaml/inconsistent.yml:6:5: yaml[indentation] Wrong indentation: expected 2 but found 4
 yaml/text_rules.yml:3:9: yaml[truthy] Truthy value should be `true` or `false` (found `yes`)

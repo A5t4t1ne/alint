@@ -1,0 +1,17 @@
+# divergences.txt for ansible-lint 6.22.2 (`scripts/corpus-compare.py
+# --ansible-lint-version 6.22.2`): the same deliberate differences, less
+# those about a playbook that fails its syntax check, of which 6.x
+# reports nothing anyway.
+
+# `become_method: sudo`: upstream knows only fully qualified become
+# plugin names; Ansible accepts the short one.
+UP playbooks/become.yml schema[playbook]
+
+# `when: "{{ foo }}"`: upstream suggests rewriting it to `foo`, which is
+# no-jinja-when's finding rather than a spacing one.
+UP playbooks/jinja.yml jinja[spacing]
+
+# `action: debug msg=hi` and `local_action: ... msg=hi` are free-form all
+# the same; upstream looks the module up under the wrong key and misses it.
+ALINT playbooks/fqcn.yml no-free-form
+ALINT playbooks/fqcn.yml no-free-form

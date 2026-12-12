@@ -1,0 +1,20 @@
+---
+# Command tasks ansible-lint 6.x judged differently: `!` was no shell
+# word (command-instead-of-shell), `warn: false` still silenced
+# command-instead-of-module, and a fire-and-forget task (`async`, `poll:
+# 0`) still owed a `changed_when` (no-changed-when).
+- name: Commands as 6.x saw them
+  hosts: all
+  tasks:
+    - name: A negated command
+      ansible.builtin.shell: "! grep -q needle /etc/hosts"
+      changed_when: false
+    - name: A command told not to warn
+      ansible.builtin.command:
+        cmd: git pull
+        warn: false
+      changed_when: false
+    - name: Fire and forget
+      ansible.builtin.command: /usr/local/bin/long-job
+      async: 600
+      poll: 0

@@ -59,6 +59,23 @@ impl Rule for SyntaxCheckRule {
     fn check_file(&self, file: &LintFile, ctx: &mut Ctx) {
         if let Some(error) = first_error(file) {
             ctx.report(error.id, error.span, error.message);
+            return;
+        }
+        // ansible-lint 6.x's syntax check fails on a role it cannot find,
+        // as Ansible does; alint matching it says so too, where the
+        // latest leaves it to `role-not-found` under `--extra`. Only for
+        // the files the syntax check reaches, and after everything else,
+        // as Ansible resolves roles once the play has loaded.
+        let reached = match file.kind {
+            FileKind::Tasks | FileKind::Handlers => {
+                is_role_main(file.rel_path) || file.statically_imported
+            }
+            _ => true,
+        };
+        if file.upstream == crate::upstream::Upstream::V6 && reached && !file.parse_failed {
+            if let Some((span, message)) = super::role_not_found::first_missing_role(file) {
+                ctx.report("syntax-check[specific]", span, message);
+            }
         }
     }
 }
@@ -665,7 +682,12 @@ impl<'a> Checker<'a> {
     }
 
     fn resolves(&self, resolver: &Collections, name: &str) -> bool {
+        let short = name
+            .strip_prefix("ansible.builtin.")
+            .or_else(|| name.strip_prefix("ansible.legacy."))
+            .unwrap_or(name);
         if BUILTIN_TASKS.contains(&name)
+            || resolver.is_builtin_task(short)
             || name.contains("{{")
             || self.file.options.mock_modules.iter().any(|m| m == name)
             || resolver.resolve_action(name).is_some()
