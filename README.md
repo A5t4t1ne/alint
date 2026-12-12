@@ -897,6 +897,13 @@ four guards.
 
 ## Deliberate divergences from ansible-lint
 
+- **Virtualenvs are not linted.** A directory holding a `pyvenv.cfg`
+  (`venv`, `.venv`, or whatever it is called) is skipped unless it is
+  named on the command line: its `site-packages` are installed software,
+  not the project. ansible-lint skips one only when it is gitignored or
+  carries its own `.gitignore` (as Python 3.13+ and `uv` write), and
+  otherwise lints it down to pip's vendored files. Like ansible-lint,
+  alint reads `.gitignore` files outside a git checkout too.
 - Rules that require executing Python at lint time are out of scope:
   `syntax-check` runs ansible-core, so alint reports the part of it that
   can be decided statically (see the rule table) and not, for example, a
