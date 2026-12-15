@@ -15,3 +15,11 @@ UP playbooks/jinja.yml jinja[spacing]
 # the same; upstream looks the module up under the wrong key and misses it.
 ALINT playbooks/fqcn.yml no-free-form
 ALINT playbooks/fqcn.yml no-free-form
+
+# A tasks file that is not there, included or imported: upstream reports
+# the load failure on the missing path, alint on the line that names it.
+# (6.x reports neither while another file fails its syntax check; alint
+# does not copy that.)
+UP no_such_include.yml load-failure[filenotfounderror]
+ALINT playbooks/include_missing_tasks.yml load-failure[filenotfounderror]
+ALINT playbooks/import_missing_tasks.yml load-failure[filenotfounderror]

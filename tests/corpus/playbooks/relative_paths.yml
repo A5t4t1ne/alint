@@ -1,0 +1,17 @@
+---
+# no-relative-paths is about a way back into the folder Ansible searches
+# for `src` anyway (`../files` for copy, `../templates` for template),
+# not about every `../`.
+- name: Relative paths
+  hosts: all
+  tasks:
+    - name: Back into files
+      ansible.builtin.copy:
+        src: ../files/a.txt
+        dest: /tmp/a
+        mode: "0644"
+    - name: Somewhere outside the role
+      ansible.builtin.copy:
+        src: ../../shared/b.txt
+        dest: /tmp/b
+        mode: "0644"

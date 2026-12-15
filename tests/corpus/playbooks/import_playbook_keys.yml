@@ -1,0 +1,5 @@
+---
+# A playbook import takes a few keywords, and `hosts` is not one of them.
+- name: Import with a play keyword
+  hosts: all
+  ansible.builtin.import_playbook: clean.yml

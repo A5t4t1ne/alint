@@ -95,9 +95,10 @@ impl Rule for SchemaRule {
         // and a file that fails it is not validated (nor its tasks). Until
         // 25.x upstream recorded a role's failure against the role rather
         // than against the file in it (a `meta/main.yml`, a tasks file),
-        // so those were still validated.
+        // so those were still validated. A tasks file a playbook imports is
+        // validated whatever its own syntax error: upstream reports both.
         let own_failure = file.kind == crate::ansible::FileKind::Playbook
-            || file.upstream >= crate::upstream::Upstream::V25;
+            || (file.upstream >= crate::upstream::Upstream::V25 && file.role.is_some());
         if own_failure && super::syntax_check::first_error(file).is_some() {
             ctx.flag_file();
             return;
@@ -105,7 +106,20 @@ impl Rule for SchemaRule {
         let Some(dir) = file.collections.and_then(|c| c.schema_dir()) else {
             return;
         };
-        let Some((kind, id)) = schema_kind(file.rel_path, file.root, file.upstream) else {
+        // A file whose path says nothing is read as the kind the file
+        // that references it says: a tasks file a playbook imports is
+        // validated as tasks, as upstream records the kind on it.
+        let by_reference = || {
+            let plain = matches!(
+                crate::ansible::kinds::kind_of_path(file.rel_path),
+                crate::ansible::kinds::Kind::Yaml
+            );
+            (plain && file.kind == crate::ansible::FileKind::Tasks)
+                .then_some(("tasks", "schema[tasks]"))
+        };
+        let Some((kind, id)) =
+            schema_kind(file.rel_path, file.root, file.upstream).or_else(by_reference)
+        else {
             return;
         };
         let instance = match file.root {

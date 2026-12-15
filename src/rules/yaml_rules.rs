@@ -146,7 +146,9 @@ impl Rule for YamlRule {
             }
             if let Some(max_line_length) = yamllint.line_length {
                 let width = line.chars().count();
-                if width > max_line_length {
+                if width > max_line_length
+                    && !(yamllint.line_length_allows_long_words && is_one_word(line))
+                {
                     ctx.report(
                         "yaml[line-length]",
                         line_span(line_no, max_line_length as u32),
@@ -594,6 +596,18 @@ fn truthy_fix(file: &LintFile, at: Pos) -> Option<Fix> {
     ))
 }
 
+/// yamllint's `allow-non-breakable-words`: after the indentation, and
+/// two more characters when the line starts with `#` or `-` (the marker
+/// and its space), there is no space left to break the line at.
+fn is_one_word(line: &str) -> bool {
+    let rest = line.trim_start_matches(' ');
+    if rest.is_empty() {
+        return false;
+    }
+    let skip = if rest.starts_with(['#', '-']) { 2 } else { 0 };
+    !rest.chars().skip(skip).any(|c| c == ' ')
+}
+
 /// Whether a quote at this position would start a quoted scalar rather
 /// than sit inside a plain one. True at the start of a line, after
 /// whitespace, or directly after an indicator that introduces a value.
@@ -716,6 +730,29 @@ fn line_span(line: u32, col: u32) -> Span {
 mod tests {
     use crate::config::Config;
     use crate::rules::testutil::{has_rule, lint, lint_with_config};
+
+    /// yamllint's `allow-non-breakable-words`, on unless `.yamllint`
+    /// turns it off: a line that is one word after its indentation (and a
+    /// leading `- ` or `# `) may run as long as it is.
+    #[test]
+    fn a_long_line_that_is_one_word_is_allowed() {
+        let url = format!("https://example.com/{}", "x".repeat(170));
+        let long = |line: &str| {
+            has_rule(
+                &lint("vars/main.yml", &format!("---\n{line}\n")),
+                "yaml[line-length]",
+            )
+        };
+        assert!(!long(&format!("      {url}")));
+        assert!(!long(&format!("- {url}")));
+        assert!(!long(&format!("# {url}")));
+        assert!(long(&format!("link: {url}")));
+        assert!(long(&format!("# see {url}")));
+        let mut config = Config::default();
+        config.yamllint.line_length_allows_long_words = false;
+        let off = lint_with_config("vars/main.yml", &format!("---\n- {url}\n"), &config);
+        assert!(has_rule(&off, "yaml[line-length]"));
+    }
 
     /// Lines that carry a `yaml[comments]` finding, for the scanner tests.
     fn comment_lines(src: &str) -> Vec<u32> {
@@ -1011,7 +1048,8 @@ b: 2
             "roles/r/tasks/main.yml",
             "# yamllint disable-file\na: 1 #x\n",
         );
-        assert!(off.is_empty(), "{off:?}");
+        // Only yamllint's own checks are off.
+        assert!(off.iter().all(|(id, _)| !id.starts_with("yaml")), "{off:?}");
         let on = lint(
             "roles/r/tasks/main.yml",
             "---\n# yamllint disable-file\na: 1 #x\n",

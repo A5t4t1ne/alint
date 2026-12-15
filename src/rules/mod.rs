@@ -340,6 +340,14 @@ pub(crate) mod testutil {
             .collect()
     }
 
+    /// Each finding's rule and message, for tests about the wording.
+    pub fn lint_messages(path: &str, src: &str, config: &Config) -> Vec<(String, String)> {
+        lint_source(path, src, config, super::REGISTRY)
+            .into_iter()
+            .map(|v| (v.rule.to_string(), v.message))
+            .collect()
+    }
+
     /// Lint as ansible-lint 6.x would.
     pub fn lint_as_v6(path: &str, src: &str) -> Vec<(String, u32)> {
         let config = Config {

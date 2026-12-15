@@ -1,0 +1,7 @@
+---
+# Imports a tasks file that is not a list of tasks.
+- name: Import a tasks file that is not a list
+  hosts: all
+  tasks:
+    - name: Import it
+      ansible.builtin.import_tasks: ../includes/not_a_list.yml

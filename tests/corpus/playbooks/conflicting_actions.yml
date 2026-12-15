@@ -1,0 +1,14 @@
+---
+# A key that is no keyword is a second action to Ansible, whether or not
+# anything installed answers to it: it parses a task list without looking
+# actions up. `first_available_file` was dropped from Ansible long ago.
+- name: Conflicting actions
+  hosts: all
+  tasks:
+    - name: Template with a keyword Ansible no longer has
+      ansible.builtin.template:
+        src: a.j2
+        dest: /tmp/a
+        mode: "0644"
+      first_available_file:
+        - a.j2

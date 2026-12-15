@@ -1,0 +1,9 @@
+---
+# yamllint's line-length lets a line run long when it is one word after
+# its indentation and a leading `- ` or `# `: there is nowhere to break it.
+links:
+  - https://docs.ansible.com/ansible-core/devel/community/contributing_maintained_collections.html?utm_medium=github&utm_source=issue_form--feature_request.yml&utm_x=1
+  # https://docs.ansible.com/ansible-core/devel/community/contributing_maintained_collections.html?utm_medium=github&utm_source=issue_form--feature_request.yml&utm_x=1
+description: >-
+      https://docs.ansible.com/ansible-core/devel/community/contributing_maintained_collections.html?utm_medium=github&utm_source=issue_form--feature_request.yml&utm_x=1
+too_long: https://docs.ansible.com/ansible-core/devel/community/contributing_maintained_collections.html?utm_medium=github&utm_source=issue_form--feature_request.yml&utm_x=1

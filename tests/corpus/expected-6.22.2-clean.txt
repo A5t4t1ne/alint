@@ -31,6 +31,7 @@ playbooks/fqcn.yml:13:7: fqcn[action-core] Use `ansible.builtin.debug` instead o
 playbooks/fqcn.yml:13:7: no-free-form Avoid using free-form syntax when calling `debug`
 playbooks/fqcn.yml:15:7: deprecated-local-action Do not use 'local_action', use 'delegate_to: localhost'
 playbooks/fqcn.yml:15:7: no-free-form Avoid using free-form syntax when calling `debug`
+playbooks/include_missing_tasks.yml:8:38: load-failure[filenotfounderror] Could not find or access 'no_such_include.yml', which this task includes
 playbooks/indentation.yml:10:5: yaml[indentation] Wrong indentation: expected 6 but found 4
 playbooks/indentation.yml:21:7: yaml[indentation] Wrong indentation: expected 11 but found 6
 playbooks/indentation.yml:28:11: yaml[indentation] Wrong indentation: expected 8 but found 10
@@ -50,13 +51,14 @@ playbooks/misc.yml:34:7: partial-become[task] `become_user` should have a corres
 playbooks/misc.yml:38:13: literal-compare Don't compare to literal True/False; use `when: var` or `when: not var`
 playbooks/misc.yml:42:13: no-handler Tasks that run when changed should likely be handlers; consider `notify:` plus a handler instead
 playbooks/misc.yml:43:7: key-order[task] You can improve the task key order to: name, ansible.builtin.debug
-playbooks/misc.yml:48:14: no-relative-paths Do not use parent-relative paths (`../`) in `src`; rely on role file/template search paths instead
+playbooks/misc.yml:48:14: no-relative-paths `src` reaches into `files/` through `../`; Ansible looks there already, so name the file alone
 playbooks/misc.yml:52:7: risky-file-permissions File permissions unset or incorrect; set `mode` on `file`
 playbooks/moves.yml:9:7: schema[moves] with_flattened was moved to with_community.general.flattened in 2.10
 playbooks/moves.yml:14:7: schema[moves] with_cartesian was moved to with_community.general.flattened in 2.10
 playbooks/noqa.yml:10:7: no-changed-when Commands should not change things if nothing needs doing; declare `changed_when` (or `creates`/`removes`)
 playbooks/noqa.yml:12:7: no-changed-when Commands should not change things if nothing needs doing; declare `changed_when` (or `creates`/`removes`)
 playbooks/noqa.yml:13:1: warning[outdated-tag] Replaced outdated tag '301' with 'no-changed-when', replace it to avoid future errors
+playbooks/relative_paths.yml:10:14: no-relative-paths `src` reaches into `files/` through `../`; Ansible looks there already, so name the file alone
 playbooks/schema_type.yml:5:3: partial-become[play] `become_user` should have a corresponding `become` at the same level
 playbooks/v6_commands.yml:10:7: command-instead-of-shell Use shell only when shell functionality is required
 playbooks/v6_commands.yml:15:9: args[unknown] `warn` is not a parameter of `command`
@@ -80,6 +82,7 @@ roles/web/tasks/main.yml:24:5: var-naming[no-role-prefix] Variable names within 
 site.yml:5:3: name[play] All plays should be named
 site.yml:7:5: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `BadImportVar`)
 yaml/inconsistent.yml:6:5: yaml[indentation] Wrong indentation: expected 2 but found 4
+yaml/long_words.yml:9:161: yaml[line-length] Line too long (173 > 160 characters)
 yaml/text_rules.yml:3:9: yaml[truthy] Truthy value should be `true` or `false` (found `yes`)
 yaml/text_rules.yml:4:8: yaml[octal-values] Forbidden implicit octal value "0644"
 yaml/text_rules.yml:5:17: yaml[octal-values] Forbidden explicit octal value "0o644"

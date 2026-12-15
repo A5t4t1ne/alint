@@ -8,9 +8,13 @@ group_vars/all.yml:4: var-naming[pattern][/]: Variables names should match ^[a-z
 group_vars/vault_tag.yml:6: var-naming[pattern][/]: Variables names should match ^[a-z_][a-z0-9_]*$ regex. (Bad_Name) (vars: Bad_Name)
 host_vars/web1.yml:1: schema[vars][/]: $ 'class' does not match any of the regexes: '^(?!(False|None|True|and|any_errors_fatal|as|assert|async|await|become|become_exe|become_flags|become_method|become_user|break|check_mode|class|collections|connection|continue|debugger|def|del|diff|elif|else|environment|except|fact_path|finally|for|force_handlers|from|gather_facts|gather_subset|gather_timeout|global|handlers|hosts|if|ignore_errors|ignore_unreachable|import|in|is|lambda|max_fail_percentage|module_defaults|name|no_log|nonlocal|not|or|order|pass|port|post_tasks|pre_tasks|raise|remote_user|return|roles|run_once|serial|strategy|tags|tasks|throttle|timeout|try|vars|vars_files|vars_prompt|while|with|yield)$)[a-zA-Z_][\\w]*$'. See https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_variables.html
 host_vars/web1.yml:3: var-naming[no-keyword]: Variables names must not be Python keywords. (class) (vars: class)
+includes/not_a_list.yml:1: schema[tasks][/]: $ {'name': 'Not a list'} is not of type 'array', 'null'
+includes/not_a_list.yml:4:1: syntax-check[specific][/]: included task files must contain a list of tasks
 includes/shared.yml:3: name[missing][/]: All tasks should be named.
 includes/static_setup.yml:3:3: syntax-check[specific][/]: 'delegate_to' is not a valid attribute for a TaskInclude
 inventory/hosts.yml:1: schema[inventory][/]: $.all Additional properties are not allowed ('foo' was unexpected). See https://docs.ansible.com/ansible/latest/inventory_guide/intro_inventory.html
+no_such_include.yml:1: load-failure[filenotfounderror][/]: [Errno 2] No such file or directory: '/tmp/claude-1000/s/171878164250/scratchpad/corpus-24.12.2-RHYx/no_such_include.yml'
+no_such_tasks.yml:1: load-failure[filenotfounderror][/]: [Errno 2] No such file or directory: '/tmp/claude-1000/s/171878164250/scratchpad/corpus-24.12.2-RHYx/no_such_tasks.yml'
 playbooks/args.yml:6: args[module][/]: Unsupported parameters for (basic.py) module: stat. Supported parameters include: _diff_peek, _original_basename, access_time, access_time_format, attributes, follow, force, group, mode, modification_time, modification_time_format, owner, path, recurse, selevel, serole, setype, seuser, src, state, unsafe_writes (attr, dest, name). (warning)
 playbooks/args.yml:10: args[module][/]: value of state must be one of: absent, directory, file, hard, link, touch, got: presnt (warning)
 playbooks/args.yml:10: risky-file-permissions: File permissions unset or incorrect.
@@ -28,6 +32,7 @@ playbooks/commands.yml:32: command-instead-of-module: curl used in place of get_
 playbooks/commands.yml:35: command-instead-of-module: git used in place of git module
 playbooks/commands.yml:38: no-free-form: Avoid using free-form when calling module actions. (ansible.builtin.command)
 playbooks/commands.yml:41: no-free-form: Avoid using free-form when calling module actions. (ansible.builtin.copy)
+playbooks/conflicting_actions.yml:8:7: syntax-check[specific][/]: conflicting action statements: ansible.builtin.template, first_available_file
 playbooks/exemptions.yml:9: command-instead-of-module: git used in place of git module
 playbooks/exemptions.yml:12: command-instead-of-module: systemctl used in place of systemd module
 playbooks/exemptions.yml:15: command-instead-of-module: systemctl used in place of systemd module
@@ -36,7 +41,11 @@ playbooks/exemptions.yml:23: package-latest: Package installs should not use lat
 playbooks/fqcn.yml:6: fqcn[action-core]: Use FQCN for builtin module actions (debug).
 playbooks/fqcn.yml:12: fqcn[action-core]: Use FQCN for builtin module actions (debug).
 playbooks/fqcn.yml:14: deprecated-local-action: Do not use 'local_action', use 'delegate_to: localhost'.
-playbooks/include_removed.yml:6:7: syntax-check[specific][/]: this task 'include' has extra params, which is only allowed in the following modules: set_fact, include_role, include_vars, import_role, add_host, meta, raw, import_tasks, include_tasks, group_by, win_command, win_shell, shell, command, script
+playbooks/import_missing_playbook.yml:1:1: syntax-check[missing-file]: Unable to retrieve file contents
+playbooks/import_missing_tasks.yml:1:1: syntax-check[missing-file]: Unable to retrieve file contents
+playbooks/import_playbook_keys.yml:3:3: syntax-check[specific][/]: 'hosts' is not a valid attribute for a PlaybookInclude
+playbooks/import_playbook_twice.yml:1: schema[playbook][/]: $[0] {'name': 'Import spelled twice', 'ansible.builtin.import_playbook': 'clean.yml', 'import_playbook': 'clean.yml'} should not be valid under {'required': ['import_playbook']}[/]
+playbooks/include_removed.yml:6:7: syntax-check[specific][/]: this task 'include' has extra params, which is only allowed in the following modules: win_shell, meta, raw, script, add_host, group_by, win_command, set_fact, import_tasks, include_role, include_tasks, include_vars, command, shell, import_role
 playbooks/indentation.yml:10: yaml[indentation][/]: Wrong indentation: expected 6 but found 4
 playbooks/indentation.yml:21: yaml[indentation][/]: Wrong indentation: expected 11 but found 6
 playbooks/indentation.yml:28: yaml[indentation][/]: Wrong indentation: expected 8 but found 10
@@ -61,12 +70,13 @@ playbooks/misc.yml:39: no-handler: Tasks that run when changed should likely be 
 playbooks/misc.yml:43: key-order[task][/]: You can improve the task key order to: name, ansible.builtin.debug
 playbooks/misc.yml:46: no-relative-paths: The src argument should not use a relative path.
 playbooks/misc.yml:51: risky-file-permissions: File permissions unset or incorrect.
-playbooks/missing_role.yml:8:7: syntax-check[specific][/]: the role 'not_installed_role' was not found in /tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/f-24.12.2/playbooks/roles:/tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/cache-24.12.2/ansible-compat/32450b/roles:/tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/f-24.12.2/roles:/home/dave/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles:/tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/f-24.12.2/playbooks
+playbooks/missing_role.yml:8:7: syntax-check[specific][/]: the role 'not_installed_role' was not found in /tmp/claude-1000/s/171878164250/scratchpad/corpus-24.12.2-RHYx/playbooks/roles:/home/dave/.cache/ansible-compat/f9f027/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-24.12.2-RHYx/roles:/home/dave/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-24.12.2-RHYx/playbooks
 playbooks/moves.yml:6: schema[moves][/]: with_flattened was moved to with_community.general.flattened in 2.10
 playbooks/moves.yml:11: schema[moves][/]: with_cartesian was moved to with_community.general.flattened in 2.10
 playbooks/noqa.yml:9: no-changed-when: Commands should not change things if nothing needs doing.
 playbooks/noqa.yml:11: no-changed-when: Commands should not change things if nothing needs doing.
 playbooks/noqa.yml:13: warning[outdated-tag]: Replaced outdated tag '301' with 'no-changed-when', replace it to avoid future errors (warning)
+playbooks/relative_paths.yml:8: no-relative-paths: The src argument should not use a relative path.
 playbooks/schema_extra_key.yml:3:3: syntax-check[specific][/]: 'not_a_keyword' is not a valid attribute for a Play
 playbooks/schema_type.yml:1: schema[playbook][/]: $[0].become_user True is not of type 'string'[/]
 playbooks/schema_type.yml:3: partial-become[play][/]: ``become_user`` should have a corresponding ``become`` at the play or task level.
@@ -101,6 +111,7 @@ site.yml:5: name[play][/]: All plays should be named.
 site.yml:7: var-naming[pattern][/]: Variables names should match ^[a-z_][a-z0-9_]*$ regex. (BadImportVar)
 yaml/broken.yml:1: load-failure[runtimeerror][/]: Failed to load YAML file: yaml/broken.yml
 yaml/inconsistent.yml:6: yaml[indentation][/]: Wrong indentation: expected 2 but found 4
+yaml/long_words.yml:9: yaml[line-length]: Line too long (173 > 160 characters)
 yaml/text_rules.yml:3: yaml[truthy][/]: Truthy value should be one of [false, true]
 yaml/text_rules.yml:4: yaml[octal-values]: Forbidden implicit octal value "0644"
 yaml/text_rules.yml:5: yaml[octal-values]: Forbidden explicit octal value "0o644"
