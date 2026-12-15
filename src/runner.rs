@@ -309,6 +309,9 @@ fn lint_source_as(
     if crate::ansible::file::is_template(rel_path) {
         return Vec::new();
     }
+    if rel_path.ends_with(".py") {
+        return lint_plugin_examples(rel_path, content, config, rules);
+    }
 
     let path: Arc<str> = Arc::from(rel_path);
     let role = role_of(rel_path);
@@ -519,10 +522,77 @@ fn lint_source_as(
     out
 }
 
+/// A plugin's `EXAMPLES`, as ansible-lint lints them: the string with
+/// `---` put before it, as plain YAML, so that only the `yaml[*]` checks
+/// apply; reported at the lines of the Python file, without a fix (an
+/// edit would land in the Python). A `# fmt: <type>` first line other
+/// than `yaml` says they are not YAML.
+fn lint_plugin_examples(
+    rel_path: &str,
+    content: &str,
+    config: &Config,
+    rules: &[&'static dyn Rule],
+) -> Vec<Violation> {
+    let Some(examples) = crate::ansible::collections::python_string(content, "EXAMPLES", false)
+    else {
+        return Vec::new();
+    };
+    if examples.trim().is_empty() {
+        return Vec::new();
+    }
+    if let Some(format) = examples.trim_start().strip_prefix("# fmt:") {
+        if format.split_whitespace().next() != Some("yaml") {
+            return Vec::new();
+        }
+    }
+    // Lines are counted from the one that assigns `EXAMPLES`.
+    let offset = content
+        .lines()
+        .position(|line| {
+            line.strip_prefix("EXAMPLES")
+                .is_some_and(|rest| rest.trim_start().starts_with('='))
+        })
+        .unwrap_or(0) as u32;
+    let yaml: Vec<&'static dyn Rule> = rules.iter().copied().filter(|r| r.id() == "yaml").collect();
+    let text = format!("---{examples}");
+    let mut found = lint_source_as(
+        &format!("{rel_path}.examples.yml"),
+        &text,
+        config,
+        &yaml,
+        Workspace::default(),
+        Some(FileKind::Unknown),
+        false,
+    );
+    let path: Arc<str> = Arc::from(rel_path);
+    for violation in &mut found {
+        violation.span.start.line += offset;
+        violation.span.end.line += offset;
+        violation.path = path.clone();
+        violation.fix = None;
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rules::REGISTRY;
+
+    /// A plugin's `EXAMPLES` get the `yaml[*]` checks, at the Python
+    /// file's lines, and nothing else.
+    #[test]
+    fn plugin_examples_are_linted_as_yaml() {
+        let config = Config::default();
+        let src = "#!/usr/bin/python\nDOCUMENTATION = r\"\"\"\nmodule: w\n\"\"\"\n\nEXAMPLES = r\"\"\"\n- name: make a widget   #comment\n  acme.tools.widget:\n    name: x\n  when: x == True\n\"\"\"\n";
+        let out = lint_source("plugins/modules/w.py", src, &config, REGISTRY);
+        let found: Vec<(&str, u32)> = out.iter().map(|v| (v.rule, v.span.start.line)).collect();
+        assert_eq!(found, vec![("yaml[comments]", 7)], "{found:?}");
+        assert!(out.iter().all(|v| v.fix.is_none()));
+        // A `# fmt:` saying they are something else.
+        let rst = src.replace("EXAMPLES = r\"\"\"\n", "EXAMPLES = r\"\"\"\n# fmt: rst\n");
+        assert!(lint_source("plugins/modules/w.py", &rst, &config, REGISTRY).is_empty());
+    }
 
     /// A task reused through an alias is reported once, at its anchor.
     #[test]

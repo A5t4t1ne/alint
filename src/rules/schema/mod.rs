@@ -142,9 +142,16 @@ impl Rule for SchemaRule {
             best_deep_match(&error)
         };
         let message = format_message(error, &bundle[0].root);
-        // Not allowed keys: the first of them is where to look.
-        let unexpected = |key: &str| validator.is_additional(error.schema, key);
-        let extra: Option<&dyn Fn(&str) -> bool> =
+        // Not allowed keys: the first of them is where to look — the first
+        // whose line does not `# noqa` the finding, as one error covers
+        // them all, and upstream (which reports it on line 1) would not
+        // let a `noqa` beside one key silence the others.
+        let noqa = crate::noqa::parse_as(file.content, file.upstream);
+        let unexpected = |key: &Node, text: &str| {
+            validator.is_additional(error.schema, text)
+                && !crate::noqa::is_suppressed(&noqa, Span::point(key.span.start), id, "schema")
+        };
+        let extra: Option<KeyFilter> =
             (error.keyword == "additionalProperties").then_some(&unexpected);
         let pos = file.root.map_or(Pos { line: 1, col: 0 }, |root| {
             locate(root, &error.path, extra)
@@ -506,7 +513,10 @@ fn first_url(text: &str) -> Option<String> {
 /// reaches — or, for a mapping or list under a key, the key, since the
 /// value itself starts on the line below. For a mapping with keys it
 /// should not have, `extra` tells them apart, and the first is the place.
-fn locate(root: &Node, path: &[Seg], extra: Option<&dyn Fn(&str) -> bool>) -> Pos {
+/// Which of a mapping's keys an error is about: the key, and its text.
+type KeyFilter<'a> = &'a dyn Fn(&Node, &str) -> bool;
+
+fn locate(root: &Node, path: &[Seg], extra: Option<KeyFilter>) -> Pos {
     let mut node = root;
     let mut key_of_node = None;
     for seg in path {
@@ -530,7 +540,7 @@ fn locate(root: &Node, path: &[Seg], extra: Option<&dyn Fn(&str) -> bool>) -> Po
     if let (Some(extra), Value::Map(entries)) = (extra, &node.value) {
         let first = entries
             .iter()
-            .find(|(k, _)| key_text(k).is_some_and(|text| extra(&text)));
+            .find(|(k, _)| key_text(k).is_some_and(|text| extra(k, &text)));
         if let Some((key, _)) = first {
             return key.span.start;
         }

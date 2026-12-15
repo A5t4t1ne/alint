@@ -11,9 +11,10 @@
 //! divisibleby 3`, a multi-line expression, free text in a comment),
 //! upstream gives up on the *whole* template and reports nothing, and so
 //! does [`reformat`]. Where this formatter does not know an expression's
-//! shape for certain (a lambda, a trailing comma black would explode
-//! across lines), it gives up too: an unreported template is a missed
-//! warning, a wrong suggestion would be a false one.
+//! shape for certain (a lambda), it gives up too: an unreported template
+//! is a missed warning, a wrong suggestion would be a false one. A
+//! "magic" trailing comma (`f(a, )`) is certain to be rewritten, across
+//! lines: the template is reported, without a suggestion.
 
 /// The template as upstream would rewrite it, or `None` when it cannot
 /// be judged (see the module docs). `implicit` is for the keywords that
@@ -283,8 +284,25 @@ fn blacken(source: &str) -> Option<String> {
     if parser.pos != tokens.len() {
         return None;
     }
+    EXPLODES.with(|flag| flag.set(false));
     statement.check()?;
+    if EXPLODES.with(std::cell::Cell::get) {
+        // black spreads the brackets over lines, one item per line; what
+        // exactly it prints is not modelled, but it is not this line.
+        return Some(format!("{}\n", statement.print()));
+    }
     Some(statement.print())
+}
+
+thread_local! {
+    /// Set by [`Expr::check`] when black would explode a bracket.
+    static EXPLODES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A "magic" trailing comma: black puts each item of the brackets on a
+/// line of its own, so the expression is certain to change.
+fn explodes() {
+    EXPLODES.with(|flag| flag.set(true));
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1120,19 +1138,19 @@ impl Expr {
                 // `(x,)` is how a one-element tuple is spelled, not a
                 // magic comma; anything longer explodes.
                 if *trailing_comma && !(*parens && items.len() == 1) {
-                    return None;
+                    explodes();
                 }
                 all(items)
             }
             Expr::List(items, trailing) | Expr::Set(items, trailing) => {
                 if *trailing {
-                    return None;
+                    explodes();
                 }
                 all(items)
             }
             Expr::Dict(items, trailing) => {
                 if *trailing {
-                    return None;
+                    explodes();
                 }
                 items.iter().try_for_each(|item| match item {
                     DictItem::Pair(k, v) => {
@@ -1156,7 +1174,7 @@ impl Expr {
             }
             Expr::Call(f, args, trailing) => {
                 if *trailing {
-                    return None;
+                    explodes();
                 }
                 f.check()?;
                 args.iter().try_for_each(|arg| match arg {
@@ -1171,7 +1189,7 @@ impl Expr {
             }
             Expr::Subscript(v, items, trailing) => {
                 if *trailing && items.len() > 1 {
-                    return None;
+                    explodes();
                 }
                 v.check()?;
                 items.iter().try_for_each(|item| match item {
@@ -1492,14 +1510,12 @@ mod tests {
     }
 
     #[test]
-    fn what_black_rejects_or_explodes_is_left_alone() {
+    fn what_black_rejects_is_left_alone() {
         for input in [
             "a ~ b",
             "x is divisibleby 3",
             "a if b",
             "lambda x: x",
-            "f(a,)",
-            "[1, 2,]",
             "x=1;y=2",
             "foo.0",
             "some free text in a comment.",
@@ -1507,6 +1523,28 @@ mod tests {
         ] {
             assert_eq!(black(input), None, "{input}");
         }
+    }
+
+    /// A "magic" trailing comma: black spreads the brackets over lines,
+    /// so the template changes, whatever exactly it would print; a
+    /// one-element tuple's comma is no such comma. Verified against
+    /// ansible-lint 26.11.
+    #[test]
+    fn a_magic_trailing_comma_is_a_change() {
+        for input in ["f(a,)", "[1, 2,]", "{'a': 1,}", "query(x, y={}, )"] {
+            assert!(
+                black(input).is_some_and(|out| out.contains('\n')),
+                "{input}"
+            );
+            assert!(
+                reformat(&format!("{{{{ {input} }}}}"), false)
+                    .is_some_and(|out| out.contains('\n')),
+                "{input}"
+            );
+        }
+        assert_eq!(black("(1,)").as_deref(), Some("(1,)"));
+        // Something black refuses elsewhere in the template still wins.
+        assert_eq!(reformat("{{ f(a,) }} {{ a ~ b }}", false), None);
     }
 
     /// Expected values from ansible-lint's own `check_whitespace`, except
@@ -1612,8 +1650,6 @@ mod tests {
             ),
             ("{{ a ~ b }}", None),
             ("{{ a is divisibleby 3 }}", None),
-            ("{{ f(a,) }}", None),
-            ("{{ [1,2,] }}", None),
             ("{{ x\n}}", None),
             ("{{ '{{' }} x", Some("{{ '{{' }} x")),
             ("{{ '}}' }}", Some("{{ '}}' }}")),

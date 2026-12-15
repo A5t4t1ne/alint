@@ -391,6 +391,37 @@ fn has_yaml_extension(path: &Path) -> bool {
     ) || path
         .file_name()
         .is_some_and(|name| name == ".yamllint" || name == ".ansible-lint")
+        || is_plugin_source(path)
+}
+
+/// A plugin's Python source, whose `EXAMPLES` ansible-lint lints as YAML
+/// (`DEFAULT_KINDS`: `**/plugins/{action,become,cache,callback,
+/// connection,filter,inventory,lookup,modules,test}/**/*.py`).
+pub(crate) fn is_plugin_source(path: &Path) -> bool {
+    const TYPES: &[&str] = &[
+        "action",
+        "become",
+        "cache",
+        "callback",
+        "connection",
+        "filter",
+        "inventory",
+        "lookup",
+        "modules",
+        "test",
+    ];
+    if path.extension().and_then(|e| e.to_str()) != Some("py") {
+        return false;
+    }
+    let parts: Vec<&str> = path
+        .parent()
+        .into_iter()
+        .flat_map(|dir| dir.iter())
+        .filter_map(|part| part.to_str())
+        .collect();
+    parts
+        .windows(2)
+        .any(|pair| pair[0] == "plugins" && TYPES.contains(&pair[1]))
 }
 
 /// Normalize a path for display and exclude matching: strip a leading

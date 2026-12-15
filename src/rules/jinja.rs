@@ -144,7 +144,10 @@ fn check(node: &Node, text: &str, implicit: bool, ctx: &mut Ctx) {
     if reformatted == text {
         return;
     }
-    let message = if text.len() + reformatted.len() <= 120 && !text.contains('\n') {
+    let message = if text.len() + reformatted.len() <= 120
+        && !text.contains('\n')
+        && !reformatted.contains('\n')
+    {
         format!("Jinja2 spacing could be improved: {text} -> {reformatted}")
     } else {
         "Jinja2 spacing could be improved".to_string()
@@ -165,7 +168,9 @@ fn templated_condition(name: &str, node: &Node, text: &str, ctx: &mut Ctx) {
         .and_then(|rest| rest.strip_suffix("}}"))
         .map(str::trim)
         .filter(|inner| !inner.contains("{{") && !inner.contains("}}") && !inner.is_empty());
-    let bare = inner.map(|inner| reformat(inner, true).unwrap_or_else(|| inner.to_string()));
+    let bare = inner
+        .map(|inner| reformat(inner, true).unwrap_or_else(|| inner.to_string()))
+        .filter(|bare| !bare.contains('\n'));
     let message = match bare {
         Some(bare) if text.len() + bare.len() <= 120 && !text.contains('\n') => {
             format!("{reason}: {text} -> {bare}")

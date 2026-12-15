@@ -639,6 +639,12 @@ LSP settings, so there is nothing to configure client-side; saving
 | `role-name` | a role directory's name (or its `galaxy_info.role_name`, less an `ansible-role-` prefix) must be `^[a-z][a-z0-9_]*$` — checked for the role of every file a directory walk finds, as upstream; `path` — a role referenced by path in `roles:`, `dependencies:` or `include_role`/`import_role` |
 | `schema` | `playbook`, `tasks`, `vars`, `meta`, `meta-runtime`, `galaxy`, `requirements`, `role-arg-spec`, `play-argspec`, `inventory`, `changelog`, `execution-environment`, `ansible-lint-config`, `ansible-navigator-config`, `rulebook` — validated against the installed ansible-lint's JSON schemas (see [`schema`](#schema)); plus `moves` (`with_flattened`/`with_filetree`/`with_cartesian`) and `become_method` naming no installed become plugin |
 
+A plugin's Python source (`plugins/modules/*.py`, and the other plugin
+types upstream lists) gets the `yaml[*]` checks on its `EXAMPLES`, at the
+file's own lines, as upstream lints them. Upstream also reports a plugin
+whose documentation Ansible cannot read; that takes running Ansible, and
+alint does not.
+
 Plus `load-failure` for unreadable/unparseable files (a YAML anchor named
 twice in one document among them, which PyYAML refuses), and
 `load-failure[filenotfounderror]` for an `include_tasks` of a file that is
@@ -780,7 +786,10 @@ template but a handful where upstream's answer is a bug, listed under
 [Deliberate divergences](#deliberate-divergences-from-ansible-lint).
 Where black would reject an expression — Jinja's `~`, `x is divisibleby
 3`, an `if` without `else`, free text in a comment — upstream reports
-nothing for the whole template, and so does alint.
+nothing for the whole template, and so does alint. A "magic" trailing
+comma (`query(x, )`, `[1, 2,]`, but not the one-element tuple `(1,)`)
+makes black spread the brackets over lines: the template is reported,
+without a suggestion, as black's exact output is not modelled.
 
 The checks are deliberately asymmetric, because Ansible coerces arguments
 far more freely than its documented types suggest and a naive check flags
