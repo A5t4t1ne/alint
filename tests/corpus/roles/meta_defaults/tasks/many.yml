@@ -1,0 +1,204 @@
+---
+# complexity[tasks] (26.x): more than max_tasks tasks in one file.
+- name: Task 0
+  ansible.builtin.ping:
+- name: Task 1
+  ansible.builtin.ping:
+- name: Task 2
+  ansible.builtin.ping:
+- name: Task 3
+  ansible.builtin.ping:
+- name: Task 4
+  ansible.builtin.ping:
+- name: Task 5
+  ansible.builtin.ping:
+- name: Task 6
+  ansible.builtin.ping:
+- name: Task 7
+  ansible.builtin.ping:
+- name: Task 8
+  ansible.builtin.ping:
+- name: Task 9
+  ansible.builtin.ping:
+- name: Task 10
+  ansible.builtin.ping:
+- name: Task 11
+  ansible.builtin.ping:
+- name: Task 12
+  ansible.builtin.ping:
+- name: Task 13
+  ansible.builtin.ping:
+- name: Task 14
+  ansible.builtin.ping:
+- name: Task 15
+  ansible.builtin.ping:
+- name: Task 16
+  ansible.builtin.ping:
+- name: Task 17
+  ansible.builtin.ping:
+- name: Task 18
+  ansible.builtin.ping:
+- name: Task 19
+  ansible.builtin.ping:
+- name: Task 20
+  ansible.builtin.ping:
+- name: Task 21
+  ansible.builtin.ping:
+- name: Task 22
+  ansible.builtin.ping:
+- name: Task 23
+  ansible.builtin.ping:
+- name: Task 24
+  ansible.builtin.ping:
+- name: Task 25
+  ansible.builtin.ping:
+- name: Task 26
+  ansible.builtin.ping:
+- name: Task 27
+  ansible.builtin.ping:
+- name: Task 28
+  ansible.builtin.ping:
+- name: Task 29
+  ansible.builtin.ping:
+- name: Task 30
+  ansible.builtin.ping:
+- name: Task 31
+  ansible.builtin.ping:
+- name: Task 32
+  ansible.builtin.ping:
+- name: Task 33
+  ansible.builtin.ping:
+- name: Task 34
+  ansible.builtin.ping:
+- name: Task 35
+  ansible.builtin.ping:
+- name: Task 36
+  ansible.builtin.ping:
+- name: Task 37
+  ansible.builtin.ping:
+- name: Task 38
+  ansible.builtin.ping:
+- name: Task 39
+  ansible.builtin.ping:
+- name: Task 40
+  ansible.builtin.ping:
+- name: Task 41
+  ansible.builtin.ping:
+- name: Task 42
+  ansible.builtin.ping:
+- name: Task 43
+  ansible.builtin.ping:
+- name: Task 44
+  ansible.builtin.ping:
+- name: Task 45
+  ansible.builtin.ping:
+- name: Task 46
+  ansible.builtin.ping:
+- name: Task 47
+  ansible.builtin.ping:
+- name: Task 48
+  ansible.builtin.ping:
+- name: Task 49
+  ansible.builtin.ping:
+- name: Task 50
+  ansible.builtin.ping:
+- name: Task 51
+  ansible.builtin.ping:
+- name: Task 52
+  ansible.builtin.ping:
+- name: Task 53
+  ansible.builtin.ping:
+- name: Task 54
+  ansible.builtin.ping:
+- name: Task 55
+  ansible.builtin.ping:
+- name: Task 56
+  ansible.builtin.ping:
+- name: Task 57
+  ansible.builtin.ping:
+- name: Task 58
+  ansible.builtin.ping:
+- name: Task 59
+  ansible.builtin.ping:
+- name: Task 60
+  ansible.builtin.ping:
+- name: Task 61
+  ansible.builtin.ping:
+- name: Task 62
+  ansible.builtin.ping:
+- name: Task 63
+  ansible.builtin.ping:
+- name: Task 64
+  ansible.builtin.ping:
+- name: Task 65
+  ansible.builtin.ping:
+- name: Task 66
+  ansible.builtin.ping:
+- name: Task 67
+  ansible.builtin.ping:
+- name: Task 68
+  ansible.builtin.ping:
+- name: Task 69
+  ansible.builtin.ping:
+- name: Task 70
+  ansible.builtin.ping:
+- name: Task 71
+  ansible.builtin.ping:
+- name: Task 72
+  ansible.builtin.ping:
+- name: Task 73
+  ansible.builtin.ping:
+- name: Task 74
+  ansible.builtin.ping:
+- name: Task 75
+  ansible.builtin.ping:
+- name: Task 76
+  ansible.builtin.ping:
+- name: Task 77
+  ansible.builtin.ping:
+- name: Task 78
+  ansible.builtin.ping:
+- name: Task 79
+  ansible.builtin.ping:
+- name: Task 80
+  ansible.builtin.ping:
+- name: Task 81
+  ansible.builtin.ping:
+- name: Task 82
+  ansible.builtin.ping:
+- name: Task 83
+  ansible.builtin.ping:
+- name: Task 84
+  ansible.builtin.ping:
+- name: Task 85
+  ansible.builtin.ping:
+- name: Task 86
+  ansible.builtin.ping:
+- name: Task 87
+  ansible.builtin.ping:
+- name: Task 88
+  ansible.builtin.ping:
+- name: Task 89
+  ansible.builtin.ping:
+- name: Task 90
+  ansible.builtin.ping:
+- name: Task 91
+  ansible.builtin.ping:
+- name: Task 92
+  ansible.builtin.ping:
+- name: Task 93
+  ansible.builtin.ping:
+- name: Task 94
+  ansible.builtin.ping:
+- name: Task 95
+  ansible.builtin.ping:
+- name: Task 96
+  ansible.builtin.ping:
+- name: Task 97
+  ansible.builtin.ping:
+- name: Task 98
+  ansible.builtin.ping:
+- name: Task 99
+  ansible.builtin.ping:
+- name: Task 100
+  ansible.builtin.ping:

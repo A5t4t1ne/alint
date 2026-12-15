@@ -19,6 +19,7 @@ mod coerce;
 mod commands;
 mod deprecated_bare_vars;
 mod deprecated_module;
+mod event_query;
 mod fqcn;
 mod galaxy;
 mod jinja;
@@ -28,11 +29,14 @@ mod meta;
 mod meta_no_tags;
 mod misc;
 mod name;
+mod opt_in;
 mod permissions;
 pub(crate) mod role_name;
 mod role_not_found;
 mod schema;
+mod structure;
 mod syntax_check;
+mod upstream_basics;
 mod vars;
 mod yaml_indentation;
 mod yaml_rules;
@@ -263,6 +267,21 @@ pub static REGISTRY: &[&dyn Rule] = &[
     &schema::SchemaRule,
     &role_name::RoleNameRule,
     &role_not_found::RoleNotFoundRule,
+    &upstream_basics::NoTabsRule,
+    &upstream_basics::PlaybookExtensionRule,
+    &upstream_basics::AvoidImplicitRule,
+    &upstream_basics::MetaIncorrectRule,
+    &upstream_basics::MetaVideoLinksRule,
+    &structure::ComplexityRule,
+    &structure::LoopVarPrefixRule,
+    &structure::SanityRule,
+    &opt_in::NoSameOwnerRule,
+    &opt_in::NoPromptingRule,
+    &opt_in::NoLogPasswordRule,
+    &opt_in::GalaxyVersionIncorrectRule,
+    &opt_in::JinjaTemplateExtensionRule,
+    &opt_in::RoleArgumentSpecRule,
+    &event_query::EventQueryRule,
 ];
 
 /// Rules active under the given profile/enable_list selection, plus the

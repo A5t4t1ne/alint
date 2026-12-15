@@ -14,7 +14,7 @@
 //! error on line 1, alint anchors it on the value at fault.
 
 pub(crate) mod json;
-mod regex;
+pub(crate) mod regex;
 mod validate;
 
 use std::collections::HashMap;

@@ -82,10 +82,15 @@ fn role_dir_violations(
     use crate::rules::role_name::{check_role_dir, role_dir_of};
 
     const ID: &str = "role-name";
-    let Some(rule) = rules.iter().find(|rule| rule.id() == ID) else {
-        return Vec::new();
-    };
-    if config.is_skipped(ID, ID, rule.tags()) {
+    let role_name = rules
+        .iter()
+        .find(|rule| rule.id() == ID)
+        .filter(|rule| !config.is_skipped(ID, ID, rule.tags()));
+    let argument_spec = rules
+        .iter()
+        .find(|rule| rule.id() == "role-argument-spec")
+        .filter(|_| config.upstream >= Upstream::Latest);
+    if role_name.is_none() && argument_spec.is_none() {
         return Vec::new();
     }
     let mut is_dir_cache: HashMap<PathBuf, bool> = HashMap::new();
@@ -106,25 +111,57 @@ fn role_dir_violations(
             role_dirs.insert(dir.clone());
         }
     }
-    let severity = if config.is_warning(ID, ID, rule.tags()) {
-        Severity::Warning
-    } else {
-        Severity::Error
-    };
-    role_dirs
-        .into_iter()
-        .filter_map(|dir| {
-            let message = check_role_dir(&dir)?;
-            Some(Violation {
-                rule: ID,
-                severity,
-                message,
-                path: Arc::from(crate::discovery::display_path(&dir).as_str()),
-                span: Span::point(Pos { line: 1, col: 0 }),
-                fix: None,
-            })
-        })
-        .collect()
+    let mut out = Vec::new();
+    for dir in role_dirs {
+        if let Some(rule) = role_name {
+            if let Some(message) = check_role_dir(&dir) {
+                let path = Arc::from(crate::discovery::display_path(&dir).as_str());
+                out.extend(file_finding(ID, *rule, path, message, 1, config));
+            }
+        }
+        if let Some(rule) = argument_spec {
+            if let Some(path) = missing_argument_spec(&dir) {
+                let path = Arc::from(crate::discovery::display_path(&path).as_str());
+                out.extend(file_finding(
+                    "role-argument-spec",
+                    *rule,
+                    path,
+                    "Role is missing an argument spec — add meta/argument_specs.yml (or .yaml), or embed an argument_specs key in meta/main.yml.".to_string(),
+                    1,
+                    config,
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Where to report a role without an argument spec (`role-argument-spec`,
+/// 26.x): its `meta/main.yml`, or the role itself without one. `None`
+/// when it has `meta/argument_specs.yml` or embeds `argument_specs` in
+/// its meta.
+fn missing_argument_spec(dir: &std::path::Path) -> Option<PathBuf> {
+    let meta = dir.join("meta");
+    if meta.join("argument_specs.yml").is_file() || meta.join("argument_specs.yaml").is_file() {
+        return None;
+    }
+    let mut meta_file = None;
+    for name in ["main.yml", "main.yaml"] {
+        let path = meta.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        let embedded = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| parse_str(&text).ok())
+            .and_then(|parsed| parsed.docs.into_iter().next())
+            .is_some_and(|doc| doc.has("argument_specs"));
+        if embedded {
+            return None;
+        }
+        meta_file = Some(path);
+    }
+    Some(meta_file.unwrap_or_else(|| dir.to_path_buf()))
 }
 
 fn lint_candidate(
@@ -311,6 +348,9 @@ fn lint_source_as(
     }
     if rel_path.ends_with(".py") {
         return lint_plugin_examples(rel_path, content, config, rules);
+    }
+    if crate::discovery::is_sanity_ignore(std::path::Path::new(rel_path)) {
+        return lint_sanity_ignore(rel_path, content, config, rules);
     }
 
     let path: Arc<str> = Arc::from(rel_path);
@@ -533,16 +573,40 @@ fn lint_plugin_examples(
     config: &Config,
     rules: &[&'static dyn Rule],
 ) -> Vec<Violation> {
+    let path: Arc<str> = Arc::from(rel_path);
+    let mut found = Vec::new();
+    // `fqcn[deep]`: a plugin in a subdirectory of its type's folder,
+    // which Ansible can only name with a dotted path. Test plugins are
+    // left alone, as upstream leaves any path with `test` in it.
+    if let Some(fqcn) = rules.iter().find(|rule| rule.id() == "fqcn") {
+        let parts: Vec<&str> = rel_path.split('/').collect();
+        if let Some(at) = parts.iter().position(|part| *part == "plugins") {
+            let deep = parts.len().saturating_sub(at + 2) > 1;
+            if deep && !rel_path.contains("test") {
+                found.extend(file_finding(
+                    "fqcn[deep]",
+                    *fqcn,
+                    path.clone(),
+                    format!(
+                        "Deep plugins directory is discouraged. Move '{rel_path}' directly under '{}' folder.",
+                        parts[at..at + 2].join("/")
+                    ),
+                    1,
+                    config,
+                ));
+            }
+        }
+    }
     let Some(examples) = crate::ansible::collections::python_string(content, "EXAMPLES", false)
     else {
-        return Vec::new();
+        return found;
     };
     if examples.trim().is_empty() {
-        return Vec::new();
+        return found;
     }
     if let Some(format) = examples.trim_start().strip_prefix("# fmt:") {
         if format.split_whitespace().next() != Some("yaml") {
-            return Vec::new();
+            return found;
         }
     }
     // Lines are counted from the one that assigns `EXAMPLES`.
@@ -555,7 +619,7 @@ fn lint_plugin_examples(
         .unwrap_or(0) as u32;
     let yaml: Vec<&'static dyn Rule> = rules.iter().copied().filter(|r| r.id() == "yaml").collect();
     let text = format!("---{examples}");
-    let mut found = lint_source_as(
+    let mut examples_found = lint_source_as(
         &format!("{rel_path}.examples.yml"),
         &text,
         config,
@@ -564,20 +628,140 @@ fn lint_plugin_examples(
         Some(FileKind::Unknown),
         false,
     );
-    let path: Arc<str> = Arc::from(rel_path);
-    for violation in &mut found {
+    for violation in &mut examples_found {
         violation.span.start.line += offset;
         violation.span.end.line += offset;
         violation.path = path.clone();
         violation.fix = None;
     }
+    found.extend(examples_found);
     found
+}
+
+/// A finding about a file as a whole (or one of its lines), from a rule
+/// that does not read it as YAML: `skip_list` and `warn_list` apply as
+/// they do to any other.
+fn file_finding(
+    id: &'static str,
+    rule: &dyn Rule,
+    path: Arc<str>,
+    message: String,
+    line: u32,
+    config: &Config,
+) -> Option<Violation> {
+    if config.is_skipped(id, rule.id(), rule.tags()) {
+        return None;
+    }
+    let severity = if config.is_warning(id, rule.id(), rule.tags()) {
+        Severity::Warning
+    } else {
+        Severity::Error
+    };
+    Some(Violation {
+        rule: id,
+        severity,
+        message,
+        path,
+        span: Span::point(Pos { line, col: 0 }),
+        fix: None,
+    })
+}
+
+/// `sanity` — a collection's `tests/sanity/ignore-*.txt` may only ignore
+/// the few tests upstream allows, for its `plugins/` and `roles/`, and
+/// each such entry is a path and a test. Files for ansible 2.9 to 2.12
+/// are not checked.
+fn lint_sanity_ignore(
+    rel_path: &str,
+    content: &str,
+    config: &Config,
+    rules: &[&'static dyn Rule],
+) -> Vec<Violation> {
+    const ALLOWED: &[&str] = &[
+        "validate-modules:missing-gplv3-license",
+        "action-plugin-docs",
+        "import-2.6",
+        "import-2.6!skip",
+        "import-2.7",
+        "import-2.7!skip",
+        "import-3.5",
+        "import-3.5!skip",
+        "compile-2.6",
+        "compile-2.6!skip",
+        "compile-2.7",
+        "compile-2.7!skip",
+        "compile-3.5",
+        "compile-3.5!skip",
+        "shebang",
+        "shellcheck",
+        "pylint:used-before-assignment",
+    ];
+    let Some(rule) = rules.iter().find(|rule| rule.id() == "sanity") else {
+        return Vec::new();
+    };
+    if ["ignore-2.9", "ignore-2.10", "ignore-2.11", "ignore-2.12"]
+        .iter()
+        .any(|old| rel_path.contains(old))
+    {
+        return Vec::new();
+    }
+    let path: Arc<str> = Arc::from(rel_path);
+    let mut out = Vec::new();
+    for (index, entry) in content.lines().enumerate() {
+        let line = index as u32 + 1;
+        let base = entry.split('/').next().unwrap_or("");
+        if entry.is_empty() || !matches!(base, "plugins" | "roles") {
+            continue;
+        }
+        let entry = entry.split('#').next().unwrap_or("");
+        let words: Vec<&str> = entry.split_whitespace().collect();
+        let finding = match words.as_slice() {
+            [_, test] if ALLOWED.contains(test) => None,
+            [_, test] => Some((
+                "sanity[cannot-ignore]",
+                format!(
+                    "Ignore file contains {test} at line {line}, which is not a permitted ignore."
+                ),
+            )),
+            _ => Some((
+                "sanity[bad-ignore]",
+                format!("Ignore file entry at {line} is formatted incorrectly. Please review."),
+            )),
+        };
+        if let Some((id, message)) = finding {
+            out.extend(file_finding(id, *rule, path.clone(), message, line, config));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::rules::REGISTRY;
+
+    #[test]
+    fn sanity_ignores_are_limited_to_upstreams_list() {
+        let config = Config::default();
+        let src = "plugins/modules/a.py validate-modules:missing-gplv3-license\nplugins/modules/a.py pylint:blacklisted-name\nroles/x/tasks/main.yml\ntests/unit/x.py pylint:anything\n";
+        let out = lint_source("tests/sanity/ignore-2.17.txt", src, &config, REGISTRY);
+        let found: Vec<(&str, u32)> = out.iter().map(|v| (v.rule, v.span.start.line)).collect();
+        assert_eq!(
+            found,
+            vec![("sanity[cannot-ignore]", 2), ("sanity[bad-ignore]", 3)]
+        );
+        assert!(lint_source("tests/sanity/ignore-2.10.txt", src, &config, REGISTRY).is_empty());
+    }
+
+    #[test]
+    fn a_plugin_in_a_subfolder_is_fqcn_deep() {
+        let config = Config::default();
+        let src = "EXAMPLES = r\"\"\"\n\"\"\"\n";
+        let deep = lint_source("plugins/modules/sub/a.py", src, &config, REGISTRY);
+        assert!(deep.iter().any(|v| v.rule == "fqcn[deep]"), "{deep:?}");
+        assert!(lint_source("plugins/modules/a.py", src, &config, REGISTRY).is_empty());
+        assert!(lint_source("plugins/modules/test/a.py", src, &config, REGISTRY).is_empty());
+    }
 
     /// A plugin's `EXAMPLES` get the `yaml[*]` checks, at the Python
     /// file's lines, and nothing else.

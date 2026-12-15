@@ -32,3 +32,12 @@ exclude_paths:
   - roles/static_import/tasks/setup.yml
   - yaml/broken.yml
   - yaml/duplicate_anchor.yml
+# Opt-in rules the corpus has cases for, and loop-var-prefix's setting.
+enable_list:
+  - no-same-owner
+  - no-prompting
+  - no-log-password
+  - galaxy-version-incorrect
+  - jinja-template-extension
+  - role-argument-spec
+loop_var_prefix: "^(__|{role}_)"

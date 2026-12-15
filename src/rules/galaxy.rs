@@ -182,7 +182,7 @@ fn check_dependencies(root: &Node, ctx: &mut Ctx) {
 /// Whether a `version` is below 1.0.0 the way ansible-lint 6.x compared
 /// versions: its dot-separated parts against `1`, `0`, `0`, as strings,
 /// so `0.10.0` is below and `10.0.0` is not.
-fn is_before_1_0_0(version: &Node) -> bool {
+pub(crate) fn is_before_1_0_0(version: &Node) -> bool {
     let text = match &version.value {
         crate::yaml::Value::Str(text) => text.clone(),
         crate::yaml::Value::Int(i) => i.to_string(),

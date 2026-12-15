@@ -423,6 +423,8 @@ without the flag.
 What changed, newest first; each older release keeps what came before:
 
 - **26.x** (only the latest):
+  - new rules: `complexity[tasks]` (26.2), `event-query` (26.9), and
+    the opt-in `jinja-template-extension` and `role-argument-spec`;
   - `no-changed-when`: `async` with `poll: 0` is exempt (26.4).
   - `var-naming[no-role-prefix]`: `ansible_*` names need no prefix (26.8).
 - **25.x:**
@@ -443,6 +445,8 @@ What changed, newest first; each older release keeps what came before:
   - a role file whose role fails the syntax check is not validated
     (before, only a failing playbook was not).
 - **24.x:**
+  - the opt-in `galaxy-version-incorrect` (6.x reported
+    `galaxy[version-incorrect]` by default instead);
   - `command-instead-of-module` exempts `yum history`/`info` and
     `systemctl get-default`/`reset-failed`, and no longer honours
     `warn: false`;
@@ -604,7 +608,7 @@ LSP settings, so there is nothing to configure client-side; saving
 |---|---|
 | `yaml` | `key-duplicates`, `truthy` (non-canonical `yes`/`On`/`False`/...), `alias-unresolved`, `trailing-spaces`, `document-start`, `new-line-at-end-of-file`, `line-length` (a line that is one unbreakable word, such as a URL, is allowed, as yamllint's `allow-non-breakable-words` has it; `allow-non-breakable-inline-mappings` is not read), `empty-lines`, `comments`, `indentation` (yamllint's rule ported token for token; identical to yamllint on every sample project) |
 | `name` | `play` (`import_playbook` entries included), `missing` (an empty name too), `casing`, `template`, and opt-in `prefix` (`task_name_prefix`, default `{stem} \| `) |
-| `fqcn` | `action-core`, `action`, `canonical`, `keyword` — names resolved the way Ansible's plugin loader resolves them (see [Module resolution](#module-resolution)); `ansible.legacy.` is accepted |
+| `fqcn` | `action-core`, `action`, `canonical`, `keyword`, `deep` (a plugin in a subfolder of its type's folder) — names resolved the way Ansible's plugin loader resolves them (see [Module resolution](#module-resolution)); `ansible.legacy.` is accepted |
 | `no-free-form` | flags k=v smuggled into free-form; non-command modules always |
 | `command-instead-of-shell` | upstream's metacharacter set, newlines included (a multi-line script needs a shell); Jinja masked first |
 | `command-instead-of-module` | upstream's curl/git/systemctl/... table, with its read-only-subcommand exemptions |
@@ -635,6 +639,15 @@ LSP settings, so there is nothing to configure client-side; saving
 | `meta-no-tags` | a role's `galaxy_info.galaxy_tags` (and `categories`, reported in itself) must be a list of lowercase alphanumeric strings |
 | `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
 | `only-builtins` | **opt-in**, as upstream (`enable_list` only, not `--extra`) — restrict actions to `ansible.builtin`/`ansible.legacy` |
+| `no-tabs` | a tab in a task's keys or values, outside templates and `lineinfile`'s `line`/`regexp`/`insertafter`/`insertbefore` |
+| `playbook-extension` | a playbook not named `.yml`/`.yaml` |
+| `avoid-implicit` | `copy` with `content` that is not a string |
+| `meta-incorrect`, `meta-video-links` | `ansible-galaxy role init`'s placeholders left in a role's `galaxy_info`; `video_links` that are not `{url, title}` with a YouTube, Vimeo or Google Drive share link |
+| `complexity` | `play` (more than `max_tasks`, 100, tasks), `nesting` (blocks deeper than `max_block_depth`, 20), and in 26.x `tasks` (a tasks file over `max_tasks`, blocks counted) |
+| `loop-var-prefix` | `missing`, `wrong` — a loop in a role without a `loop_var` matching `loop_var_prefix` (e.g. `^(__\|{role}_)`); checks nothing unless that is set, as upstream |
+| `sanity` | `cannot-ignore`, `bad-ignore` — entries of `tests/sanity/ignore-*.txt` for `plugins/` and `roles/` beyond upstream's short allow list |
+| `event-query` | (26.x) AAP's `extensions/audit/event_query.yml`: FQCN keys, a `query` per entry whose output has `name`, `canonical_facts` and `facts` with a known `device_type` |
+| `no-same-owner`, `no-prompting`, `no-log-password`, `galaxy-version-incorrect`, `jinja-template-extension`, `role-argument-spec` | **opt-in**, as upstream: archives and `synchronize` keeping owners; `vars_prompt` and `pause` without a time; a looped task with a password and no `no_log`; a collection below 1.0.0; a template `src` not ending in `.j2` (26.x); a role without an argument spec (26.x) |
 | `syntax-check` | `specific`, `malformed`, `unknown-module`, `no-file`, `missing-file`, `empty-playbook` — the errors Ansible raises loading a playbook (or a role's `tasks`/`handlers`/`meta` main file, or a tasks file either of them pulls in with `import_tasks`; under `--extra`, any tasks file) that can be decided without running it: a playbook that is not a list of plays, keys no play/block/role metadata/playbook import has, role entries and dependencies that name no role, invalid variable names, task lists and tasks files that are not lists of tasks (a `-` alone is skipped, as Ansible skips it, except inside a block), play keywords of the wrong shape (`tags`, `roles`, `vars_files`, `vars_prompt`, `gather_subset`, `validate_argspec`), `user` beside `remote_user`, handlers' own rules (an include may `listen`; no role, and no block in a block), removed plugins (with the routing table's own message), actions nothing Ansible would load provides, conflicting actions (two keys that are no keyword, whatever they name), bad `include_tasks`/`import_tasks`/`include_role`/`import_role` options, an `import_playbook`/`import_tasks` of a file that is not there. Only the first error per file, as Ansible stops there. Roles that are not installed are `role-not-found`'s, under `--extra` |
 | `role-name` | a role directory's name (or its `galaxy_info.role_name`, less an `ansible-role-` prefix) must be `^[a-z][a-z0-9_]*$` — checked for the role of every file a directory walk finds, as upstream; `path` — a role referenced by path in `roles:`, `dependencies:` or `include_role`/`import_role` |
 | `schema` | `playbook`, `tasks`, `vars`, `meta`, `meta-runtime`, `galaxy`, `requirements`, `role-arg-spec`, `play-argspec`, `inventory`, `changelog`, `execution-environment`, `ansible-lint-config`, `ansible-navigator-config`, `rulebook` — validated against the installed ansible-lint's JSON schemas (see [`schema`](#schema)); plus `moves` (`with_flattened`/`with_filetree`/`with_cartesian`) and `become_method` naming no installed become plugin |
@@ -1155,9 +1168,9 @@ same as the number `0644`; anywhere else, quoting it changes its type.
 `partial-become` has a fix upstream, but it adds `become: true`, which
 changes what the task runs as.
 
-**Rule coverage.** `loop-var-prefix`, `no-log-password`, and
-extending `args` to the `required_together` / `mutually_exclusive` /
-`required_one_of` relationships the spec table already carries.
+**Rule coverage.** Extending `args` to the `required_together` /
+`mutually_exclusive` / `required_one_of` relationships the spec table
+already carries, and `jinja[invalid]` and yamllint's remaining rules.
 
 **Hardening.** `cargo-fuzz` targets for the YAML loader and the LSP
 codec, and committing the ansible-doc example corpus as a regression

@@ -1,0 +1,16 @@
+---
+# meta-incorrect and meta-video-links: what `ansible-galaxy role init`
+# leaves, and a link that is not a shared one.
+galaxy_info:
+  author: your name
+  description: Defaults left in
+  license: MIT
+  min_ansible_version: "2.15"
+  platforms:
+    - name: Debian
+      versions:
+        - all
+  video_links:
+    - url: https://www.youtube.com/watch?v=aWmRepTSFKs
+      title: A video
+dependencies: []

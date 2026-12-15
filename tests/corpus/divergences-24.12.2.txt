@@ -41,3 +41,7 @@ UP playbooks/keyword_vars_files.yml internal-error
 UP playbooks/keyword_vars_files.yml schema[playbook]
 ALINT playbooks/keyword_tags.yml syntax-check[specific]
 ALINT playbooks/keyword_vars_files.yml syntax-check[specific]
+
+# A playbook that fails its syntax check gets no other rule upstream;
+# alint still reports the prompt in it.
+ALINT playbooks/keyword_vars_prompt.yml no-prompting

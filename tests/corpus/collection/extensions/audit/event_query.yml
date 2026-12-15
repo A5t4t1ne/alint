@@ -1,0 +1,7 @@
+---
+# event-query (26.x): AAP's indirect node counting queries.
+acme.corpus.widget:
+  query: >-
+    {name: .name, canonical_facts: {host: .host}, facts: {device_type: .kind}}
+Not.A.Fqcn:
+  query: ""

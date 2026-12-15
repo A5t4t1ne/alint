@@ -15,6 +15,28 @@
 
 # 25.12.2 (ansible-core 2.20.1)
 
+# Rules that came with 26.x: event-query (26.9), jinja-template-extension
+# and role-argument-spec (opt-in, enabled in the corpus), and
+# complexity[tasks] (26.2).
+25.12.2 - collection/extensions/audit/event_query.yml event-query[device-type]
+25.12.2 - collection/extensions/audit/event_query.yml event-query[missing-query]
+25.12.2 - collection/extensions/audit/event_query.yml event-query[module-key-format]
+25.12.2 - playbooks/new_rules.yml jinja-template-extension
+25.12.2 - roles/meta_defaults/tasks/many.yml complexity[tasks]
+25.12.2 - local_plugins/roles/with_library role-argument-spec
+25.12.2 - roles/ansible-role-stripped role-argument-spec
+25.12.2 - roles/bad-role/meta/main.yml role-argument-spec
+25.12.2 - roles/bad_deps/meta/main.yml role-argument-spec
+25.12.2 - roles/deps/meta/main.yml role-argument-spec
+25.12.2 - roles/meta_defaults/meta/main.yml role-argument-spec
+25.12.2 - roles/meta_named/meta/main.yml role-argument-spec
+25.12.2 - roles/ns/inner role-argument-spec
+25.12.2 - roles/static_import role-argument-spec
+25.12.2 - roles/sub/one_role role-argument-spec
+25.12.2 - roles/sub/three_role role-argument-spec
+25.12.2 - roles/sub/two_role role-argument-spec
+25.12.2 - roles/web/meta/main.yml role-argument-spec
+
 # 635c0a5d (26.4.0): a fire-and-forget task (`async`, `poll: 0`) still
 # owed a `changed_when`.
 25.12.2 + playbooks/v6_commands.yml no-changed-when
@@ -22,6 +44,28 @@
 # 04922352 (26.8.0): Ansible's own `ansible_*` variables still needed the
 # role prefix.
 25.12.2 + roles/web/defaults/main.yml var-naming[no-role-prefix]
+
+# Rules that came with 26.x: event-query (26.9), jinja-template-extension
+# and role-argument-spec (opt-in, enabled in the corpus), and
+# complexity[tasks] (26.2).
+24.12.2 - collection/extensions/audit/event_query.yml event-query[device-type]
+24.12.2 - collection/extensions/audit/event_query.yml event-query[missing-query]
+24.12.2 - collection/extensions/audit/event_query.yml event-query[module-key-format]
+24.12.2 - playbooks/new_rules.yml jinja-template-extension
+24.12.2 - roles/meta_defaults/tasks/many.yml complexity[tasks]
+24.12.2 - local_plugins/roles/with_library role-argument-spec
+24.12.2 - roles/ansible-role-stripped role-argument-spec
+24.12.2 - roles/bad-role/meta/main.yml role-argument-spec
+24.12.2 - roles/bad_deps/meta/main.yml role-argument-spec
+24.12.2 - roles/deps/meta/main.yml role-argument-spec
+24.12.2 - roles/meta_defaults/meta/main.yml role-argument-spec
+24.12.2 - roles/meta_named/meta/main.yml role-argument-spec
+24.12.2 - roles/ns/inner role-argument-spec
+24.12.2 - roles/static_import role-argument-spec
+24.12.2 - roles/sub/one_role role-argument-spec
+24.12.2 - roles/sub/three_role role-argument-spec
+24.12.2 - roles/sub/two_role role-argument-spec
+24.12.2 - roles/web/meta/main.yml role-argument-spec
 
 # 24.12.2 (ansible-core 2.18.1)
 
