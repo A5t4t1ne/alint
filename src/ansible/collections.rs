@@ -1633,7 +1633,7 @@ fn leak_strs(items: Vec<String>) -> &'static [&'static str] {
 /// `r`/`u` prefix. Anything else — concatenation, a computed value —
 /// returns `None`. `indented` allows the assignment to sit inside a
 /// class body, as doc fragments' do; a module's must be at top level.
-fn python_string(source: &str, name: &str, indented: bool) -> Option<String> {
+pub(crate) fn python_string(source: &str, name: &str, indented: bool) -> Option<String> {
     let mut offset = 0;
     for line in source.split_inclusive('\n') {
         let line_start = offset;

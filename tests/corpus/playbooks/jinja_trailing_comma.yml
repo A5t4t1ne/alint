@@ -1,0 +1,15 @@
+---
+# A trailing comma in a call or a list: black spreads the brackets over
+# lines, so the template is rewritten; a one-element tuple keeps its comma.
+- name: Trailing commas
+  hosts: all
+  tasks:
+    - name: Call
+      ansible.builtin.debug:
+        msg: "{{ query('items', [1], ) }}"
+    - name: List
+      ansible.builtin.debug:
+        msg: "{{ [1, 2,] }}"
+    - name: Tuple
+      ansible.builtin.debug:
+        msg: "{{ (1,) }}"

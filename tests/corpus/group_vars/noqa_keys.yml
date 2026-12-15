@@ -1,0 +1,5 @@
+---
+# One schema error covers both bad names; the `noqa` beside the first
+# does not silence it for the second.
+"{{ 'x' }}var": 1  # noqa: schema
+assert: true  # noqa: var-naming
