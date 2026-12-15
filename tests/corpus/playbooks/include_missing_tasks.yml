@@ -1,0 +1,8 @@
+---
+# Including tasks that are not there loads (the include runs later), but
+# ansible-lint follows it and fails to load the file.
+- name: Include missing tasks
+  hosts: all
+  tasks:
+    - name: Include tasks that do not exist
+      ansible.builtin.include_tasks: no_such_include.yml

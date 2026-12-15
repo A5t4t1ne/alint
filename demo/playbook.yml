@@ -22,7 +22,7 @@
 
     - name: Copy config
       ansible.builtin.copy:
-        src: ../../shared/nginx.conf
+        src: ../files/nginx.conf
         dest: /etc/nginx/nginx.conf
       when: deploy_config == True
 

@@ -15,11 +15,25 @@
 //! - a task list written as a mapping, its `-` forgotten;
 //! - a task with no action, or whose action nothing installed provides
 //!   (`[unknown-module]` — decided the way Ansible's plugin loader
-//!   decides it, see [`crate::ansible::collections`], with the play's
-//!   `collections:` and the `library/` beside the playbook or role);
+//!   decides it, see [`crate::ansible::collections`], with what Ansible
+//!   adds for the playbook: the play's `collections:`, the `library/` and
+//!   `action_plugins/` beside the playbook or role and in the roles the
+//!   play uses, the `collections/` beside the playbook, and the
+//!   collections ansible-core carries inside itself);
+//! - two actions in one task: any two keys that are no keyword, whatever
+//!   they name, as Ansible first parses a task list without looking
+//!   actions up (`changed:` beside `shell:`);
 //! - the `include` action, removed from ansible-core;
 //! - a role entry naming no role, in a play's `roles:` or a role's
-//!   `dependencies` (`- my_role:` is a mapping, not a name).
+//!   `dependencies` (`- my_role:` is a mapping, not a name);
+//! - a playbook import with a key it does not take (`hosts:`), or
+//!   spelled twice (since ansible-core 2.19);
+//! - an `import_playbook` or `import_tasks` of a file that is not there
+//!   (`[missing-file]`), and a tasks file that is not a list of tasks.
+//!
+//! And, though Ansible only finds out when it runs it, an `include_tasks`
+//! of a file that is not there, which ansible-lint reports as a
+//! `load-failure[filenotfounderror]` when it follows the include.
 //!
 //! Like Ansible, only the first error is reported, with Ansible's message
 //! as upstream shows it. A playbook is checked whole; a role's
@@ -28,6 +42,9 @@
 //! role pulls in with `import_tasks`, which Ansible loads with it. A file
 //! only reached by `include_tasks` is loaded at run time, so upstream
 //! never checks it; under `--extra` alint checks every tasks file.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 
 use crate::ansible::collections::Collections;
 use crate::ansible::keywords::TASK_KEYWORDS;
@@ -57,6 +74,19 @@ impl Rule for SyntaxCheckRule {
     }
 
     fn check_file(&self, file: &LintFile, ctx: &mut Ctx) {
+        // An `include_tasks` of a file that is not there loads at run time,
+        // so the syntax check passes; ansible-lint follows the include and
+        // fails to load the file. Upstream reports that on the missing path
+        // itself; alint on the include, which is the line to change.
+        if !file.parse_failed {
+            for (span, target) in missing_includes(file) {
+                ctx.report(
+                    "load-failure[filenotfounderror]",
+                    span,
+                    format!("Could not find or access '{target}', which this task includes"),
+                );
+            }
+        }
         if let Some(error) = first_error(file) {
             ctx.report(error.id, error.span, error.message);
             return;
@@ -145,6 +175,35 @@ const REMOVED_INCLUDE: &[&str] = &[
     "include",
     "ansible.builtin.include",
     "ansible.legacy.include",
+];
+
+/// What an `import_playbook` entry may carry besides the import itself
+/// (`PlaybookInclude.fattributes`).
+const PLAYBOOK_INCLUDE_ATTRIBUTES: &[&str] = &[
+    "any_errors_fatal",
+    "become",
+    "become_exe",
+    "become_flags",
+    "become_method",
+    "become_user",
+    "check_mode",
+    "connection",
+    "debugger",
+    "diff",
+    "environment",
+    "ignore_errors",
+    "ignore_unreachable",
+    "module_defaults",
+    "name",
+    "no_log",
+    "port",
+    "remote_user",
+    "run_once",
+    "tags",
+    "throttle",
+    "timeout",
+    "vars",
+    "when",
 ];
 
 /// A block's attributes (`Block.fattributes`).
@@ -282,10 +341,149 @@ pub(crate) fn first_error(file: &LintFile) -> Option<SyntaxError> {
                     ..Checker::new(file, "", Vec::new())
                 },
             };
-            root.as_seq()?.iter().find_map(|task| checker.task(task))
+            match &root.value {
+                // The entries as Ansible loads them, in implicit blocks: an
+                // entry that is not a mapping is a malformed block.
+                Value::Seq(_) => checker.tasks("block", root, root, false),
+                // An empty file has no tasks, and only a warning.
+                Value::Null => None,
+                Value::Str(text) if text.is_empty() => None,
+                _ if is_role_main(file.rel_path) => {
+                    let section = if file.kind == FileKind::Handlers {
+                        "handlers"
+                    } else {
+                        "tasks"
+                    };
+                    Some(specific(
+                        root.span,
+                        format!(
+                            "The {section}/main.yml file for role '{}' must contain a list of tasks.",
+                            file.role.unwrap_or_default()
+                        ),
+                    ))
+                }
+                _ => Some(specific(
+                    root.span,
+                    "included task files must contain a list of tasks".to_string(),
+                )),
+            }
         }
         _ => None,
     }
+}
+
+/// Every `include_tasks` (and before 25.x, `import_tasks`) whose file is
+/// not there, as ansible-lint finds them: it follows the includes of playbooks and tasks files (not of a
+/// handlers file), takes a free-form name only when it is one word, and
+/// searches from the including file's directory and its `tasks/`, then
+/// each parent up to the project. A name that leads out of the project
+/// (`../x.yml` once the search is done) is not followed, nor one that is
+/// templated. Returned with where it is named.
+fn missing_includes(file: &LintFile) -> Vec<(Span, String)> {
+    let Some(dir) = file.workspace.dir() else {
+        return Vec::new();
+    };
+    if !matches!(file.kind, FileKind::Playbook | FileKind::Tasks) {
+        return Vec::new();
+    }
+    crate::ansible::tasks(file)
+        .into_iter()
+        .filter_map(|task| {
+            let action = task.action.as_ref()?;
+            // Before 25.x upstream followed a playbook's imports even when
+            // its syntax check had failed, so a missing import was a load
+            // failure too, besides the syntax error.
+            let followed = match action.short_module() {
+                "include_tasks" => true,
+                "import_tasks" => file.upstream < crate::upstream::Upstream::V25,
+                _ => false,
+            };
+            if !followed {
+                return None;
+            }
+            let value = task.get(action.module)?;
+            let target = match &value.value {
+                Value::Str(text) => one_word_target(text)?,
+                _ => value.get("file")?.as_str()?.to_string(),
+            };
+            let followed = !target.is_empty()
+                && !target.contains("{{")
+                && !target.contains('$')
+                && !Path::new(&target).is_absolute()
+                && !crate::discovery::normalize(Path::new(&target)).starts_with("..");
+            (followed && !include_exists(dir, &target)).then_some((value.span, target))
+        })
+        .collect()
+}
+
+/// The file a free-form `include_tasks: x.yml` names, as ansible-lint's
+/// `tokenize` reads it: the whole string when it holds no `=` (a name
+/// may have spaces), else its one word that is not `key=value`, else its
+/// `file=` — unquoted, as Ansible reads the value. `None` when it names
+/// nothing ansible-lint would follow.
+fn one_word_target(text: &str) -> Option<String> {
+    if !text.contains('=') {
+        return Some(text.to_string());
+    }
+    let parts = crate::ansible::splitter::split_args(text)?;
+    let plain: Vec<&String> = parts.iter().filter(|part| !part.contains('=')).collect();
+    match plain.as_slice() {
+        [one] => Some(crate::ansible::splitter::unquote(one).to_string()),
+        _ => parts.iter().find_map(|part| {
+            part.strip_prefix("file=")
+                .map(|file| crate::ansible::splitter::unquote(file).to_string())
+        }),
+    }
+}
+
+/// Whether an included or imported file is there, looked for the way
+/// ansible-lint looks: relative to `dir`, or to its `tasks/`, then to each
+/// parent in turn. Anything that exists counts (a directory, `/dev/null`).
+fn include_exists(dir: &Path, target: &str) -> bool {
+    let mut base = Some(dir);
+    while let Some(dir) = base {
+        if dir.join(target).exists() || dir.join("tasks").join(target).exists() {
+            return true;
+        }
+        base = dir.parent();
+    }
+    false
+}
+
+/// The file a static import names, as Ansible reads it: the free-form
+/// string without its `key=value`s (a name may hold spaces), or `file`.
+fn import_target(value: &Node) -> Option<String> {
+    match &value.value {
+        Value::Str(text) => crate::ansible::splitter::parse_kv(text, false)?.raw_params,
+        _ => value.get("file")?.as_str().map(str::to_string),
+    }
+}
+
+/// A static import of a file that is not there: Ansible cannot load the
+/// playbook. `None` for a name only known at run time (templated), and
+/// for a playbook a collection provides (`namespace.collection.name`,
+/// with or without `.yml`).
+fn missing_import(file: &LintFile, value: &Node) -> Option<SyntaxError> {
+    let dir = file.workspace.dir()?;
+    let target = import_target(value)?;
+    let stem = target
+        .strip_suffix(".yml")
+        .or_else(|| target.strip_suffix(".yaml"))
+        .unwrap_or(&target);
+    let collection_playbook = !stem.contains('/') && stem.matches('.').count() >= 2;
+    if target.is_empty()
+        || target.contains("{{")
+        || target.contains('$')
+        || collection_playbook
+        || include_exists(dir, &target)
+    {
+        return None;
+    }
+    Some(SyntaxError {
+        id: "syntax-check[missing-file]",
+        span: value.span,
+        message: format!("Unable to retrieve file contents. Could not find or access '{target}'"),
+    })
 }
 
 /// A role's `dependencies`, as `RoleMetadata` loads them.
@@ -403,10 +601,19 @@ struct Checker<'a> {
     /// Where `library/` is, relative to the file: beside a playbook, one
     /// level up from a role's `tasks/`.
     up: &'static str,
-    /// The `collections:` keyword in force.
-    collections: Vec<String>,
+    /// The `collections:` keyword in force: the play's, then a block's
+    /// or a task's own, which replaces it for what is inside.
+    collections: RefCell<Vec<String>>,
     /// What to resolve module names with, when that can be trusted.
     resolver: Option<&'a Collections>,
+    /// Directories holding an `ansible_collections/` that Ansible adds
+    /// for this playbook: the `collections/` beside it, and the
+    /// collections ansible-core keeps inside itself (`ansible._protomatter`).
+    local_roots: Vec<PathBuf>,
+    /// The roles the plays so far use. Ansible adds each one's
+    /// `library/` and `action_plugins/` when it loads the role, before
+    /// the play's tasks, and keeps them for the rest of the playbook.
+    role_dirs: Vec<PathBuf>,
 }
 
 impl<'a> Checker<'a> {
@@ -417,12 +624,139 @@ impl<'a> Checker<'a> {
         let resolver = file
             .collections
             .filter(|c| c.has_core() && !c.has_custom_library());
+        let mut local_roots = Vec::new();
+        if let (Some(dir), true) = (file.workspace.dir(), up.is_empty()) {
+            local_roots.push(dir.join("collections"));
+        }
+        if let Some(core) = resolver.and_then(|r| r.core_dir()) {
+            local_roots.push(core.join("_internal"));
+        }
         Checker {
             file,
             up,
-            collections,
+            collections: RefCell::new(collections),
             resolver,
+            local_roots,
+            role_dirs: Vec::new(),
         }
+    }
+
+    /// What `PlaybookInclude` checks of an `import_playbook` entry before
+    /// it reads the file: since ansible-core 2.19 (ansible-lint 25.x),
+    /// that it is spelled once; then that it has no key a play import
+    /// does not take.
+    fn playbook_include(&self, entries: &[(Node, Node)]) -> Option<SyntaxError> {
+        let spellings: Vec<&Node> = entries
+            .iter()
+            .map(|(k, _)| k)
+            .filter(|k| {
+                k.as_str()
+                    .is_some_and(|name| IMPORT_PLAYBOOK.contains(&name))
+            })
+            .collect();
+        if let ([first, second, ..], true) = (
+            spellings.as_slice(),
+            self.file.upstream >= crate::upstream::Upstream::V25,
+        ) {
+            return Some(specific(
+                second.span,
+                format!(
+                    "Found conflicting import_playbook actions: {}, {}",
+                    first.as_str().unwrap_or_default(),
+                    second.as_str().unwrap_or_default()
+                ),
+            ));
+        }
+        entries.iter().find_map(|(key, _)| {
+            let name = key.as_str()?;
+            (!PLAYBOOK_INCLUDE_ATTRIBUTES.contains(&name) && !IMPORT_PLAYBOOK.contains(&name)).then(
+                || {
+                    specific(
+                        key.span,
+                        format!("'{name}' is not a valid attribute for a PlaybookInclude"),
+                    )
+                },
+            )
+        })
+    }
+
+    /// Put a block's or a task's own `collections:` in force, returning
+    /// the list it replaces so that the caller can restore it.
+    fn own_collections(&self, node: &Node) -> Option<Vec<String>> {
+        let own = node.get("collections")?;
+        Some(self.collections.replace(string_list(Some(own))))
+    }
+
+    /// Remember the roles a play names, the way Ansible looks them up
+    /// beside the playbook: `roles/<name>`, or the name as a path.
+    fn add_roles(&mut self, play: &Node) {
+        let Some(dir) = self.file.workspace.dir() else {
+            return;
+        };
+        for entry in play.get("roles").and_then(Node::as_seq).unwrap_or(&[]) {
+            let name = entry
+                .as_str()
+                .or_else(|| entry.get("role").and_then(Node::as_str))
+                .or_else(|| entry.get("name").and_then(Node::as_str));
+            let Some(name) = name.filter(|n| !n.contains("{{")) else {
+                continue;
+            };
+            if let Some(found) = [dir.join("roles").join(name), dir.join(name)]
+                .into_iter()
+                .find(|candidate| candidate.is_dir())
+            {
+                self.role_dirs.push(found);
+            }
+        }
+    }
+
+    /// Whether a collection Ansible adds for this playbook (see
+    /// `local_roots`) has the plugin `name` (`namespace.collection.rest`)
+    /// as a module or an action, or routes it somewhere.
+    fn local_collection_has(&self, name: &str) -> bool {
+        let mut parts = name.splitn(3, '.');
+        let (Some(namespace), Some(collection), Some(rest)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        self.local_roots.iter().any(|root| {
+            let dir = root
+                .join("ansible_collections")
+                .join(namespace)
+                .join(collection);
+            if !dir.is_dir() {
+                return false;
+            }
+            let path = rest.replace('.', "/");
+            ["", ".py", ".ps1", ".sh"]
+                .iter()
+                .any(|ext| dir.join(format!("plugins/modules/{path}{ext}")).is_file())
+                || dir.join(format!("plugins/action/{path}.py")).is_file()
+                || std::fs::read_to_string(dir.join("meta/runtime.yml")).is_ok_and(|runtime| {
+                    runtime
+                        .lines()
+                        .any(|line| line.trim_end().trim_start() == format!("{rest}:"))
+                })
+        })
+    }
+
+    /// Whether a `library/` or `action_plugins/` Ansible adds for this
+    /// playbook has the module or action `name`.
+    fn local_plugin_has(&self, name: &str) -> bool {
+        let up = self.up;
+        let has = |rel: String| self.file.workspace.has_file(&rel);
+        let in_dir = |dir: &Path| {
+            ["", ".py", ".ps1", ".sh"]
+                .iter()
+                .any(|ext| dir.join(format!("library/{name}{ext}")).is_file())
+                || dir.join(format!("action_plugins/{name}.py")).is_file()
+        };
+        ["", ".py", ".ps1", ".sh"]
+            .iter()
+            .any(|ext| has(format!("{up}library/{name}{ext}")))
+            || has(format!("{up}action_plugins/{name}.py"))
+            || self.role_dirs.iter().any(|dir| in_dir(dir))
     }
 
     fn playbook(&mut self, root: &Node) -> Option<SyntaxError> {
@@ -454,6 +788,9 @@ impl<'a> Checker<'a> {
                 ));
             };
             if let Some(value) = IMPORT_PLAYBOOK.iter().find_map(|key| play.get(key)) {
+                if let Some(found) = self.playbook_include(entries) {
+                    return Some(found);
+                }
                 if matches!(value.value, Value::Seq(_) | Value::Map(_)) {
                     return Some(specific(
                         value.span,
@@ -462,6 +799,9 @@ impl<'a> Checker<'a> {
                             class_of(value)
                         ),
                     ));
+                }
+                if let Some(found) = missing_import(self.file, value) {
+                    return Some(found);
                 }
                 continue;
             }
@@ -487,7 +827,8 @@ impl<'a> Checker<'a> {
             {
                 return Some(found);
             }
-            self.collections = string_list(play.get("collections"));
+            self.collections = RefCell::new(string_list(play.get("collections")));
+            self.add_roles(play);
             for section in ["pre_tasks", "tasks", "post_tasks", "handlers"] {
                 if let Some(found) = play
                     .entry(section)
@@ -585,19 +926,24 @@ impl<'a> Checker<'a> {
             {
                 return Some(found);
             }
-            for section in ["block", "rescue", "always"] {
-                if let Some(found) = task
-                    .entry(section)
+            let inherited = self.own_collections(task);
+            let found = ["block", "rescue", "always"].iter().find_map(|section| {
+                task.entry(section)
                     .and_then(|(k, v)| self.tasks(section, k, v, true))
-                {
-                    return Some(found);
-                }
+            });
+            if let Some(inherited) = inherited {
+                self.collections.replace(inherited);
             }
-            return None;
+            return found;
         }
         // The action first, as Ansible parses it before the keywords.
-        if let Some(found) = self.action(task) {
-            return Some(found);
+        let inherited = self.own_collections(task);
+        let found = self.action(task);
+        if let Some(inherited) = inherited {
+            self.collections.replace(inherited);
+        }
+        if found.is_some() {
+            return found;
         }
         if let Some(found) = task
             .entry("vars")
@@ -625,15 +971,39 @@ impl<'a> Checker<'a> {
     /// Ansible's `ModuleArgsParser`: the task's action must be something
     /// installed and not removed; then an include's own checks.
     fn action(&self, task: &Node) -> Option<SyntaxError> {
-        if task.has("action") || task.has("local_action") {
-            return None;
-        }
         let candidates: Vec<(&Node, &Node, &str)> = task
             .as_map()?
             .iter()
             .filter_map(|(k, v)| k.as_str().map(|name| (k, v, name)))
             .filter(|(_, _, name)| !TASK_KEYWORDS.contains(name) && !name.starts_with("with_"))
             .collect();
+        // Ansible loads a task list parsing each task without looking its
+        // action up (`skip_action_validation`): every key that is not a
+        // keyword is taken for the action then, so two of them conflict
+        // whether or not anything installed answers to either — a stray
+        // `changed:` beside `shell:`, a long-removed keyword such as
+        // `first_available_file` beside `template:`.
+        let old_style = ["action", "local_action"]
+            .iter()
+            .find_map(|key| task.get(key))
+            .and_then(action_name);
+        if let Some(action) = &old_style {
+            if let Some(&(key, _, name)) = candidates.first() {
+                return Some(specific(
+                    key.span,
+                    format!("conflicting action statements: {action}, {name}"),
+                ));
+            }
+        }
+        if let [(_, _, first), (second, _, name), ..] = candidates.as_slice() {
+            return Some(specific(
+                second.span,
+                format!("conflicting action statements: {first}, {name}"),
+            ));
+        }
+        if task.has("action") || task.has("local_action") {
+            return None;
+        }
         let Some(&(first_key, _, first)) = candidates.first() else {
             return Some(specific(
                 task.span,
@@ -655,15 +1025,6 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(resolver) = self.resolver {
-            let mut resolved = candidates
-                .iter()
-                .filter(|(_, _, name)| self.resolves(resolver, name));
-            if let (Some(first), Some(second)) = (resolved.next(), resolved.next()) {
-                return Some(specific(
-                    second.0.span,
-                    format!("conflicting action statements: {}, {}", first.2, second.2),
-                ));
-            }
             if !candidates
                 .iter()
                 .any(|(_, _, name)| self.resolves(resolver, name))
@@ -677,9 +1038,22 @@ impl<'a> Checker<'a> {
                 });
             }
         }
-        candidates
+        if let Some(found) = candidates
             .iter()
             .find_map(|&(key, value, name)| include_error(task, key, value, name))
+        {
+            return Some(found);
+        }
+        candidates.iter().find_map(|&(_, value, name)| {
+            let short = name
+                .strip_prefix("ansible.builtin.")
+                .or_else(|| name.strip_prefix("ansible.legacy."))
+                .unwrap_or(name);
+            if short != "import_tasks" {
+                return None;
+            }
+            missing_import(self.file, value)
+        })
     }
 
     fn resolves(&self, resolver: &Collections, name: &str) -> bool {
@@ -695,22 +1069,44 @@ impl<'a> Checker<'a> {
         {
             return true;
         }
+        // ansible-core's routing table may send the name to a collection
+        // that only this playbook's `collections/` has.
+        if !short.contains('.')
+            && resolver
+                .builtin_redirect(short)
+                .is_some_and(|target| self.local_collection_has(&target))
+        {
+            return true;
+        }
+        // `ansible.legacy.` is the module path itself: what a short name
+        // finds in `library/`, without the play's `collections:`.
+        if let Some(legacy) = name.strip_prefix("ansible.legacy.") {
+            return self.local_plugin_has(legacy) || resolver.library_has(legacy);
+        }
         if name.contains('.') {
-            return false;
+            return self.local_collection_has(name);
         }
         // A play's `collections:`, then the `library/` and
-        // `action_plugins/` Ansible adds from beside the playbook or role.
-        let up = self.up;
-        let has = |rel: String| self.file.workspace.has_file(&rel);
-        self.collections.iter().any(|collection| {
-            resolver
-                .resolve_action(&format!("{collection}.{name}"))
-                .is_some()
-        }) || ["", ".py", ".ps1", ".sh"]
-            .iter()
-            .any(|ext| has(format!("{up}library/{name}{ext}")))
-            || has(format!("{up}action_plugins/{name}.py"))
+        // `action_plugins/` Ansible adds for the playbook.
+        self.collections.borrow().iter().any(|collection| {
+            let qualified = format!("{collection}.{name}");
+            resolver.resolve_action(&qualified).is_some() || self.local_collection_has(&qualified)
+        }) || self.local_plugin_has(name)
             || resolver.library_has(name)
+    }
+}
+
+/// The action an `action:` or `local_action:` names, as Ansible's
+/// parser reports it: the first word of the string form, or the
+/// mapping's `module`.
+fn action_name(value: &Node) -> Option<String> {
+    match &value.value {
+        Value::Str(text) => text.split_whitespace().next().map(str::to_string),
+        Value::Map(_) => value
+            .get("module")
+            .and_then(Node::as_str)
+            .map(str::to_string),
+        _ => None,
     }
 }
 
@@ -1037,6 +1433,98 @@ mod tests {
     }
 
     #[test]
+    fn a_task_file_must_be_a_list_of_tasks() {
+        let message = |path: &str, src: &str| {
+            crate::rules::testutil::lint_messages(
+                path,
+                src,
+                &crate::rules::testutil::default_config(),
+            )
+            .into_iter()
+            .find(|(id, _)| id.starts_with("syntax-check"))
+            .map(|(_, message)| message)
+        };
+        assert_eq!(
+            message("roles/web/tasks/main.yml", "---\nname: Not a list\n").as_deref(),
+            Some("The tasks/main.yml file for role 'web' must contain a list of tasks.")
+        );
+        assert_eq!(
+            message("roles/web/handlers/main.yml", "---\nname: Not a list\n").as_deref(),
+            Some("The handlers/main.yml file for role 'web' must contain a list of tasks.")
+        );
+        // An empty file has no tasks; Ansible only warns.
+        assert_eq!(message("roles/web/tasks/main.yml", "---\n"), None);
+        // An entry that is not a mapping is a malformed implicit block.
+        assert_eq!(
+            found_in("roles/web/tasks/main.yml", "---\n- just a string\n"),
+            one("syntax-check[malformed]", 2)
+        );
+    }
+
+    #[test]
+    fn a_playbook_import_takes_only_its_own_keys() {
+        assert_eq!(
+            found("---\n- hosts: all\n  import_playbook: other.yml\n"),
+            one("syntax-check[specific]", 2)
+        );
+        assert!(
+            found("---\n- name: I\n  import_playbook: other.yml\n  when: x\n  tags: [a]\n")
+                .is_empty()
+        );
+        // Spelled twice: refused since ansible-core 2.19 (ansible-lint
+        // 25.x); before, the second spelling simply won.
+        let twice = "---\n- ansible.builtin.import_playbook: a.yml\n  import_playbook: b.yml\n";
+        assert_eq!(found(twice), one("syntax-check[specific]", 3));
+        let config = crate::config::Config {
+            upstream: crate::upstream::Upstream::V24,
+            ..crate::rules::testutil::default_config()
+        };
+        assert!(
+            crate::rules::testutil::lint_with_config("site.yml", twice, &config)
+                .iter()
+                .all(|(id, _)| !id.starts_with("syntax-check"))
+        );
+    }
+
+    #[test]
+    fn two_actions_conflict_whether_or_not_they_resolve() {
+        let task =
+            |body: &str| format!("---\n- name: P\n  hosts: all\n  tasks:\n    - name: T\n{body}");
+        let message = |src: &str| {
+            crate::rules::testutil::lint_messages(
+                "site.yml",
+                src,
+                &crate::rules::testutil::default_config(),
+            )
+            .into_iter()
+            .find(|(id, _)| id.starts_with("syntax-check"))
+            .map(|(_, message)| message)
+        };
+        // A keyword Ansible dropped long ago is no keyword now.
+        let removed = task("      template: dest=/x\n      first_available_file:\n        - a\n");
+        assert_eq!(found(&removed), one("syntax-check[specific]", 7));
+        assert_eq!(
+            message(&removed).as_deref(),
+            Some("conflicting action statements: template, first_available_file")
+        );
+        assert_eq!(
+            found(&task("      shell: pip\n      changed: false\n")),
+            one("syntax-check[specific]", 7)
+        );
+        // The `action:` form names its action in the value.
+        let old_style = task("      action: ansible.builtin.debug msg=hi\n      whne: x\n");
+        assert_eq!(found(&old_style), one("syntax-check[specific]", 7));
+        assert_eq!(
+            message(&old_style).as_deref(),
+            Some("conflicting action statements: ansible.builtin.debug, whne")
+        );
+        assert!(found(&task(
+            "      action: ansible.builtin.debug msg=hi\n      when: x\n"
+        ))
+        .is_empty());
+    }
+
+    #[test]
     fn an_action_nothing_installed_provides_is_reported() {
         let task =
             |body: &str| format!("---\n- name: P\n  hosts: all\n  tasks:\n    - name: T\n{body}");
@@ -1044,11 +1532,15 @@ mod tests {
             found(&task("      no_such_module:\n        x: 1\n")),
             one("syntax-check[unknown-module]", 6)
         );
-        // A misspelled keyword beside a real module is just ignored.
-        assert!(found(&task(
-            "      ansible.builtin.debug:\n        msg: hi\n      whne: x\n"
-        ))
-        .is_empty());
+        // A misspelled keyword beside a real module is a second action to
+        // Ansible, which parses a task list without looking actions up —
+        // verified against ansible-core 2.16 and 2.22.
+        assert_eq!(
+            found(&task(
+                "      ansible.builtin.debug:\n        msg: hi\n      whne: x\n"
+            )),
+            one("syntax-check[specific]", 8)
+        );
         // Routed, from an installed collection, or built in.
         for fine in [
             "widget: {}",

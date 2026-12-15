@@ -1,0 +1,24 @@
+---
+# Modules Ansible adds for this playbook alone, none of them unknown: a
+# collection in the `collections/` beside it, the `library/` of a role
+# the play uses, and a collection a block's or a task's own
+# `collections:` names.
+- name: Local plugins
+  hosts: all
+  roles:
+    - with_library
+  tasks:
+    - name: From the collections beside the playbook
+      acme.local.thing:
+    - name: From the library of a role the play uses
+      role_thing:
+    - name: Through a block's collections
+      collections:
+        - acme.local
+      block:
+        - name: Short name
+          thing:
+    - name: Through the task's own collections
+      thing:
+      collections:
+        - acme.local

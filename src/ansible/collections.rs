@@ -321,6 +321,26 @@ impl Collections {
         self.locations().core.is_some()
     }
 
+    /// Where ansible-core's routing table sends the unqualified action
+    /// `short`, without asking whether anything is installed there: a
+    /// collection Ansible adds only for one playbook (the `collections/`
+    /// beside it) can still provide it.
+    pub fn builtin_redirect(&self, short: &str) -> Option<String> {
+        let routing = self.builtin_routing();
+        match routing
+            .get("action", short)
+            .or_else(|| routing.get("modules", short))?
+        {
+            Route::Redirect(target) => Some(target.to_string()),
+            Route::Tombstone(_) => None,
+        }
+    }
+
+    /// The installed ansible-core's `ansible` package directory.
+    pub fn core_dir(&self) -> Option<&Path> {
+        self.locations().core.as_deref()
+    }
+
     /// Whether modules may also come from somewhere alint does not look:
     /// `ANSIBLE_LIBRARY`, or `library` in `ansible.cfg`.
     pub fn has_custom_library(&self) -> bool {

@@ -359,8 +359,14 @@ fn check_required(
     }
     let supplied = action.params().and_then(Node::as_map).unwrap_or(&[]);
     for param in spec.params.iter().filter(|param| param.required) {
-        if is_documented_but_conditional(module, param.name, action) {
-            continue;
+        // Ansible's argument spec does not require these, so ansible-lint,
+        // which validates against it, never reports them missing. The
+        // module itself still fails without one when it needs it, which
+        // is worth saying under `--extra`.
+        if let Some(needed) = documented_but_conditional(module, param.name, action) {
+            if !(needed && ctx.file.extra_checks) {
+                continue;
+            }
         }
         let present = supplied
             .iter()
@@ -377,16 +383,20 @@ fn check_required(
 }
 
 /// Parameters a builtin module's documentation marks required that its
-/// code only requires sometimes — found by running every ansible-core
-/// module with no arguments and comparing what it demands against its
-/// documentation. `git` is the one: `dest` may be left out with
-/// `clone: false`, which only checks an existing repository.
-fn is_documented_but_conditional(module: &str, param: &str, action: &Action) -> bool {
+/// argument spec does not, because its code only requires them sometimes
+/// — found by running every ansible-core module with no arguments and
+/// comparing what it demands against its documentation. `git` is the
+/// one: `dest` may be left out with `clone: false`, which only checks an
+/// existing repository. `None` for a parameter the spec does require;
+/// otherwise whether this task needs it.
+fn documented_but_conditional(module: &str, param: &str, action: &Action) -> Option<bool> {
     match (module, param) {
-        ("git", "dest") => action
-            .arg("clone")
-            .is_some_and(|clone| !clone.truthy() && !is_templated(clone)),
-        _ => false,
+        ("git", "dest") => Some(
+            !action
+                .arg("clone")
+                .is_some_and(|clone| !clone.truthy() && !is_templated(clone)),
+        ),
+        _ => None,
     }
 }
 
@@ -450,18 +460,26 @@ mod tests {
         assert!(has_rule(&lint_tasks(src), "args[mutex]"));
     }
 
-    /// `git` documents `dest` as required, but `clone: false` only
-    /// inspects an existing checkout and needs none.
+    /// `git` documents `dest` as required, but its argument spec does
+    /// not: `clone: false` only inspects an existing checkout and needs
+    /// none. ansible-lint validates against the spec and never reports
+    /// it; the module's own failure without one is `--extra`'s.
     #[test]
     fn git_needs_no_dest_without_cloning() {
         let missing = |src: &str| has_rule(&lint_tasks(src), "args[missing]");
-        assert!(missing("- name: T\n  ansible.builtin.git:\n    repo: x\n"));
-        assert!(!missing(
-            "- name: T\n  ansible.builtin.git:\n    repo: x\n    clone: false\n"
-        ));
-        assert!(!missing(
-            "- name: T\n  ansible.builtin.git: repo=x clone=no\n"
-        ));
+        let missing_extra = |src: &str| has_rule(&lint_tasks_with_extras(src), "args[missing]");
+        let cloning = "- name: T\n  ansible.builtin.git:\n    repo: x\n";
+        assert!(!missing(cloning));
+        assert!(missing_extra(cloning));
+        for checking in [
+            "- name: T\n  ansible.builtin.git:\n    repo: x\n    clone: false\n",
+            "- name: T\n  ansible.builtin.git: repo=x clone=no\n",
+        ] {
+            assert!(!missing(checking));
+            assert!(!missing_extra(checking));
+        }
+        // `repo` the spec does require.
+        assert!(missing("- name: T\n  ansible.builtin.git:\n    dest: /x\n"));
     }
 
     fn ids(src: &str) -> Vec<String> {

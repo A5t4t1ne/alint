@@ -1,8 +1,13 @@
 # ansible-lint 6.22.2, ansible-core 2.16.2, ansible 9.1.0 (dependencies as of 2024-01-20): ansible-lint --nocolor -f pep8, run in tests/corpus
+includes/not_a_list.yml:4:1: syntax-check[specific]: included task files must contain a list of tasks
 includes/static_setup.yml:3:3: syntax-check[specific]: 'delegate_to' is not a valid attribute for a TaskInclude
+playbooks/conflicting_actions.yml:8:7: syntax-check[specific]: conflicting action statements: ansible.builtin.template, first_available_file
+playbooks/import_missing_playbook.yml:1:1: syntax-check[missing-file]: Unable to retrieve file contents
+playbooks/import_missing_tasks.yml:1:1: syntax-check[missing-file]: Unable to retrieve file contents
+playbooks/import_playbook_keys.yml:3:3: syntax-check[specific]: 'hosts' is not a valid attribute for a PlaybookInclude
 playbooks/malformed_block.yml:1:1: syntax-check[malformed]: A malformed block was encountered while loading a block
 playbooks/malformed_tasks.yml:7:3: syntax-check[specific]: A malformed block was encountered while loading tasks: {'name': 'Not a list', 'ansible.builtin.debug': {'msg': 'hi'}} should be a list or None but is <class 'ansible.parsing.yaml.objects.AnsibleMapping'>
-playbooks/missing_role.yml:8:7: syntax-check[specific]: the role 'not_installed_role' was not found in /tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/f-6.22.2/playbooks/roles:/tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/cache-6.22.2/ansible-compat/d1afd3/roles:/tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/f-6.22.2/roles:/home/dave/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles:/tmp/claude-1000/-home-dave-dev-languages-rust-alint/c4674e24-3f51-4758-ae53-54ef5f9d02ca/scratchpad/vers/f-6.22.2/playbooks
+playbooks/missing_role.yml:8:7: syntax-check[specific]: the role 'not_installed_role' was not found in /tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-tnCM/playbooks/roles:/home/dave/.cache/ansible-compat/edc1d8/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-tnCM/roles:/home/dave/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-tnCM/playbooks
 playbooks/noqa.yml:13: warning[outdated-tag]: Replaced outdated tag '301' with 'no-changed-when', replace it to avoid future errors (warning)
 playbooks/schema_extra_key.yml:3:3: syntax-check[specific]: 'not_a_keyword' is not a valid attribute for a Play
 playbooks/var_naming.yml:6:5: syntax-check[specific]: Invalid variable name in vars specified for Play: 'accent_é' is not a valid variable name

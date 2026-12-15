@@ -23,3 +23,19 @@ ALINT playbooks/var_naming.yml var-naming[pattern]
 # cannot see what CI installs, leaves it to role-not-found under --extra
 # (and reports it as syntax-check only when matching ansible-lint 6.x).
 UP playbooks/missing_role.yml syntax-check[specific]
+
+# A static import of a file that is not there, and the import spelled
+# twice, which ansible-core 2.19 refuses: its errors no longer match
+# upstream's pattern, so upstream calls them internal errors. alint
+# reports them as the syntax errors they are (see divergences.txt).
+UP playbooks/import_missing_playbook.yml internal-error
+UP playbooks/import_missing_tasks.yml internal-error
+UP playbooks/import_playbook_twice.yml internal-error
+ALINT playbooks/import_missing_playbook.yml syntax-check[missing-file]
+ALINT playbooks/import_missing_tasks.yml syntax-check[missing-file]
+ALINT playbooks/import_playbook_twice.yml syntax-check[specific]
+
+# An `include_tasks` of a file that is not there: upstream reports the
+# load failure on the missing path, alint on the include that names it.
+UP no_such_include.yml load-failure[filenotfounderror]
+ALINT playbooks/include_missing_tasks.yml load-failure[filenotfounderror]

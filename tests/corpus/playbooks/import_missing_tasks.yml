@@ -1,0 +1,7 @@
+---
+# Importing tasks that are not there: Ansible cannot load the play.
+- name: Import missing tasks
+  hosts: all
+  tasks:
+    - name: Import tasks that do not exist
+      ansible.builtin.import_tasks: no_such_tasks.yml

@@ -1,0 +1,4 @@
+---
+# Importing a playbook that is not there: Ansible cannot load this one.
+- name: Import a playbook that does not exist
+  ansible.builtin.import_playbook: no_such_playbook.yml

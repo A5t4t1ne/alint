@@ -74,6 +74,19 @@
 # 331be65d: the play-argspec kind and its schema did not exist.
 24.12.2 - site.meta.yml schema[play-argspec]
 
+# ansible-core 2.18 words a missing import's error the way upstream's
+# pattern expects; from 2.19 on it does not, and 25.x and later call it an
+# internal error. 2.18 also took an import spelled twice, so only the
+# schema objected. And until 25.x upstream followed a playbook's imports
+# although its syntax check had failed, finding the missing file again.
+24.12.2 + playbooks/import_missing_playbook.yml syntax-check[missing-file]
+24.12.2 + playbooks/import_missing_tasks.yml syntax-check[missing-file]
+24.12.2 - playbooks/import_missing_playbook.yml internal-error
+24.12.2 - playbooks/import_missing_tasks.yml internal-error
+24.12.2 + playbooks/import_playbook_twice.yml schema[playbook]
+24.12.2 - playbooks/import_playbook_twice.yml internal-error
+24.12.2 + no_such_tasks.yml load-failure[filenotfounderror]
+
 # ec12a6d4: a YAML syntax error was load-failure[runtimeerror].
 24.12.2 + yaml/broken.yml load-failure[runtimeerror]
 24.12.2 - yaml/broken.yml load-failure[yaml]

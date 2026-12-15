@@ -6,7 +6,14 @@
 # ansible-core 2.17 or later, but that is every core alint is tested on.
 exclude_paths:
   - excluded/
+  - includes/not_a_list.yml
   - includes/static_setup.yml
+  - playbooks/conflicting_actions.yml
+  - playbooks/import_missing_playbook.yml
+  - playbooks/import_missing_tasks.yml
+  - playbooks/import_not_a_list.yml
+  - playbooks/import_playbook_keys.yml
+  - playbooks/import_playbook_twice.yml
   - playbooks/include_removed.yml
   - playbooks/malformed_block.yml
   - playbooks/malformed_tasks.yml

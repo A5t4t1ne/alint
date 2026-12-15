@@ -4,6 +4,7 @@ collection/galaxy.yml:7:1: galaxy[no-repository] `galaxy.yml` should have a `rep
 group_vars/all.yml:4:1: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `BadName`)
 group_vars/vault_tag.yml:6:1: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `Bad_Name`)
 host_vars/web1.yml:3:1: var-naming[no-keyword] Variable names must not be Python keywords (found `class`)
+includes/not_a_list.yml:4:1: syntax-check[specific] included task files must contain a list of tasks
 includes/shared.yml:3:3: name[missing] All tasks should be named
 includes/static_setup.yml:5:3: syntax-check[specific] 'delegate_to' is not a valid attribute for a TaskInclude
 playbooks/args.yml:9:9: args[unknown] `stat` is not a parameter of `file`
@@ -21,11 +22,17 @@ playbooks/commands.yml:33:7: command-instead-of-module Consider using the ansibl
 playbooks/commands.yml:36:7: command-instead-of-module Consider using the ansible.builtin.git module rather than running 'git'
 playbooks/commands.yml:39:7: no-free-form Avoid embedding `key=value` module parameters in the free-form command for `command`; use `args:` instead
 playbooks/commands.yml:42:7: no-free-form Avoid using free-form syntax when calling `copy`
+playbooks/conflicting_actions.yml:13:7: syntax-check[specific] conflicting action statements: ansible.builtin.template, first_available_file
 playbooks/fqcn.yml:7:7: fqcn[action-core] Use `ansible.builtin.debug` instead of `debug`
 playbooks/fqcn.yml:13:7: fqcn[action-core] Use `ansible.builtin.debug` instead of `debug`
 playbooks/fqcn.yml:13:7: no-free-form Avoid using free-form syntax when calling `debug`
 playbooks/fqcn.yml:15:7: deprecated-local-action Do not use 'local_action', use 'delegate_to: localhost'
 playbooks/fqcn.yml:15:7: no-free-form Avoid using free-form syntax when calling `debug`
+playbooks/import_missing_playbook.yml:4:36: syntax-check[missing-file] Unable to retrieve file contents. Could not find or access 'no_such_playbook.yml'
+playbooks/import_missing_tasks.yml:7:37: syntax-check[missing-file] Unable to retrieve file contents. Could not find or access 'no_such_tasks.yml'
+playbooks/import_playbook_keys.yml:4:3: syntax-check[specific] 'hosts' is not a valid attribute for a PlaybookInclude
+playbooks/import_playbook_twice.yml:6:3: syntax-check[specific] Found conflicting import_playbook actions: ansible.builtin.import_playbook, import_playbook
+playbooks/include_missing_tasks.yml:8:38: load-failure[filenotfounderror] Could not find or access 'no_such_include.yml', which this task includes
 playbooks/include_removed.yml:7:7: syntax-check[specific] The 'ansible.builtin.include' action plugin has been removed. Use include_tasks or import_tasks instead. This feature was removed from ansible-core in a release after 2023-05-16.
 playbooks/indentation.yml:10:5: yaml[indentation] Wrong indentation: expected 6 but found 4
 playbooks/indentation.yml:21:7: yaml[indentation] Wrong indentation: expected 11 but found 6
@@ -48,12 +55,13 @@ playbooks/misc.yml:34:7: partial-become[task] `become_user` should have a corres
 playbooks/misc.yml:38:13: literal-compare Don't compare to literal True/False; use `when: var` or `when: not var`
 playbooks/misc.yml:42:13: no-handler Tasks that run when changed should likely be handlers; consider `notify:` plus a handler instead
 playbooks/misc.yml:43:7: key-order[task] You can improve the task key order to: name, ansible.builtin.debug
-playbooks/misc.yml:48:14: no-relative-paths Do not use parent-relative paths (`../`) in `src`; rely on role file/template search paths instead
+playbooks/misc.yml:48:14: no-relative-paths `src` reaches into `files/` through `../`; Ansible looks there already, so name the file alone
 playbooks/misc.yml:52:7: risky-file-permissions File permissions unset or incorrect; set `mode` on `file`
 playbooks/moves.yml:9:7: schema[moves] with_flattened was moved to with_community.general.flattened in 2.10
 playbooks/moves.yml:14:7: schema[moves] with_cartesian was moved to with_community.general.flattened in 2.10
 playbooks/noqa.yml:12:7: no-changed-when Commands should not change things if nothing needs doing; declare `changed_when` (or `creates`/`removes`)
 playbooks/noqa.yml:13:1: warning[outdated-tag] Replaced outdated tag '301' with 'no-changed-when', replace it to avoid future errors
+playbooks/relative_paths.yml:10:14: no-relative-paths `src` reaches into `files/` through `../`; Ansible looks there already, so name the file alone
 playbooks/schema_extra_key.yml:5:3: syntax-check[specific] 'not_a_keyword' is not a valid attribute for a Play
 playbooks/schema_type.yml:5:3: partial-become[play] `become_user` should have a corresponding `become` at the same level
 playbooks/v6_commands.yml:13:7: command-instead-of-module Consider using the ansible.builtin.git module rather than running 'git'
@@ -86,6 +94,7 @@ site.yml:5:3: name[play] All plays should be named
 site.yml:7:5: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `BadImportVar`)
 yaml/broken.yml:4:2: load-failure[yaml] failed to parse YAML: illegal placement of ':' indicator at byte 52 line 4 column 2
 yaml/inconsistent.yml:6:5: yaml[indentation] Wrong indentation: expected 2 but found 4
+yaml/long_words.yml:9:161: yaml[line-length] Line too long (173 > 160 characters)
 yaml/text_rules.yml:3:9: yaml[truthy] Truthy value should be `true` or `false` (found `yes`)
 yaml/text_rules.yml:4:8: yaml[octal-values] Forbidden implicit octal value "0644"
 yaml/text_rules.yml:5:17: yaml[octal-values] Forbidden explicit octal value "0o644"

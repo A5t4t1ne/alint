@@ -1,0 +1,6 @@
+---
+# Two spellings of the import in one entry: refused since ansible-core
+# 2.19; before, the second one simply won.
+- name: Import spelled twice
+  ansible.builtin.import_playbook: clean.yml
+  import_playbook: clean.yml

@@ -13,6 +13,7 @@ host_vars/web1.yml:1: schema[vars]: $ 'class' does not match any of the regexes:
 host_vars/web1.yml:3: var-naming[no-keyword]: Variables names must not be Python keywords. (class) (vars: class)
 includes/shared.yml:3: name[missing]: All tasks should be named.
 inventory/hosts.yml:1: schema[inventory]: $.all Additional properties are not allowed ('foo' was unexpected). See https://docs.ansible.com/ansible/latest/inventory_guide/intro_inventory.html
+no_such_include.yml:1: load-failure[filenotfounderror]: [Errno 2] No such file or directory: '/tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-owYc/no_such_include.yml'
 playbooks/args.yml:6: args[module]: Unsupported parameters for (basic.py) module: stat. Supported parameters include: _diff_peek, _original_basename, access_time, access_time_format, attributes, follow, force, group, mode, modification_time, modification_time_format, owner, path, recurse, selevel, serole, setype, seuser, src, state, unsafe_writes (attr, dest, name). (warning)
 playbooks/args.yml:10: args[module]: value of state must be one of: absent, directory, file, hard, link, touch, got: presnt (warning)
 playbooks/args.yml:10: risky-file-permissions: File permissions unset or incorrect.
@@ -64,6 +65,7 @@ playbooks/moves.yml:11: schema[moves]: with_cartesian was moved to with_communit
 playbooks/noqa.yml:9: no-changed-when: Commands should not change things if nothing needs doing.
 playbooks/noqa.yml:11: no-changed-when: Commands should not change things if nothing needs doing.
 playbooks/noqa.yml:13: warning[outdated-tag]: Replaced outdated tag '301' with 'no-changed-when', replace it to avoid future errors (warning)
+playbooks/relative_paths.yml:8: no-relative-paths: The src argument should not use a relative path.
 playbooks/schema_type.yml:1: schema[playbook]: $[0].become_user True is not of type 'string'
 playbooks/schema_type.yml:3: partial-become[play]: ``become_user`` should have a corresponding ``become`` at the play or task level.
 playbooks/schema_vars_prompt.yml:1: schema[playbook]: $[0].vars_prompt[0] Additional properties are not allowed ('salt' was unexpected)
@@ -94,6 +96,7 @@ roles/web/tasks/main.yml:23: var-naming[no-role-prefix]: Variables names from wi
 site.yml:5: name[play]: All plays should be named.
 site.yml:7: var-naming[pattern]: Variables names should match ^*$ regex. (BadImportVar)
 yaml/inconsistent.yml:6: yaml[indentation]: Wrong indentation: expected 2 but found 4
+yaml/long_words.yml:9: yaml[line-length]: Line too long (173 > 160 characters)
 yaml/text_rules.yml:3: yaml[truthy]: Truthy value should be one of 
 yaml/text_rules.yml:4: yaml[octal-values]: Forbidden implicit octal value "0644"
 yaml/text_rules.yml:5: yaml[octal-values]: Forbidden explicit octal value "0o644"

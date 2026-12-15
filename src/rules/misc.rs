@@ -318,20 +318,26 @@ impl Rule for NoRelativePathsRule {
 
     fn check_task(&self, task: &Task, ctx: &mut Ctx) {
         let Some(action) = &task.action else { return };
-        if !matches!(
-            action.short_module(),
-            "copy" | "template" | "win_copy" | "win_template"
-        ) {
-            return;
-        }
+        // The directory Ansible already searches for each module's `src`:
+        // reaching into it through `../` is what the rule is about, as
+        // upstream has it. Any other `../` (a file outside the role, say)
+        // is left alone.
+        let folder = match action.short_module() {
+            "copy" | "win_copy" => "files",
+            "template" => "templates",
+            "win_template" => "win_templates",
+            _ => return,
+        };
         let Some(src) = action.arg("src") else { return };
         let Some(path) = src.as_str() else { return };
-        if path.starts_with("../") || path.contains("/../") {
+        if path.contains(&format!("../{folder}")) {
             ctx.report(
                 "no-relative-paths",
                 src.span,
-                "Do not use parent-relative paths (`../`) in `src`; \
-                 rely on role file/template search paths instead",
+                format!(
+                    "`src` reaches into `{folder}/` through `../`; \
+                     Ansible looks there already, so name the file alone"
+                ),
             );
         }
     }
@@ -932,10 +938,24 @@ mod tests {
 
     #[test]
     fn relative_parent_src_is_flagged() {
-        let bad = lint_tasks(
-            "- name: T\n  ansible.builtin.copy:\n    src: ../../files/x\n    dest: /x\n    mode: '0644'\n",
-        );
-        assert!(has_rule(&bad, "no-relative-paths"));
+        let flagged = |module: &str, src: &str| {
+            has_rule(
+                &lint_tasks(&format!(
+                    "- name: T\n  {module}:\n    src: {src}\n    dest: /x\n    mode: '0644'\n"
+                )),
+                "no-relative-paths",
+            )
+        };
+        assert!(flagged("ansible.builtin.copy", "../../files/x"));
+        assert!(flagged("ansible.builtin.template", "../templates/x.j2"));
+        // Only a way back into the folder Ansible searches anyway, as
+        // upstream has it: a file outside the role is somewhere else.
+        assert!(!flagged(
+            "ansible.builtin.copy",
+            "{{ role_path }}/../../../utils/x"
+        ));
+        assert!(!flagged("ansible.builtin.copy", "../templates/x"));
+        assert!(!flagged("ansible.builtin.template", "../files/x.j2"));
     }
 
     #[test]

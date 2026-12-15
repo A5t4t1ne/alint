@@ -1,0 +1,4 @@
+---
+# Imported statically, so Ansible loads it with the playbook: a tasks
+# file has to be a list of tasks.
+name: Not a list

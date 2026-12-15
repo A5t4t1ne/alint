@@ -390,6 +390,7 @@ so neither `--extra` nor the language server turns them on; only
 | `fqcn[action]` | unqualified modules nothing installed answers to (`mymod:` → `namespace.collection.mymod`); upstream, and alint by default, report only names that resolve |
 | `command-instead-of-module` | nine more commands upstream's table omits — `firewall-cmd`, `apt`, `dnf`, `pip`, `iptables`, … |
 | `no-free-form` | the value form too (`debug: hello`), not just argument lists |
+| `args` | a cloning `git` without `dest`, which the module fails on although its argument spec (and so ansible-lint) does not require it |
 | `literal-compare` | `changed_when:`/`failed_when:`/`until:` as well as `when:` (and `empty-string-compare` likewise, once enabled) |
 | file classification | a bare list of task-shaped mappings is treated as a tasks file, wherever it lives |
 | reference following | from a single file: everything Ansible can reach, not only what ansible-lint follows (see above) |
@@ -601,7 +602,7 @@ LSP settings, so there is nothing to configure client-side; saving
 
 | Rule | Variants / notes |
 |---|---|
-| `yaml` | `key-duplicates`, `truthy` (non-canonical `yes`/`On`/`False`/...), `alias-unresolved`, `trailing-spaces`, `document-start`, `new-line-at-end-of-file`, `line-length`, `empty-lines`, `comments`, `indentation` (yamllint's rule ported token for token; identical to yamllint on every sample project) |
+| `yaml` | `key-duplicates`, `truthy` (non-canonical `yes`/`On`/`False`/...), `alias-unresolved`, `trailing-spaces`, `document-start`, `new-line-at-end-of-file`, `line-length` (a line that is one unbreakable word, such as a URL, is allowed, as yamllint's `allow-non-breakable-words` has it; `allow-non-breakable-inline-mappings` is not read), `empty-lines`, `comments`, `indentation` (yamllint's rule ported token for token; identical to yamllint on every sample project) |
 | `name` | `play` (`import_playbook` entries included), `missing` (an empty name too), `casing`, `template`, and opt-in `prefix` (`task_name_prefix`, default `{stem} \| `) |
 | `fqcn` | `action-core`, `action`, `canonical`, `keyword` — names resolved the way Ansible's plugin loader resolves them (see [Module resolution](#module-resolution)); `ansible.legacy.` is accepted |
 | `no-free-form` | flags k=v smuggled into free-form; non-command modules always |
@@ -618,7 +619,7 @@ LSP settings, so there is nothing to configure client-side; saving
 | `package-latest` | `state: latest` on upstream's 26 package managers, exempt with `version`, `only_upgrade`, `update_only` or `download_only`; another collection's FQCN (`community.general.pacman`) and `dnf5` under `--extra` |
 | `latest` | `git` without `version` or at `HEAD`, `hg` without `revision` or at `default` |
 | `partial-become` | `task`, `play` — `become_user` without `become` beside it (an enclosing play's `become` does not count, as upstream: the task should survive being moved) |
-| `no-relative-paths` | `../` in copy/template `src` |
+| `no-relative-paths` | a `src` reaching back into the folder Ansible searches anyway: `../files` for `copy`, `../templates` for `template` |
 | `literal-compare` | `when: x == true` |
 | `empty-string-compare` | **opt-in**, as upstream (`enable_list` only, not `--extra`) — `when: x == ""` |
 | `no-jinja-when` | `{{ }}` inside `when`, `roles:` entries included |
@@ -634,11 +635,14 @@ LSP settings, so there is nothing to configure client-side; saving
 | `meta-no-tags` | a role's `galaxy_info.galaxy_tags` (and `categories`, reported in itself) must be a list of lowercase alphanumeric strings |
 | `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
 | `only-builtins` | **opt-in**, as upstream (`enable_list` only, not `--extra`) — restrict actions to `ansible.builtin`/`ansible.legacy` |
-| `syntax-check` | `specific`, `malformed`, `unknown-module`, `no-file`, `empty-playbook` — the errors Ansible raises loading a playbook (or a role's `tasks`/`handlers`/`meta` main file, or a tasks file either of them pulls in with `import_tasks`; under `--extra`, any tasks file) that can be decided without running it: a playbook that is not a list of plays, keys no play/block/role metadata has, role entries and dependencies that name no role, invalid variable names, task lists that are not lists, removed plugins (with the routing table's own message), actions nothing installed provides, conflicting actions, bad `include_tasks`/`import_tasks` options. Only the first error per file, as Ansible stops there. Roles that are not installed are `role-not-found`'s, under `--extra` |
+| `syntax-check` | `specific`, `malformed`, `unknown-module`, `no-file`, `missing-file`, `empty-playbook` — the errors Ansible raises loading a playbook (or a role's `tasks`/`handlers`/`meta` main file, or a tasks file either of them pulls in with `import_tasks`; under `--extra`, any tasks file) that can be decided without running it: a playbook that is not a list of plays, keys no play/block/role metadata/playbook import has, role entries and dependencies that name no role, invalid variable names, task lists and tasks files that are not lists of tasks, removed plugins (with the routing table's own message), actions nothing Ansible would load provides, conflicting actions (two keys that are no keyword, whatever they name), bad `include_tasks`/`import_tasks` options, an `import_playbook`/`import_tasks` of a file that is not there. Only the first error per file, as Ansible stops there. Roles that are not installed are `role-not-found`'s, under `--extra` |
 | `role-name` | a role directory's name (or its `galaxy_info.role_name`, less an `ansible-role-` prefix) must be `^[a-z][a-z0-9_]*$` — checked for the role of every file a directory walk finds, as upstream; `path` — a role referenced by path in `roles:`, `dependencies:` or `include_role`/`import_role` |
 | `schema` | `playbook`, `tasks`, `vars`, `meta`, `meta-runtime`, `galaxy`, `requirements`, `role-arg-spec`, `play-argspec`, `inventory`, `changelog`, `execution-environment`, `ansible-lint-config`, `ansible-navigator-config`, `rulebook` — validated against the installed ansible-lint's JSON schemas (see [`schema`](#schema)); plus `moves` (`with_flattened`/`with_filetree`/`with_cartesian`) and `become_method` naming no installed become plugin |
 
-Plus `load-failure` for unreadable/unparseable files.
+Plus `load-failure` for unreadable/unparseable files, and
+`load-failure[filenotfounderror]` for an `include_tasks` of a file that is
+not there (reported on the include; see [Deliberate
+divergences](#deliberate-divergences-from-ansible-lint)).
 
 ### Module argument checking (`args`)
 
@@ -691,7 +695,10 @@ Both are found the way Ansible finds them:
   too). A doc fragment that cannot be found leaves the module's other
   checks on but turns off `args[unknown]` for it, since some of its
   options are then unknown. One builtin's documentation over-claims:
-  `git` marks `dest` required, but it is not needed with `clone: false`.
+  `git` marks `dest` required, but its argument spec does not, since
+  `clone: false` needs none. ansible-lint checks the spec and never
+  reports it; alint reports a cloning `git` without `dest`, which the
+  module fails on when it runs, only under `--extra`.
 - **Cost:** nothing is read until a task names a third-party module, and
   each module is read once per run — 0.15 ms median, 1.9 ms at the 99th
   percentile. There is deliberately **no cache file**: checking that a
@@ -723,7 +730,13 @@ a short name really belongs to, `fqcn[canonical]` reports a full name that
 is only a redirect, and `args` checks `mysql_user:` against the
 `community.mysql` module it is routed to. Like ansible-lint, this ignores a
 play's `collections:` keyword (which `fqcn[keyword]` reports anyway) and
-`library/` directories. Without ansible-core installed, `fqcn` falls back
+`library/` directories. `syntax-check[unknown-module]` looks further, as
+Ansible itself does when it loads the playbook: the play's, a block's or a
+task's own `collections:`, the `library/` and `action_plugins/` beside the
+playbook or role and in the roles the play uses, the `collections/` beside
+the playbook (also where ansible-core's routing table sends a name there),
+and the collections ansible-core carries inside itself
+(`ansible._protomatter`). Without ansible-core installed, `fqcn` falls back
 to alint's own list of builtin actions and `args` checks only third-party
 modules named by their FQCN.
 
@@ -1022,6 +1035,18 @@ four guards.
     reports the everyday short name Ansible accepts. alint accepts a
     short name Ansible resolves to an installed plugin — ansible-core's
     own, or one its routing table sends to a collection (`doas`).
+- **A missing file is reported where it is named.** ansible-lint
+  reports an `include_tasks` of a file that is not there as a
+  `load-failure` on the missing path, line 1; alint reports it on the
+  include, the line to change. It is reported where ansible-lint would
+  find it missing: not from a handlers file, whose includes upstream does
+  not follow, nor for a name that leads out of the project.
+- **A syntax error upstream calls an internal error.** Since
+  ansible-core 2.19, the errors for a static import of a missing file and
+  for an `import_playbook` spelled twice no longer match upstream's
+  patterns, so 25.x and later report them as `internal-error`. alint
+  reports them as `syntax-check[missing-file]` and
+  `syntax-check[specific]`, as 24.x and 6.x did.
 - `warning[outdated-tag]` (a retired rule id such as `102` in a
   `# noqa`) is reported at every use; upstream reports only the first in
   a run.

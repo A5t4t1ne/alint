@@ -164,6 +164,10 @@ pub struct YamllintConfig {
     /// `None` means the rule is disabled; `Some(max)` is the longest
     /// permitted line width.
     pub line_length: Option<usize>,
+    /// `line-length`'s `allow-non-breakable-words`, on by default as in
+    /// yamllint: a line that is one word (a URL, say) after its
+    /// indentation and a leading `- ` or `# ` may be as long as it is.
+    pub line_length_allows_long_words: bool,
     /// Flag a bare leading-zero number (`mode: 0755`) as a forbidden
     /// implicit octal. Unlike most other fields here, this is `true` by
     /// default: vanilla yamllint ships `octal-values: disable`, but
@@ -276,6 +280,7 @@ impl Default for YamllintConfig {
             trailing_spaces: true,
             new_line_at_end_of_file: true,
             line_length: Some(160),
+            line_length_allows_long_words: true,
             forbid_implicit_octal: true,
             forbid_explicit_octal: true,
             empty_lines: Some(EmptyLines::default()),
@@ -588,7 +593,11 @@ pub fn load_yamllint(path: &Path) -> Result<YamllintConfig, ConfigError> {
             Some("new-line-at-end-of-file") => {
                 apply_toggle(value, &mut config.new_line_at_end_of_file)
             }
-            Some("line-length") => apply_line_length(value, &mut config.line_length),
+            Some("line-length") => apply_line_length(
+                value,
+                &mut config.line_length,
+                &mut config.line_length_allows_long_words,
+            ),
             Some("empty-lines") => apply_empty_lines(value, &mut config.empty_lines),
             Some("comments") => apply_comments(value, &mut config.comments),
             Some("indentation") => apply_indentation(value, &mut config.indentation),
@@ -779,7 +788,7 @@ fn apply_empty_lines(value: &Node, limits: &mut Option<EmptyLines>) {
     }
 }
 
-fn apply_line_length(value: &Node, max: &mut Option<usize>) {
+fn apply_line_length(value: &Node, max: &mut Option<usize>, long_words: &mut bool) {
     match &value.value {
         Value::Bool(false) => *max = None,
         Value::Bool(true) => *max = Some(max.unwrap_or(160)),
@@ -792,6 +801,13 @@ fn apply_line_length(value: &Node, max: &mut Option<usize>) {
                 .and_then(|(_, v)| v.as_int())
                 .and_then(|n| usize::try_from(n).ok());
             *max = Some(configured_max.unwrap_or_else(|| max.unwrap_or(160)));
+            if let Some(allowed) = entries
+                .iter()
+                .find(|(k, _)| k.as_str() == Some("allow-non-breakable-words"))
+                .and_then(|(_, v)| v.as_bool())
+            {
+                *long_words = allowed;
+            }
         }
         _ => {}
     }
@@ -934,6 +950,19 @@ mod tests {
     /// setting outright rather than leaving it in place. Verified
     /// against a real project's `.yamllint` (AWX) that reproduces
     /// exactly this shape.
+    #[test]
+    fn line_length_reads_allow_non_breakable_words() {
+        assert!(
+            load_yamllint_text("rules:\n  line-length:\n    max: 120\n")
+                .line_length_allows_long_words
+        );
+        let off = load_yamllint_text(
+            "rules:\n  line-length:\n    max: 120\n    allow-non-breakable-words: false\n",
+        );
+        assert_eq!(off.line_length, Some(120));
+        assert!(!off.line_length_allows_long_words);
+    }
+
     #[test]
     fn extends_default_turns_octal_values_off_unless_reconfigured() {
         let config = load_yamllint_text("extends: default\nrules:\n  line-length: disable\n");
