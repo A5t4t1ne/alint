@@ -178,6 +178,40 @@ when something would change).
 | `yaml[new-line-at-end-of-file]` | append the missing newline |
 | `yaml[document-start]` | insert `---` |
 | `yaml[empty-lines]` | delete the surplus blank lines |
+| `yaml[comments]` | `#note` → `# note`; spaces before an inline comment up to the configured minimum |
+| `yaml[truthy]` | `yes`, `On`, `True`, … → `true`; `no`, `Off`, `False`, … → `false` |
+| `name[casing]` | `install nginx` → `Install nginx`; with a name prefix, the word after it (`install \| Get nginx`) |
+| `command-instead-of-shell` | `shell:` → `command:`, `ansible.builtin.shell:` → `ansible.builtin.command:` |
+
+A fix is only offered where it cannot change what runs. Where it could,
+the finding is still reported, without a fix:
+
+- `yaml[comments]` adds no space that would make a comment a directive:
+  `#yamllint disable` is not one and `# yamllint disable` is, and the
+  same goes for a vim modeline.
+- `yaml[truthy]` turns `True`/`FALSE` into `true`/`false` in every file,
+  since every YAML parser reads them as booleans. `yes`, `no`, `on` and
+  `off` are booleans only under YAML 1.1, which Ansible uses but a
+  YAML 1.2 parser does not. So they are rewritten only in files alint
+  knows Ansible loads (playbooks, tasks, handlers, vars, role meta,
+  `requirements.yml`, `galaxy.yml`), not in a Kubernetes manifest or a
+  CI config that sits in the project. An inventory file is not
+  recognized as one, so it keeps them too.
+- `name[casing]` leaves handlers alone, as well as any file with
+  `handler` in its path: a `notify:` names a handler, often from
+  another file, and would no longer find it. It also leaves a name
+  alone where an escape (`"\u0061bc"`) comes before the letter, or
+  where the letter has no single capital (`ß`).
+- `command-instead-of-shell` uses ansible-lint's list of shell
+  characters, which misses some things sh does differently from
+  `command`, so `shell` is kept for:
+  - `~` expansion, a `#` comment, a backslash or a `(` subshell;
+  - a `VAR=value` prefix;
+  - a builtin (`cd`, `export`, `source`, `pwd`, `kill`, …);
+  - an `echo` with options (dash's `echo` prints `-e`);
+  - a template in the command, whose value could hold any of these;
+  - a parameter `command` does not take;
+  - the `action:` form.
 
 Everything else is left alone on purpose. Knowing a task should be named
 says nothing about what to name it, and `risky-file-permissions` cannot
@@ -1072,12 +1106,16 @@ modules, arguments, `notify:` and `# noqa:` ids; `when:` variables and
 (ruff/rustc style), stdin support, a `.pre-commit-hooks.yaml`, and GitHub
 Actions annotations so findings appear inline on pull requests.
 
-**More autofixes.** `jinja[spacing]` and `yaml[octal-values]` both need
-the scalar's *source* text rather than its parsed value — templates are
+**More autofixes.** `jinja[spacing]` and `no-jinja-when` both need the
+scalar's *source* text rather than its parsed value — templates are
 almost always quoted, so the value is not what is in the file. Teaching
 the loader to record a scalar's source extent unblocks both at once.
-`key-order` and `no-free-form` need structural rewrites instead of token
-edits.
+`key-order`, `no-free-form` and `deprecated-local-action` need
+structural rewrites instead of token edits. `yaml[octal-values]` can only
+be fixed safely for a file module's `mode:`, where `"0644"` means the
+same as the number `0644`; anywhere else, quoting it changes its type.
+`partial-become` has a fix upstream, but it adds `become: true`, which
+changes what the task runs as.
 
 **Rule coverage.** `loop-var-prefix`, `no-log-password`, and
 extending `args` to the `required_together` / `mutually_exclusive` /

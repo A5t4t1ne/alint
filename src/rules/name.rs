@@ -5,8 +5,9 @@
 
 use crate::ansible::{FileKind, Play, Task};
 use crate::config::Profile;
+use crate::fix::Fix;
 use crate::rules::{Ctx, Rule};
-use crate::yaml::Node;
+use crate::yaml::{Node, Pos};
 
 pub struct NameRule;
 
@@ -32,7 +33,7 @@ impl Rule for NameRule {
     fn check_play(&self, play: &Play, ctx: &mut Ctx) {
         match play.get("name") {
             None => ctx.report("name[play]", play.node.span, "All plays should be named"),
-            Some(name) => check_name_quality(name, name.as_str().unwrap_or_default(), ctx),
+            Some(name) => check_name_quality(name, name.as_str().unwrap_or_default(), true, ctx),
         }
     }
 
@@ -58,7 +59,12 @@ impl Rule for NameRule {
                 None => {}
             }
         }
-        check_name_quality(name, effective, ctx);
+        // A handler is notified by its name, from this file or another
+        // one, so renaming it could orphan a `notify:`. A tasks file can be
+        // pulled in under `handlers:` too; one whose path says so is held
+        // to the same.
+        let renamable = !task.is_handler && !ctx.file.rel_path.contains("handler");
+        check_name_quality(name, effective, renamable, ctx);
     }
 }
 
@@ -93,16 +99,19 @@ fn expected_prefix(ctx: &Ctx) -> Option<String> {
 
 /// Casing is judged on `effective` — the name without its expected
 /// prefix — and template placement on the whole name.
-fn check_name_quality(name: &Node, effective: &str, ctx: &mut Ctx) {
+fn check_name_quality(name: &Node, effective: &str, renamable: bool, ctx: &mut Ctx) {
     let Some(text) = name.as_str() else { return };
 
     // Names should start with an uppercase letter; one that starts with
     // anything but a letter (a template, a digit) is not judged.
     if effective.chars().next().is_some_and(char::is_lowercase) {
-        ctx.report(
+        ctx.report_fix(
             "name[casing]",
             name.span,
             "All names should start with an uppercase letter",
+            renamable
+                .then(|| casing_fix(name, &text[..text.len() - effective.len()], effective, ctx))
+                .flatten(),
         );
     }
 
@@ -115,6 +124,47 @@ fn check_name_quality(name: &Node, effective: &str, ctx: &mut Ctx) {
             "Jinja templates should only be at the end of 'name'",
         );
     }
+}
+
+/// Uppercase the first letter of `effective`, the part of the name after
+/// `prefix`. Only offered where the source spells that much of the name
+/// out literally — no escape or line fold before the letter — so the
+/// column is the letter's, not a guess. A block scalar's position is its
+/// first line of text, which is literal by definition.
+fn casing_fix(name: &Node, prefix: &str, effective: &str, ctx: &Ctx) -> Option<Fix> {
+    let first = effective.chars().next()?;
+    let mut upper = first.to_uppercase();
+    let replacement = upper.next()?;
+    if upper.next().is_some() || replacement == first {
+        return None;
+    }
+    let at = name.span.start;
+    let line = ctx
+        .file
+        .content
+        .lines()
+        .nth(at.line.checked_sub(1)? as usize)?;
+    let mut source = line.chars().skip(at.col as usize).peekable();
+    let opening = match source.peek()? {
+        '\'' | '"' => 1,
+        _ => 0,
+    };
+    let literal: String = source
+        .skip(opening)
+        .take(prefix.chars().count() + 1)
+        .collect();
+    if literal.strip_prefix(prefix) != Some(first.encode_utf8(&mut [0; 4])) {
+        return None;
+    }
+    Some(Fix::replace_token(
+        "Capitalize the name",
+        Pos {
+            line: at.line,
+            col: at.col + opening as u32 + prefix.chars().count() as u32,
+        },
+        first.encode_utf8(&mut [0; 4]),
+        replacement.to_string(),
+    ))
 }
 
 /// Whether a name has real text *after* a template, mirroring
