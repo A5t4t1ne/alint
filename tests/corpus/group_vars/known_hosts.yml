@@ -1,0 +1,5 @@
+---
+# Templates in a list are checked like any other value.
+known_hosts_files:
+  - "{{ lookup('env','HOME') }}/.ssh/known_hosts"
+  - /etc/ssh/ssh_known_hosts

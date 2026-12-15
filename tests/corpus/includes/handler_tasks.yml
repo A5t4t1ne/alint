@@ -1,0 +1,5 @@
+---
+# Included from a handler (playbooks/handler_listen.yml).
+- name: Restart something
+  ansible.builtin.debug:
+    msg: restarted

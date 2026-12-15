@@ -1,0 +1,7 @@
+---
+# `user` is the old spelling of `remote_user`; both at once is refused.
+- name: User twice
+  hosts: all
+  user: root
+  remote_user: root
+  tasks: []

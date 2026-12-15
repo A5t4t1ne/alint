@@ -1,0 +1,5 @@
+---
+# `roles` is a list.
+- name: Roles
+  hosts: all
+  roles: web

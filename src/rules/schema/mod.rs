@@ -716,7 +716,8 @@ mod tests {
 
     #[test]
     fn per_task_checks_skip_a_file_that_fails_validation() {
-        let src = "- hosts: all\n  vars_prompt:\n    - salt: y\n  become_method: nope\n";
+        let src =
+            "- hosts: all\n  vars_prompt:\n    - name: x\n      salt: y\n  become_method: nope\n";
         let found = schema("site.yml", src, &with_schemas());
         assert_eq!(found.len(), 1);
         assert!(found[0].2.contains("'salt' was unexpected"));

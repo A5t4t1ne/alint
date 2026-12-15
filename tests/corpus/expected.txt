@@ -2,11 +2,13 @@
 collection/galaxy.yml:7:1: galaxy[no-license] `galaxy.yml` should have a `license` or `license_file` key for publication to Galaxy
 collection/galaxy.yml:7:1: galaxy[no-repository] `galaxy.yml` should have a `repository` key for publication to Galaxy
 group_vars/all.yml:4:1: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `BadName`)
+group_vars/known_hosts.yml:4:5: jinja[spacing] Jinja2 spacing could be improved: {{ lookup('env','HOME') }}/.ssh/known_hosts -> {{ lookup('env', 'HOME') }}/.ssh/known_hosts
 group_vars/vault_tag.yml:6:1: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `Bad_Name`)
 host_vars/web1.yml:3:1: var-naming[no-keyword] Variable names must not be Python keywords (found `class`)
 includes/not_a_list.yml:4:1: syntax-check[specific] included task files must contain a list of tasks
 includes/shared.yml:3:3: name[missing] All tasks should be named
 includes/static_setup.yml:5:3: syntax-check[specific] 'delegate_to' is not a valid attribute for a TaskInclude
+playbooks/aliased_task.yml:9:7: risky-file-permissions File permissions unset or incorrect; set `mode` on `copy`
 playbooks/args.yml:9:9: args[unknown] `stat` is not a parameter of `file`
 playbooks/args.yml:11:7: risky-file-permissions File permissions unset or incorrect; set `mode` on `file`
 playbooks/args.yml:13:16: args[choice] `state` must be one of absent, directory, file, hard, link, touch (found `presnt`)
@@ -34,6 +36,7 @@ playbooks/import_playbook_keys.yml:4:3: syntax-check[specific] 'hosts' is not a 
 playbooks/import_playbook_twice.yml:6:3: syntax-check[specific] Found conflicting import_playbook actions: ansible.builtin.import_playbook, import_playbook
 playbooks/include_missing_tasks.yml:8:38: load-failure[filenotfounderror] Could not find or access 'no_such_include.yml', which this task includes
 playbooks/include_removed.yml:7:7: syntax-check[specific] The 'ansible.builtin.include' action plugin has been removed. Use include_tasks or import_tasks instead. This feature was removed from ansible-core in a release after 2023-05-16.
+playbooks/include_role_options.yml:7:7: syntax-check[specific] Invalid options for ansible.builtin.include_role: frobnicate
 playbooks/indentation.yml:10:5: yaml[indentation] Wrong indentation: expected 6 but found 4
 playbooks/indentation.yml:21:7: yaml[indentation] Wrong indentation: expected 11 but found 6
 playbooks/indentation.yml:28:11: yaml[indentation] Wrong indentation: expected 8 but found 10
@@ -42,6 +45,12 @@ playbooks/jinja.yml:22:13: jinja[spacing] Jinja2 spacing could be improved: foo=
 playbooks/jinja.yml:28:21: jinja[spacing] `changed_when` is already a raw Jinja2 expression, drop the `{{ }}`: {{ out.rc != 0 }} -> out.rc != 0
 playbooks/jinja.yml:29:20: jinja[spacing] `failed_when` is already a raw Jinja2 expression, drop the `{{ }}`
 playbooks/jinja.yml:34:14: jinja[spacing] `until` is already a raw Jinja2 expression, drop the `{{ }}`: {{polled is succeeded}} -> polled is succeeded
+playbooks/keyword_gather_subset.yml:6:7: syntax-check[specific] Error processing keyword 'gather_subset': Keyword 'gather_subset' items must be of type 'str', not 'int'.
+playbooks/keyword_roles.yml:5:10: syntax-check[specific] A malformed role declaration was encountered: ds (web) should be a list but was a <class 'str'>
+playbooks/keyword_tags.yml:8:13: syntax-check[specific] tags must be specified as a list
+playbooks/keyword_validate_argspec.yml:6:21: syntax-check[specific] Error processing keyword 'validate_argspec': validate_argspec must be a boolean or string, not <class 'int'>
+playbooks/keyword_vars_files.yml:6:7: syntax-check[specific] Invalid `vars_files` value of type 'int'.
+playbooks/keyword_vars_prompt.yml:6:7: syntax-check[specific] Invalid vars_prompt data structure, missing 'name' key
 playbooks/malformed_block.yml:7:7: syntax-check[malformed] A malformed block was encountered while loading block: The ds ({'name': 'Inner', 'ansible.builtin.debug': {'msg': 'hi'}}) should be a list but was a <class 'dict'>
 playbooks/malformed_tasks.yml:9:3: syntax-check[specific] A malformed block was encountered while loading tasks: {'name': 'Not a list', 'ansible.builtin.debug': {'msg': 'hi'}} should be a list or None but is <class 'dict'>
 playbooks/misc.yml:3:9: name[casing] All names should start with an uppercase letter
@@ -64,6 +73,7 @@ playbooks/noqa.yml:13:1: warning[outdated-tag] Replaced outdated tag '301' with 
 playbooks/relative_paths.yml:10:14: no-relative-paths `src` reaches into `files/` through `../`; Ansible looks there already, so name the file alone
 playbooks/schema_extra_key.yml:5:3: syntax-check[specific] 'not_a_keyword' is not a valid attribute for a Play
 playbooks/schema_type.yml:5:3: partial-become[play] `become_user` should have a corresponding `become` at the same level
+playbooks/user_remote_user.yml:5:3: syntax-check[specific] both 'user' and 'remote_user' are set for this play. The use of 'user' is deprecated, and should be removed
 playbooks/v6_commands.yml:13:7: command-instead-of-module Consider using the ansible.builtin.git module rather than running 'git'
 playbooks/v6_commands.yml:13:7: inline-env-var Use the `environment:` keyword instead of setting variables inline in `command`
 playbooks/var_naming.yml:6:5: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `CamelCase`)
@@ -91,6 +101,7 @@ roles/web/tasks/main.yml:24:5: var-naming[no-role-prefix] Variable names within 
 site.yml:5:3: name[play] All plays should be named
 site.yml:7:5: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `BadImportVar`)
 yaml/broken.yml:4:2: load-failure[yaml] failed to parse YAML: illegal placement of ':' indicator at byte 52 line 4 column 2
+yaml/duplicate_anchor.yml:5:9: load-failure[composererror] found duplicate anchor 'value'
 yaml/inconsistent.yml:6:5: yaml[indentation] Wrong indentation: expected 2 but found 4
 yaml/long_words.yml:9:161: yaml[line-length] Line too long (173 > 160 characters)
 yaml/text_rules.yml:3:9: yaml[truthy] Truthy value should be `true` or `false` (found `yes`)

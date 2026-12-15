@@ -1,0 +1,7 @@
+---
+# A prompt needs a variable to set.
+- name: Prompt
+  hosts: all
+  vars_prompt:
+    - prompt: Secret?
+  tasks: []

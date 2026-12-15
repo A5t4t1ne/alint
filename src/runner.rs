@@ -315,7 +315,22 @@ fn lint_source_as(
     let mut out: Vec<Violation> = Vec::new();
 
     let parsed = match parse_str(content) {
-        Ok(result) => Some(result),
+        Ok(result) => match crate::yaml::duplicate_anchor(content) {
+            // Parsed, but not by PyYAML, which Ansible and upstream load
+            // YAML with: the file is unreadable to both.
+            Some((name, pos)) => {
+                let mut failure = load_failure(
+                    "load-failure[composererror]",
+                    path.clone(),
+                    format!("found duplicate anchor '{name}'"),
+                    Severity::Error,
+                );
+                failure.span = Span::point(pos);
+                out.push(failure);
+                None
+            }
+            None => Some(result),
+        },
         Err(e) => {
             // Anchor the failure where the parser actually gave up rather
             // than at the top of the file. The budget errors have no such
@@ -438,6 +453,10 @@ fn lint_source_as(
         });
     }
     let mut ctx = Ctx::new(&whole_file);
+    // A task reused through a YAML alias (`- *cleanup`) is the anchored
+    // task again, at the anchor's position: whatever is wrong with it is
+    // one finding there, as upstream reports it, not one per use.
+    let mut seen = std::collections::HashSet::new();
     for rule in rules {
         rule.check_file(&whole_file, &mut ctx);
         for doc in &documents {
@@ -474,6 +493,14 @@ fn lint_source_as(
             {
                 continue;
             }
+            if !seen.insert((
+                finding.id,
+                finding.span.start.line,
+                finding.span.start.col,
+                finding.message.clone(),
+            )) {
+                continue;
+            }
             let severity = if config.is_warning(finding.id, base_id, tags) {
                 Severity::Warning
             } else {
@@ -496,6 +523,19 @@ fn lint_source_as(
 mod tests {
     use super::*;
     use crate::rules::REGISTRY;
+
+    /// A task reused through an alias is reported once, at its anchor.
+    #[test]
+    fn an_aliased_task_is_reported_once() {
+        let config = Config::default();
+        let src = "---\n- name: P\n  hosts: all\n  tasks:\n    - &copy\n      name: Copy\n      ansible.builtin.copy:\n        content: x\n        dest: /tmp/x\n    - *copy\n    - *copy\n";
+        let out = lint_source("site.yml", src, &config, REGISTRY);
+        let risky = out
+            .iter()
+            .filter(|v| v.rule == "risky-file-permissions")
+            .count();
+        assert_eq!(risky, 1, "{out:?}");
+    }
 
     #[test]
     fn broken_yaml_yields_load_failure_not_panic() {

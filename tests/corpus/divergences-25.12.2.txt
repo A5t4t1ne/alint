@@ -39,3 +39,9 @@ ALINT playbooks/import_playbook_twice.yml syntax-check[specific]
 # load failure on the missing path, alint on the include that names it.
 UP no_such_include.yml load-failure[filenotfounderror]
 ALINT playbooks/include_missing_tasks.yml load-failure[filenotfounderror]
+
+# A `gather_subset` item that is no name: ansible-core 2.19 words the
+# error in a way upstream's pattern does not match, so it is an internal
+# error upstream. alint reports the syntax error it is.
+UP playbooks/keyword_gather_subset.yml internal-error
+ALINT playbooks/keyword_gather_subset.yml syntax-check[specific]

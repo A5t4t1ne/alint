@@ -8,12 +8,14 @@ collection/galaxy.yml:9: galaxy[version-incorrect]: collection version should be
 collection/meta/runtime.yml:1: meta-runtime[unsupported-version]: 'requires_ansible' key must refer to a currently supported version such as: >=2.14.0, >=2.15.0, >=2.16.0
 execution-environment.yml:1: schema[execution-environment]: $.version 3 is not one of [1]. See https://ansible-builder.readthedocs.io/en/latest/definition/
 group_vars/all.yml:4: var-naming[pattern]: Variables names should match ^*$ regex. (BadName) (vars: BadName)
+group_vars/known_hosts.yml:4: jinja[spacing]: Jinja2 spacing could be improved: {{ lookup('env','HOME') }}/.ssh/known_hosts -> {{ lookup('env', 'HOME') }}/.ssh/known_hosts (warning)
 group_vars/vault_tag.yml:6: var-naming[pattern]: Variables names should match ^*$ regex. (Bad_Name) (vars: Bad_Name)
 host_vars/web1.yml:1: schema[vars]: $ 'class' does not match any of the regexes: '^(?!(False|None|True|and|any_errors_fatal|as|assert|async|await|become|become_exe|become_flags|become_method|become_user|break|check_mode|class|collections|connection|continue|debugger|def|del|diff|elif|else|environment|except|fact_path|finally|for|force_handlers|from|gather_facts|gather_subset|gather_timeout|global|handlers|hosts|if|ignore_errors|ignore_unreachable|import|in|is|lambda|max_fail_percentage|module_defaults|name|no_log|nonlocal|not|or|order|pass|port|post_tasks|pre_tasks|raise|remote_user|return|roles|run_once|serial|strategy|tags|tasks|throttle|timeout|try|vars|vars_files|vars_prompt|while|with|yield)$)[\\w]*$'. See https://docs.ansible.com/ansible/latest/playbook_guide/playbooks_variables.html
 host_vars/web1.yml:3: var-naming[no-keyword]: Variables names must not be Python keywords. (class) (vars: class)
 includes/shared.yml:3: name[missing]: All tasks should be named.
 inventory/hosts.yml:1: schema[inventory]: $.all Additional properties are not allowed ('foo' was unexpected). See https://docs.ansible.com/ansible/latest/inventory_guide/intro_inventory.html
-no_such_include.yml:1: load-failure[filenotfounderror]: [Errno 2] No such file or directory: '/tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-owYc/no_such_include.yml'
+no_such_include.yml:1: load-failure[filenotfounderror]: [Errno 2] No such file or directory: '/tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-07kw/no_such_include.yml'
+playbooks/aliased_task.yml:7: risky-file-permissions: File permissions unset or incorrect.
 playbooks/args.yml:6: args[module]: Unsupported parameters for (basic.py) module: stat. Supported parameters include: _diff_peek, _original_basename, access_time, access_time_format, attributes, follow, force, group, mode, modification_time, modification_time_format, owner, path, recurse, selevel, serole, setype, seuser, src, state, unsafe_writes (attr, dest, name). (warning)
 playbooks/args.yml:10: args[module]: value of state must be one of: absent, directory, file, hard, link, touch, got: presnt (warning)
 playbooks/args.yml:10: risky-file-permissions: File permissions unset or incorrect.
@@ -30,6 +32,7 @@ playbooks/commands.yml:29: inline-env-var: Command module does not accept settin
 playbooks/commands.yml:32: command-instead-of-module: curl used in place of get_url or uri module
 playbooks/commands.yml:35: command-instead-of-module: git used in place of git module
 playbooks/commands.yml:41: no-free-form: Avoid using free-form when calling module actions. (ansible.builtin.copy)
+playbooks/empty_task.yml:1: schema[playbook]: $[0].tasks[1] None is not of type 'object'
 playbooks/exemptions.yml:9: command-instead-of-module: git used in place of git module
 playbooks/exemptions.yml:12: command-instead-of-module: systemctl used in place of systemd module
 playbooks/exemptions.yml:15: command-instead-of-module: systemctl used in place of systemd module

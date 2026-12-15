@@ -4,9 +4,11 @@ collection/galaxy.yml:9:10: galaxy[version-incorrect] The collection's version s
 collection/galaxy.yml:14:1: galaxy[tags] Collections should carry at least one categorizing tag: application, cloud, database, infrastructure, linux, monitoring, networking, security, storage, tools, windows
 collection/meta/runtime.yml:4:1: meta-runtime[unsupported-version] `requires_ansible` must refer to a currently supported version such as: >=2.14.0, >=2.15.0, >=2.16.0
 group_vars/all.yml:4:1: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `BadName`)
+group_vars/known_hosts.yml:4:5: jinja[spacing] Jinja2 spacing could be improved: {{ lookup('env','HOME') }}/.ssh/known_hosts -> {{ lookup('env', 'HOME') }}/.ssh/known_hosts
 group_vars/vault_tag.yml:6:1: var-naming[pattern] Variable names should match ^[a-z_][a-z0-9_]*$ (found `Bad_Name`)
 host_vars/web1.yml:3:1: var-naming[no-keyword] Variable names must not be Python keywords (found `class`)
 includes/shared.yml:3:3: name[missing] All tasks should be named
+playbooks/aliased_task.yml:9:7: risky-file-permissions File permissions unset or incorrect; set `mode` on `copy`
 playbooks/args.yml:9:9: args[unknown] `stat` is not a parameter of `file`
 playbooks/args.yml:11:7: risky-file-permissions File permissions unset or incorrect; set `mode` on `file`
 playbooks/args.yml:13:16: args[choice] `state` must be one of absent, directory, file, hard, link, touch (found `presnt`)

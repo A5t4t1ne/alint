@@ -1,0 +1,8 @@
+---
+# Tags are a list, or a comma-separated string.
+- name: Task tags
+  hosts: all
+  tasks:
+    - name: Ping
+      ansible.builtin.ping:
+      tags: 123

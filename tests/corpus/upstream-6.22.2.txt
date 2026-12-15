@@ -5,12 +5,24 @@ playbooks/conflicting_actions.yml:8:7: syntax-check[specific]: conflicting actio
 playbooks/import_missing_playbook.yml:1:1: syntax-check[missing-file]: Unable to retrieve file contents
 playbooks/import_missing_tasks.yml:1:1: syntax-check[missing-file]: Unable to retrieve file contents
 playbooks/import_playbook_keys.yml:3:3: syntax-check[specific]: 'hosts' is not a valid attribute for a PlaybookInclude
+playbooks/include_role_options.yml:6:7: syntax-check[specific]: Invalid options for ansible.builtin.include_role: frobnicate
+playbooks/keyword_gather_subset.yml:3:3: syntax-check[specific]: the field 'gather_subset' should be a list of (<class 'str'>,), but the item '1' is a <class 'int'>
+playbooks/keyword_roles.yml:3:3: syntax-check[specific]: A malformed role declaration was encountered.
+playbooks/keyword_tags.yml:1: internal-error: Unexpected error code 1 from execution of: ansible-playbook -i localhost, --syntax-check playbooks/keyword_tags.yml
+playbooks/keyword_validate_argspec.yml:4:3: syntax-check[specific]: 'validate_argspec' is not a valid attribute for a Play
+playbooks/keyword_vars_files.yml:1: internal-error: Unexpected error code 1 from execution of: ansible-playbook -i localhost, --syntax-check playbooks/keyword_vars_files.yml
+playbooks/keyword_vars_prompt.yml:6:5: syntax-check[specific]: Invalid vars_prompt data structure, missing 'name' key
 playbooks/malformed_block.yml:1:1: syntax-check[malformed]: A malformed block was encountered while loading a block
 playbooks/malformed_tasks.yml:7:3: syntax-check[specific]: A malformed block was encountered while loading tasks: {'name': 'Not a list', 'ansible.builtin.debug': {'msg': 'hi'}} should be a list or None but is <class 'ansible.parsing.yaml.objects.AnsibleMapping'>
-playbooks/missing_role.yml:8:7: syntax-check[specific]: the role 'not_installed_role' was not found in /tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-tnCM/playbooks/roles:/home/dave/.cache/ansible-compat/edc1d8/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-tnCM/roles:/home/dave/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-tnCM/playbooks
+playbooks/missing_role.yml:8:7: syntax-check[specific]: the role 'not_installed_role' was not found in /tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-wsKY/playbooks/roles:/home/dave/.cache/ansible-compat/280867/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-wsKY/roles:/home/dave/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-6.22.2-wsKY/playbooks
 playbooks/noqa.yml:13: warning[outdated-tag]: Replaced outdated tag '301' with 'no-changed-when', replace it to avoid future errors (warning)
 playbooks/schema_extra_key.yml:3:3: syntax-check[specific]: 'not_a_keyword' is not a valid attribute for a Play
+playbooks/user_remote_user.yml:3:3: syntax-check[specific]: both 'user' and 'remote_user' are set for this play. The use of 'user' is deprecated, and should be removed
 playbooks/var_naming.yml:6:5: syntax-check[specific]: Invalid variable name in vars specified for Play: 'accent_é' is not a valid variable name
 roles/bad_deps/meta/main.yml:13:5: syntax-check[specific]: role definitions must contain a role name
 roles/static_import/tasks/setup.yml:3:3: syntax-check[specific]: 'delegate_to' is not a valid attribute for a IncludeRole
 yaml/broken.yml:1: load-failure[runtimeerror]: Failed to load YAML file: yaml/broken.yml
+yaml/duplicate_anchor.yml:1: load-failure[composererror]: found duplicate anchor; first occurrence
+  in "<unicode string>", line 4, column 8
+second occurrence
+  in "<unicode string>", line 5, column 9

@@ -3,5 +3,5 @@
 pub mod loader;
 pub mod node;
 
-pub use loader::{parse_str, LoadError, LoadResult, LoadWarning, OctalKind};
+pub use loader::{duplicate_anchor, parse_str, LoadError, LoadResult, LoadWarning, OctalKind};
 pub use node::{Node, Pos, Span, Value};

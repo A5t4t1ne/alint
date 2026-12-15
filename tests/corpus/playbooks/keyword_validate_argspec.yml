@@ -1,0 +1,7 @@
+---
+# `validate_argspec` is a switch or an argument spec's name (and before
+# ansible-core 2.20, no play keyword at all).
+- name: Validate argspec
+  hosts: all
+  validate_argspec: 42
+  tasks: []
