@@ -58,7 +58,10 @@ impl Rule for YamlRule {
                 None => true,
             };
             if allowed {
-                ctx.report(warning.rule, warning.span, warning.message.clone());
+                let fix = (warning.rule == "yaml[truthy]")
+                    .then(|| truthy_fix(file, warning.span.start))
+                    .flatten();
+                ctx.report_fix(warning.rule, warning.span, warning.message.clone(), fix);
             }
         }
 
@@ -484,10 +487,20 @@ fn check_comment(found: &CommentScan, line: &str, line_no: u32, options: Comment
         (options.min_spaces_from_content, found.spaces_from_content)
     {
         if actual < minimum {
-            ctx.report(
+            // Spaces outside any scalar: what the file means is untouched.
+            let missing = " ".repeat(minimum - actual);
+            ctx.report_fix(
                 "yaml[comments]",
                 line_span(line_no, found.column),
                 format!("Too few spaces before comment: expected {minimum}"),
+                Some(Fix::insert(
+                    "Add spaces before the comment",
+                    Pos {
+                        line: line_no,
+                        col: found.column,
+                    },
+                    missing,
+                )),
             );
         }
     }
@@ -507,12 +520,78 @@ fn check_comment(found: &CommentScan, line: &str, line_no: u32, options: Comment
     }
     if !first.is_whitespace() {
         let hashes = (line.len() - found.offset - after_hashes.len()) as u32;
-        ctx.report(
+        let at = Pos {
+            line: line_no,
+            col: found.column + hashes,
+        };
+        ctx.report_fix(
             "yaml[comments]",
-            line_span(line_no, found.column + hashes),
+            line_span(line_no, at.col),
             "Missing starting space in comment",
+            (!space_would_activate(after_hashes))
+                .then(|| Fix::insert("Add a space after `#`", at, " ")),
         );
     }
+}
+
+/// Whether a space after the `#` would turn the comment into a directive
+/// that is not one now: `# yamllint disable` is read by yamllint where
+/// `#yamllint disable` is not, and a vim modeline (`# vim: set ts=2`)
+/// needs blank space before `vim:` unless it starts the line. The space
+/// would then change what gets checked or how the file is edited, so
+/// those comments are reported without a fix. (`#noqa` is a directive
+/// already, with or without the space.)
+fn space_would_activate(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("yamllint")
+        || ["vi:", "vim:", "vim<", "vim=", "vim>", "ex:"]
+            .iter()
+            .any(|marker| lower.starts_with(marker))
+}
+
+/// The repair for a truthy spelling starting at `at`: `true` or `false`
+/// written the canonical way.
+///
+/// `True`/`FALSE` are booleans to every YAML parser, so lowercasing them
+/// changes nothing anywhere. `yes`/`no`/`on`/`off` are booleans only
+/// under YAML 1.1, which Ansible loads with; a YAML 1.2 reader takes
+/// `yes` for a string, and would see `true` as a different value. So
+/// those are rewritten only in files Ansible reads, not in the other
+/// YAML a project carries (a Kubernetes manifest, a CI config).
+fn truthy_fix(file: &LintFile, at: Pos) -> Option<Fix> {
+    const SPELLINGS: &[(&str, &str, bool)] = &[
+        ("True", "true", true),
+        ("TRUE", "true", true),
+        ("False", "false", true),
+        ("FALSE", "false", true),
+        ("yes", "true", false),
+        ("Yes", "true", false),
+        ("YES", "true", false),
+        ("on", "true", false),
+        ("On", "true", false),
+        ("ON", "true", false),
+        ("no", "false", false),
+        ("No", "false", false),
+        ("NO", "false", false),
+        ("off", "false", false),
+        ("Off", "false", false),
+        ("OFF", "false", false),
+    ];
+    let line = file.content.lines().nth(at.line.checked_sub(1)? as usize)?;
+    let rest: String = line.chars().skip(at.col as usize).collect();
+    let (found, canonical, everywhere) = SPELLINGS.iter().find(|(spelling, _, _)| {
+        rest.strip_prefix(spelling)
+            .is_some_and(|after| !after.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+    })?;
+    if !everywhere && file.kind == crate::ansible::FileKind::Unknown {
+        return None;
+    }
+    Some(Fix::replace_token(
+        format!("Use `{canonical}`"),
+        at,
+        found,
+        *canonical,
+    ))
 }
 
 /// Whether a quote at this position would start a quoted scalar rather

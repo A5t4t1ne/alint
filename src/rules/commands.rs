@@ -283,13 +283,94 @@ impl Rule for CommandInsteadOfShellRule {
             return;
         };
         if !needs_shell(&text, ctx.file.upstream) {
-            ctx.report(
+            ctx.report_fix(
                 "command-instead-of-shell",
                 action.key_span,
                 "Use shell only when shell functionality is required",
+                shell_to_command_fix(task, action),
             );
         }
     }
+}
+
+/// The arguments `shell` and `command` share. Anything else passed to
+/// `shell` would be an unsupported parameter once it is `command`.
+const SHARED_ARGS: &[&str] = &[
+    "chdir",
+    "cmd",
+    "creates",
+    "removes",
+    "stdin",
+    "stdin_add_newline",
+    "strip_empty_lines",
+];
+
+/// What sh runs itself rather than as a program: reserved words and
+/// builtins, which `command` cannot run at all (`cd /tmp` is "No such
+/// file"), and the builtins whose program of the same name behaves
+/// differently (`pwd` follows symlinks the builtin does not, `kill`
+/// takes no `%1` job). `echo` is handled apart: see `runs_the_same`.
+const SHELL_BUILTINS: &[&str] = &[
+    ".", ":", "alias", "bg", "break", "case", "cd", "command", "continue", "do", "done", "elif",
+    "else", "esac", "eval", "exec", "exit", "export", "fc", "fg", "fi", "for", "function",
+    "getopts", "hash", "if", "jobs", "kill", "let", "local", "pwd", "read", "readonly", "return",
+    "select", "set", "shift", "source", "then", "time", "times", "trap", "type", "typeset",
+    "ulimit", "umask", "unalias", "unset", "until", "wait", "while",
+];
+
+/// Whether `command` runs this command line the way sh does.
+///
+/// The rule's character set is upstream's, and it lets through commands
+/// a shell treats differently from `command`'s plain word split: `~`
+/// expansion, a `#` comment, a backslash escape, a subshell's
+/// parentheses, a `VAR=value` prefix, a builtin like `cd` or `export`,
+/// and a template, whose value could hold any of them. dash's `echo`
+/// prints `-e` where `/bin/echo` takes it for an option, so an `echo`
+/// with options is left alone as well.
+fn runs_the_same(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    !text.contains(['~', '#', '\\', '(', ')', '{', '}', '!', '$', '`'])
+        && leading_env_assignment(text).is_none()
+        && !SHELL_BUILTINS.contains(&first)
+        && !(first == "echo" && words.any(|word| word.starts_with('-')))
+}
+
+/// Rename `shell` to `command`, where that runs the very same thing
+/// ([`runs_the_same`]). Other findings are still reported, but with no
+/// fix; so is the `action:` form, where the module name is inside a
+/// value, and a task passing a parameter `command` does not take.
+fn shell_to_command_fix(task: &Task, action: &Action) -> Option<crate::fix::Fix> {
+    if task.get("action").is_some() || task.get("local_action").is_some() || task.has_runtime_args()
+    {
+        return None;
+    }
+    let target = format!("{}command", action.module.strip_suffix("shell")?);
+    if action
+        .params()
+        .and_then(Node::as_map)
+        .is_some_and(|params| {
+            params
+                .iter()
+                .any(|(key, _)| !key.as_str().is_some_and(|key| SHARED_ARGS.contains(&key)))
+        })
+    {
+        return None;
+    }
+    let text = match action.arg("cmd") {
+        Some(cmd) => cmd.as_str()?,
+        None => action.raw_params()?,
+    };
+    runs_the_same(text).then(|| {
+        crate::fix::Fix::replace_token(
+            format!("Use `{target}`"),
+            action.key_span.start,
+            action.module,
+            target.clone(),
+        )
+    })
 }
 
 // ---------------------------------------------------------------------------

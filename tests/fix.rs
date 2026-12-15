@@ -15,8 +15,22 @@ use alint::yaml::parse_str;
 const PATH: &str = "roles/web/tasks/main.yml";
 
 fn fix(src: &str) -> Option<String> {
+    fix_at(PATH, src)
+}
+
+fn fix_at(path: &str, src: &str) -> Option<String> {
     let config = Config::default();
-    fix_source(PATH, src, &config, REGISTRY).map(|fixed| fixed.content)
+    fix_source(path, src, &config, REGISTRY).map(|fixed| fixed.content)
+}
+
+/// Fixing `src` leaves exactly `expected`, and nothing at all when they
+/// are the same.
+fn assert_fixed(path: &str, src: &str, expected: &str) {
+    assert_eq!(
+        fix_at(path, src).as_deref().unwrap_or(src),
+        expected,
+        "fixing:\n{src}"
+    );
 }
 
 fn rules_hit(src: &str) -> Vec<String> {
@@ -49,6 +63,12 @@ const DIRTY: &[&str] = &[
     "---\n- name: Blank tail\n  ansible.builtin.ping:\n\n\n",
     "\n\n---\n- name: Blank head\n  ansible.builtin.ping:\n",
     "\n\n\n",
+    // Comments, truthy spellings, lowercase names and needless shells,
+    // with the cases each must leave alone.
+    "---\n- name: install  #why\n  ansible.builtin.ping:\n#yamllint disable-line\n",
+    "---\n- name: T\n  ansible.builtin.apt:\n    update_cache: yes\n  become: True\n",
+    "---\n- name: 'it''s'\n  ansible.builtin.ping:\n- name: \"\\u0061b\"\n  ansible.builtin.ping:\n",
+    "---\n- name: T\n  shell: uptime\n  changed_when: false\n- name: U\n  shell: cd ~\n  changed_when: false\n",
     // Not valid YAML: must be left completely alone.
     "---\n- name: Broken\n  foo: [unclosed\n",
     "",
@@ -311,4 +331,144 @@ fn active_rule_selection_is_respected_when_fixing() {
     let rules = active_rules(config.profile, false, |_, _| false);
     let src = "- name: Install   \n  apt:\n    name: nginx";
     assert!(fix_source(PATH, src, &config, &rules).is_none());
+}
+
+#[test]
+fn comments_get_their_spaces() {
+    assert_fixed(
+        PATH,
+        "---\n- name: T  #why\n  ansible.builtin.ping:\n#note\n",
+        "---\n- name: T  # why\n  ansible.builtin.ping:\n# note\n",
+    );
+    // ansible-lint wants one space before an inline comment; a `.yamllint`
+    // can ask for more.
+    let mut config = Config::default();
+    config.yamllint.comments = Some(alint::config::Comments {
+        min_spaces_from_content: Some(2),
+        ..alint::config::Comments::default()
+    });
+    let fixed = fix_source(
+        PATH,
+        "---\n- name: T # why\n  ansible.builtin.ping:\n",
+        &config,
+        REGISTRY,
+    )
+    .unwrap();
+    assert_eq!(
+        fixed.content,
+        "---\n- name: T  # why\n  ansible.builtin.ping:\n"
+    );
+}
+
+#[test]
+fn a_space_that_would_make_a_directive_is_not_added() {
+    // `# yamllint disable` is a directive and `#yamllint disable` is
+    // not; `# vim: set ts=2` is a modeline and `#vim: set ts=2` is not.
+    for comment in [
+        "#yamllint disable-line rule:truthy",
+        "#vim: set ts=2",
+        "#vi: set",
+    ] {
+        let src = format!("---\n- name: T\n  ansible.builtin.ping:\n{comment}\n");
+        assert_fixed(PATH, &src, &src);
+    }
+}
+
+#[test]
+fn truthy_spellings_become_true_and_false() {
+    assert_fixed(
+        PATH,
+        "---\n- name: T\n  ansible.builtin.apt:\n    update_cache: yes\n    install_recommends: Off\n  become: True\n",
+        "---\n- name: T\n  ansible.builtin.apt:\n    update_cache: true\n    install_recommends: false\n  become: true\n",
+    );
+    // An anchor before the value, and a quoted `yes`, which is a string.
+    assert_fixed(
+        "group_vars/all.yml",
+        "---\na: &x yes\nb: 'yes'\n",
+        "---\na: &x true\nb: 'yes'\n",
+    );
+}
+
+#[test]
+fn yes_and_no_stay_where_yaml_1_2_may_read_the_file() {
+    // Outside Ansible's files `yes` may be a string to whoever reads it;
+    // `True` is a boolean to every YAML parser.
+    assert_fixed(
+        "k8s/deploy.yml",
+        "---\nenabled: yes\nstrict: True\nlax: OFF\n",
+        "---\nenabled: yes\nstrict: true\nlax: OFF\n",
+    );
+}
+
+#[test]
+fn task_and_play_names_are_capitalized() {
+    assert_fixed(
+        PATH,
+        "---\n- name: install nginx\n  ansible.builtin.ping:\n- name: \"quoted\"\n  ansible.builtin.ping:\n- name: 'single'\n  ansible.builtin.ping:\n- name: élan\n  ansible.builtin.ping:\n- name: >-\n    folded\n    text\n  ansible.builtin.ping:\n",
+        "---\n- name: Install nginx\n  ansible.builtin.ping:\n- name: \"Quoted\"\n  ansible.builtin.ping:\n- name: 'Single'\n  ansible.builtin.ping:\n- name: Élan\n  ansible.builtin.ping:\n- name: >-\n    Folded\n    text\n  ansible.builtin.ping:\n",
+    );
+    assert_fixed(
+        "site.yml",
+        "---\n- name: deploy\n  hosts: all\n  tasks:\n    - name: ping it\n      ansible.builtin.ping:\n",
+        "---\n- name: Deploy\n  hosts: all\n  tasks:\n    - name: Ping it\n      ansible.builtin.ping:\n",
+    );
+}
+
+#[test]
+fn a_name_prefix_is_kept_and_the_word_after_it_capitalized() {
+    assert_fixed(
+        "roles/web/tasks/install.yml",
+        "---\n- name: install | get nginx\n  ansible.builtin.ping:\n",
+        "---\n- name: install | Get nginx\n  ansible.builtin.ping:\n",
+    );
+}
+
+#[test]
+fn names_that_cannot_be_capitalized_safely_are_left_alone() {
+    // A handler is notified by name, maybe from another file.
+    let handlers = "---\n- name: restart nginx\n  ansible.builtin.ping:\n";
+    assert_fixed("roles/web/handlers/main.yml", handlers, handlers);
+    let play = "---\n- name: Deploy\n  hosts: all\n  handlers:\n    - name: restart nginx\n      ansible.builtin.ping:\n";
+    assert_fixed("site.yml", play, play);
+    // The letter is behind an escape, or has no single-character
+    // capital (`ß` is `SS`).
+    for name in ["\"\\u0061bc\"", "ßtraße"] {
+        let src = format!("---\n- name: {name}\n  ansible.builtin.ping:\n");
+        assert_fixed(PATH, &src, &src);
+    }
+}
+
+#[test]
+fn shell_becomes_command_when_no_shell_is_needed() {
+    assert_fixed(
+        PATH,
+        "---\n- name: A\n  ansible.builtin.shell: systemctl --version\n  changed_when: false\n- name: B\n  ansible.builtin.shell:\n    cmd: uptime\n    chdir: /tmp\n  changed_when: false\n- name: C\n  ansible.legacy.shell: id -u\n  changed_when: false\n",
+        "---\n- name: A\n  ansible.builtin.command: systemctl --version\n  changed_when: false\n- name: B\n  ansible.builtin.command:\n    cmd: uptime\n    chdir: /tmp\n  changed_when: false\n- name: C\n  ansible.legacy.command: id -u\n  changed_when: false\n",
+    );
+}
+
+#[test]
+fn shell_stays_where_command_would_run_something_else() {
+    for command in [
+        "ls ~/x",          // tilde expansion
+        "cd /tmp",         // a builtin
+        "export A=1",      // a builtin
+        "FOO=1 env",       // an environment prefix
+        "echo {{ x }}",    // a template could hold anything
+        "echo \"a\\\\b\"", // a backslash escape
+        "(id)",            // a subshell
+        "'echo' '#x'",     // a comment to sh, not to command
+        "echo -e hi",      // dash prints the `-e`
+        "pwd",             // the builtin does not resolve symlinks
+    ] {
+        let src =
+            format!("---\n- name: T\n  ansible.builtin.shell: {command}\n  changed_when: false\n");
+        assert_fixed(PATH, &src, &src);
+    }
+    // A parameter `command` has not.
+    let src = "---\n- name: T\n  ansible.builtin.shell:\n    cmd: id\n    executable: /bin/bash\n  changed_when: false\n";
+    assert_fixed(PATH, src, src);
+    // The `action:` form keeps the module name inside a value.
+    let src = "---\n- name: T\n  action: ansible.builtin.shell id\n  changed_when: false\n";
+    assert_fixed(PATH, src, src);
 }
