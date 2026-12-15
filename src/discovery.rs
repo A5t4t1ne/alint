@@ -392,6 +392,18 @@ fn has_yaml_extension(path: &Path) -> bool {
         .file_name()
         .is_some_and(|name| name == ".yamllint" || name == ".ansible-lint")
         || is_plugin_source(path)
+        || is_sanity_ignore(path)
+}
+
+/// A collection's `tests/sanity/ignore-*.txt`, which ansible-lint's
+/// `sanity` rule reads (`**/tests/sanity/ignore-*.txt`).
+pub(crate) fn is_sanity_ignore(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let mut dirs = path.parent().into_iter().flat_map(|d| d.iter().rev());
+    name.starts_with("ignore-")
+        && name.ends_with(".txt")
+        && dirs.next().is_some_and(|d| d == "sanity")
+        && dirs.next().is_some_and(|d| d == "tests")
 }
 
 /// A plugin's Python source, whose `EXAMPLES` ansible-lint lints as YAML

@@ -45,3 +45,7 @@ ALINT playbooks/include_missing_tasks.yml load-failure[filenotfounderror]
 # error upstream. alint reports the syntax error it is.
 UP playbooks/keyword_gather_subset.yml internal-error
 ALINT playbooks/keyword_gather_subset.yml syntax-check[specific]
+
+# A playbook that fails its syntax check gets no other rule upstream;
+# alint still reports the prompt in it.
+ALINT playbooks/keyword_vars_prompt.yml no-prompting

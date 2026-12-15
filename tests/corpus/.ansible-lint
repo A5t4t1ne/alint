@@ -2,3 +2,12 @@
 # The corpus's own config: one excluded directory, everything else default.
 exclude_paths:
   - excluded/
+# Opt-in rules the corpus has cases for, and loop-var-prefix's setting.
+enable_list:
+  - no-same-owner
+  - no-prompting
+  - no-log-password
+  - galaxy-version-incorrect
+  - jinja-template-extension
+  - role-argument-spec
+loop_var_prefix: "^(__|{role}_)"

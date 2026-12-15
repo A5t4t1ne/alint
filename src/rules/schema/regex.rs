@@ -94,6 +94,12 @@ impl Regex {
         Ok(Regex { root, anchored })
     }
 
+    /// `re.match(pattern, text) is not None`: a match at the start.
+    pub fn matches_start(&self, text: &str) -> bool {
+        let chars: Vec<char> = text.chars().collect();
+        matches(&self.root, &chars, 0, &mut |_| true)
+    }
+
     /// `re.search(pattern, text) is not None`.
     pub fn search(&self, text: &str) -> bool {
         let chars: Vec<char> = text.chars().collect();

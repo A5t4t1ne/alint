@@ -1,0 +1,18 @@
+---
+# loop-var-prefix: a role's loops name their variable with its prefix.
+- name: Implicit item
+  ansible.builtin.debug:
+    msg: "{{ item }}"
+  loop: [1]
+- name: Wrong prefix
+  ansible.builtin.debug:
+    msg: "{{ thing }}"
+  loop: [1]
+  loop_control:
+    loop_var: thing
+- name: Right prefix
+  ansible.builtin.debug:
+    msg: "{{ meta_defaults_thing }}"
+  loop: [1]
+  loop_control:
+    loop_var: meta_defaults_thing

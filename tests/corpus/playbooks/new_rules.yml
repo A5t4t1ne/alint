@@ -1,0 +1,31 @@
+---
+# Rules alint took over from ansible-lint, one task each.
+- name: New rules
+  hosts: all
+  tasks:
+    - name: A tab
+      ansible.builtin.debug:
+        msg: "a	b"
+    - name: Content that is no string
+      ansible.builtin.copy:
+        content:
+          key: value
+        dest: /tmp/x.json
+        mode: "0644"
+    - name: Wait for a key
+      ansible.builtin.pause:
+    - name: A template without .j2
+      ansible.builtin.template:
+        src: nginx.conf
+        dest: /etc/nginx/nginx.conf
+        mode: "0644"
+    - name: Unpack keeping owners
+      ansible.builtin.unarchive:
+        src: files/a.tar.gz
+        dest: /tmp
+    - name: Passwords in a loop
+      ansible.builtin.user:
+        name: "{{ item }}"
+        password: "{{ secret }}"
+      loop:
+        - one

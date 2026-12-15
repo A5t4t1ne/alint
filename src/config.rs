@@ -65,7 +65,7 @@ pub const DEFAULT_WARN_LIST: &[&str] = &["experimental", "jinja[spacing]", "fqcn
 /// Settings of individual rules, under the keys ansible-lint reads them
 /// from. Every field is optional so the default is a constant the tests
 /// and the editor can point at.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone)]
 pub struct RuleOptions {
     /// `task_name_prefix`, the template `name[prefix]` builds the prefix
     /// of a tasks file's task names from; `None` is upstream's default,
@@ -82,6 +82,19 @@ pub struct RuleOptions {
     /// `mock_roles`: roles upstream pretends are installed, which
     /// `role-not-found` does not report either.
     pub mock_roles: Vec<String>,
+    /// `loop_var_prefix`, the regex (`{role}` standing for the role's
+    /// name) a role's `loop_var` must match; `loop-var-prefix` checks
+    /// nothing without it, as upstream.
+    pub loop_var_prefix: Option<String>,
+    /// `max_tasks` and `max_block_depth`, `complexity`'s limits.
+    pub max_tasks: usize,
+    pub max_block_depth: usize,
+}
+
+impl Default for RuleOptions {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
 }
 
 impl RuleOptions {
@@ -90,6 +103,9 @@ impl RuleOptions {
         name_prefix_enabled: false,
         mock_modules: Vec::new(),
         mock_roles: Vec::new(),
+        loop_var_prefix: None,
+        max_tasks: 100,
+        max_block_depth: 20,
     };
 
     pub fn task_name_prefix(&self) -> &str {
@@ -533,6 +549,18 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
         .get("task_name_prefix")
         .and_then(Node::as_str)
         .map(str::to_string);
+    config.rule_options.loop_var_prefix = root
+        .get("loop_var_prefix")
+        .and_then(Node::as_str)
+        .map(str::to_string);
+    let limit = |key: &str, default: usize| {
+        root.get(key)
+            .and_then(Node::as_int)
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(default)
+    };
+    config.rule_options.max_tasks = limit("max_tasks", 100);
+    config.rule_options.max_block_depth = limit("max_block_depth", 20);
     // alint's own key: ansible-lint ignores unknown keys, so a shared
     // config file stays valid for both tools.
     config.extra_checks = root
