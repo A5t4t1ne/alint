@@ -1,0 +1,13 @@
+---
+# A task reused through a YAML alias is the same task: one finding, at the
+# anchor.
+- name: Aliased task
+  hosts: all
+  tasks:
+    - &write
+      name: Write a file
+      ansible.builtin.copy:
+        content: x
+        dest: /tmp/x
+    - *write
+    - *write

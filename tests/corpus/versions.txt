@@ -87,6 +87,20 @@
 24.12.2 - playbooks/import_playbook_twice.yml internal-error
 24.12.2 + no_such_tasks.yml load-failure[filenotfounderror]
 
+# Errors ansible-core words differently from release to release, and
+# upstream's pattern recognises in some only: a `gather_subset` item that
+# is no name only before 2.19, `tags: 123` and a bad `vars_files` entry
+# only from 2.19 on (before, upstream also validated the playbook, having
+# seen no syntax error).
+24.12.2 + playbooks/keyword_gather_subset.yml syntax-check[specific]
+24.12.2 - playbooks/keyword_gather_subset.yml internal-error
+24.12.2 + playbooks/keyword_tags.yml internal-error
+24.12.2 + playbooks/keyword_tags.yml schema[playbook]
+24.12.2 - playbooks/keyword_tags.yml syntax-check[specific]
+24.12.2 + playbooks/keyword_vars_files.yml internal-error
+24.12.2 + playbooks/keyword_vars_files.yml schema[playbook]
+24.12.2 - playbooks/keyword_vars_files.yml syntax-check[specific]
+
 # ec12a6d4: a YAML syntax error was load-failure[runtimeerror].
 24.12.2 + yaml/broken.yml load-failure[runtimeerror]
 24.12.2 - yaml/broken.yml load-failure[yaml]

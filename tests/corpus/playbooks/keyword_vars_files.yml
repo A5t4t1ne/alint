@@ -1,0 +1,7 @@
+---
+# A `vars_files` entry is a file name, or a list of them.
+- name: Vars files
+  hosts: all
+  vars_files:
+    - 0
+  tasks: []

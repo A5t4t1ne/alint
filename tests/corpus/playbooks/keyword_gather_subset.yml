@@ -1,0 +1,7 @@
+---
+# `gather_subset` lists names.
+- name: Gather subset
+  hosts: all
+  gather_subset:
+    - 1
+  tasks: []

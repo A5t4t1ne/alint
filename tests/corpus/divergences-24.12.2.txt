@@ -30,3 +30,14 @@ UP no_such_include.yml load-failure[filenotfounderror]
 UP no_such_tasks.yml load-failure[filenotfounderror]
 ALINT playbooks/include_missing_tasks.yml load-failure[filenotfounderror]
 ALINT playbooks/import_missing_tasks.yml load-failure[filenotfounderror]
+
+# `tags: 123` and a `vars_files` entry that is no name: ansible-core 2.18
+# reports these without the position upstream's pattern looks for, so
+# upstream calls them internal errors, and as it saw no syntax error it
+# validates the playbook too. alint reports the syntax errors they are.
+UP playbooks/keyword_tags.yml internal-error
+UP playbooks/keyword_tags.yml schema[playbook]
+UP playbooks/keyword_vars_files.yml internal-error
+UP playbooks/keyword_vars_files.yml schema[playbook]
+ALINT playbooks/keyword_tags.yml syntax-check[specific]
+ALINT playbooks/keyword_vars_files.yml syntax-check[specific]

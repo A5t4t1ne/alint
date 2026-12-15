@@ -1574,7 +1574,7 @@ fn load_fragment(locations: &Locations, name: &str) -> Option<Vec<(String, DocOp
         }
     };
     let source = std::fs::read_to_string(file).ok()?;
-    let text = python_string(&source, &variable, true)?;
+    let text = fragment_text(&source, &variable)?;
     let parsed = parse_str(&text).ok()?;
     let doc = parsed.docs.into_iter().next()?;
     Some(doc_options(&doc))
@@ -1663,12 +1663,13 @@ fn python_string(source: &str, name: &str, indented: bool) -> Option<String> {
 fn parse_python_literal(text: &str) -> Option<String> {
     let prefix_len = text
         .chars()
-        .take_while(|c| matches!(c, 'r' | 'R' | 'u' | 'U'))
+        .take_while(|c| matches!(c, 'r' | 'R' | 'u' | 'U' | 'f' | 'F'))
         .count();
     if prefix_len > 2 {
         return None;
     }
     let raw = text[..prefix_len].contains(['r', 'R']);
+    let formatted = text[..prefix_len].contains(['f', 'F']);
     let body = &text[prefix_len..];
     let quote = body.chars().next().filter(|c| *c == '\'' || *c == '"')?;
     let triple: String = std::iter::repeat(quote).take(3).collect();
@@ -1701,10 +1702,58 @@ fn parse_python_literal(text: &str) -> Option<String> {
         i += 1;
     };
     let content = &inner[..end];
-    Some(if raw {
+    let text = if raw {
         content.to_string()
     } else {
         unescape(content)
+    };
+    Some(if formatted { unformat(&text) } else { text })
+}
+
+/// An f-string's text without running it: `{{` and `}}` are braces, and
+/// each `{expression}` becomes a placeholder. A doc fragment built this
+/// way (amazon.aws's `boto3`) puts version numbers there, which say
+/// nothing about the options.
+fn unformat(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+                out.push('{');
+            }
+            '}' if chars.peek() == Some(&'}') => {
+                chars.next();
+                out.push('}');
+            }
+            '{' => {
+                for inner in chars.by_ref() {
+                    if inner == '}' {
+                        break;
+                    }
+                }
+                out.push_str("FORMATTED");
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The string a doc fragment's `variable` holds: a class attribute
+/// (`DOCUMENTATION = r"""..."""`), or one `__init__` sets from a local
+/// (`self.DOCUMENTATION = requirements`, `requirements = f"""..."""`).
+fn fragment_text(source: &str, variable: &str) -> Option<String> {
+    python_string(source, variable, true).or_else(|| {
+        let assigned = format!("self.{variable}");
+        let local = source.lines().find_map(|line| {
+            let rest = line.trim_start().strip_prefix(&assigned)?;
+            let value = rest.trim_start().strip_prefix('=')?.trim();
+            (!value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+                .then_some(value)
+        })?;
+        python_string(source, local, true)
     })
 }
 
@@ -1748,6 +1797,19 @@ fn unescape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// amazon.aws's `boto3` fragment builds its documentation in
+    /// `__init__`, from an f-string.
+    #[test]
+    fn a_fragment_built_in_init_from_an_f_string_is_read() {
+        let source = "class ModuleDocFragment:\n    def __init__(self):\n        requirements = f\"\"\"\noptions: {{}}\nrequirements:\n  - boto3 >= {botocore_utils.MINIMUM_BOTO3_VERSION}\n\"\"\"\n\n        self.DOCUMENTATION = requirements\n        self.MODULES = requirements\n";
+        for variable in ["DOCUMENTATION", "MODULES"] {
+            let text = fragment_text(source, variable).unwrap();
+            assert!(text.contains("options: {}"), "{text}");
+            assert!(text.contains("boto3 >= FORMATTED"), "{text}");
+        }
+        assert!(fragment_text(source, "PLUGINS").is_none());
+    }
 
     #[test]
     fn builtin_tasks_are_read_from_the_parser_source() {

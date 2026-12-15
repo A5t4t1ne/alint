@@ -1,0 +1,5 @@
+---
+# One document naming an anchor twice: PyYAML, which Ansible reads YAML
+# with, refuses it.
+first: &value 1
+second: &value 2

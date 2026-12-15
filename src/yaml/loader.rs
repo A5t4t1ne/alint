@@ -106,6 +106,29 @@ impl LoadError {
     }
 }
 
+/// The first anchor a document names twice (`&env` … `&env`), with where
+/// it is named again. YAML 1.2 lets a later anchor replace an earlier
+/// one, and so does alint's parser, but PyYAML, which Ansible and
+/// ansible-lint load YAML with, refuses the file ("found duplicate
+/// anchor"). Anchors start afresh in each document, as PyYAML has it.
+pub fn duplicate_anchor(source: &str) -> Option<(String, Pos)> {
+    use yaml_rust2::scanner::{Scanner, TokenType};
+    if !source.contains('&') {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for token in Scanner::new(source.chars()) {
+        match token.1 {
+            TokenType::DocumentStart | TokenType::DocumentEnd => seen.clear(),
+            TokenType::Anchor(name) if !seen.insert(name.clone()) => {
+                return Some((name, pos_of(token.0)));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 pub fn parse_str(source: &str) -> Result<LoadResult, LoadError> {
     parse_str_with_budget(source, MAX_NODES)
 }

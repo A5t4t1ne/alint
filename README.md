@@ -635,11 +635,12 @@ LSP settings, so there is nothing to configure client-side; saving
 | `meta-no-tags` | a role's `galaxy_info.galaxy_tags` (and `categories`, reported in itself) must be a list of lowercase alphanumeric strings |
 | `meta-runtime` | `unsupported-version`, `invalid-version` — `requires_ansible` in `meta/runtime.yml` |
 | `only-builtins` | **opt-in**, as upstream (`enable_list` only, not `--extra`) — restrict actions to `ansible.builtin`/`ansible.legacy` |
-| `syntax-check` | `specific`, `malformed`, `unknown-module`, `no-file`, `missing-file`, `empty-playbook` — the errors Ansible raises loading a playbook (or a role's `tasks`/`handlers`/`meta` main file, or a tasks file either of them pulls in with `import_tasks`; under `--extra`, any tasks file) that can be decided without running it: a playbook that is not a list of plays, keys no play/block/role metadata/playbook import has, role entries and dependencies that name no role, invalid variable names, task lists and tasks files that are not lists of tasks, removed plugins (with the routing table's own message), actions nothing Ansible would load provides, conflicting actions (two keys that are no keyword, whatever they name), bad `include_tasks`/`import_tasks` options, an `import_playbook`/`import_tasks` of a file that is not there. Only the first error per file, as Ansible stops there. Roles that are not installed are `role-not-found`'s, under `--extra` |
+| `syntax-check` | `specific`, `malformed`, `unknown-module`, `no-file`, `missing-file`, `empty-playbook` — the errors Ansible raises loading a playbook (or a role's `tasks`/`handlers`/`meta` main file, or a tasks file either of them pulls in with `import_tasks`; under `--extra`, any tasks file) that can be decided without running it: a playbook that is not a list of plays, keys no play/block/role metadata/playbook import has, role entries and dependencies that name no role, invalid variable names, task lists and tasks files that are not lists of tasks (a `-` alone is skipped, as Ansible skips it, except inside a block), play keywords of the wrong shape (`tags`, `roles`, `vars_files`, `vars_prompt`, `gather_subset`, `validate_argspec`), `user` beside `remote_user`, handlers' own rules (an include may `listen`; no role, and no block in a block), removed plugins (with the routing table's own message), actions nothing Ansible would load provides, conflicting actions (two keys that are no keyword, whatever they name), bad `include_tasks`/`import_tasks`/`include_role`/`import_role` options, an `import_playbook`/`import_tasks` of a file that is not there. Only the first error per file, as Ansible stops there. Roles that are not installed are `role-not-found`'s, under `--extra` |
 | `role-name` | a role directory's name (or its `galaxy_info.role_name`, less an `ansible-role-` prefix) must be `^[a-z][a-z0-9_]*$` — checked for the role of every file a directory walk finds, as upstream; `path` — a role referenced by path in `roles:`, `dependencies:` or `include_role`/`import_role` |
 | `schema` | `playbook`, `tasks`, `vars`, `meta`, `meta-runtime`, `galaxy`, `requirements`, `role-arg-spec`, `play-argspec`, `inventory`, `changelog`, `execution-environment`, `ansible-lint-config`, `ansible-navigator-config`, `rulebook` — validated against the installed ansible-lint's JSON schemas (see [`schema`](#schema)); plus `moves` (`with_flattened`/`with_filetree`/`with_cartesian`) and `become_method` naming no installed become plugin |
 
-Plus `load-failure` for unreadable/unparseable files, and
+Plus `load-failure` for unreadable/unparseable files (a YAML anchor named
+twice in one document among them, which PyYAML refuses), and
 `load-failure[filenotfounderror]` for an `include_tasks` of a file that is
 not there (reported on the include; see [Deliberate
 divergences](#deliberate-divergences-from-ansible-lint)).
@@ -694,7 +695,8 @@ Both are found the way Ansible finds them:
   action plugin or a PowerShell module's stub; ansible-lint skips those
   too). A doc fragment that cannot be found leaves the module's other
   checks on but turns off `args[unknown]` for it, since some of its
-  options are then unknown. One builtin's documentation over-claims:
+  options are then unknown. One that builds its text in `__init__` from
+  an f-string (amazon.aws's `boto3`) is read too, its `{...}` left out. One builtin's documentation over-claims:
   `git` marks `dest` required, but its argument spec does not, since
   `clone: false` needs none. ansible-lint checks the spec and never
   reports it; alint reports a cloning `git` without `dest`, which the
@@ -1041,12 +1043,14 @@ four guards.
   include, the line to change. It is reported where ansible-lint would
   find it missing: not from a handlers file, whose includes upstream does
   not follow, nor for a name that leads out of the project.
-- **A syntax error upstream calls an internal error.** Since
-  ansible-core 2.19, the errors for a static import of a missing file and
-  for an `import_playbook` spelled twice no longer match upstream's
-  patterns, so 25.x and later report them as `internal-error`. alint
-  reports them as `syntax-check[missing-file]` and
-  `syntax-check[specific]`, as 24.x and 6.x did.
+- **A syntax error upstream calls an internal error.** Upstream reads
+  Ansible's error output with patterns, and some errors are worded so
+  that none matches: since ansible-core 2.19 a static import of a missing
+  file, an `import_playbook` spelled twice and a `gather_subset` item that
+  is no name; before it, `tags: 123` and a bad `vars_files` entry. Those
+  come out as `internal-error`. alint reports the syntax error each one
+  is, under the id upstream means for it (`syntax-check[missing-file]`,
+  `syntax-check[specific]`).
 - `warning[outdated-tag]` (a retired rule id such as `102` in a
   `# noqa`) is reported at every use; upstream reports only the first in
   a run.

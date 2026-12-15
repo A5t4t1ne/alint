@@ -1,0 +1,12 @@
+---
+# Among handlers, an include of tasks may `listen`.
+- name: Handler include
+  hosts: all
+  tasks:
+    - name: Ping
+      ansible.builtin.ping:
+  handlers:
+    - name: Include handler tasks
+      ansible.builtin.include_tasks:
+        file: ../includes/handler_tasks.yml
+      listen: restart things

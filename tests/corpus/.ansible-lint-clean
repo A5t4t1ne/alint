@@ -15,11 +15,20 @@ exclude_paths:
   - playbooks/import_playbook_keys.yml
   - playbooks/import_playbook_twice.yml
   - playbooks/include_removed.yml
+  - playbooks/include_role_options.yml
+  - playbooks/keyword_gather_subset.yml
+  - playbooks/keyword_roles.yml
+  - playbooks/keyword_tags.yml
+  - playbooks/keyword_validate_argspec.yml
+  - playbooks/keyword_vars_files.yml
+  - playbooks/keyword_vars_prompt.yml
   - playbooks/malformed_block.yml
   - playbooks/malformed_tasks.yml
   - playbooks/missing_role.yml
   - playbooks/schema_extra_key.yml
+  - playbooks/user_remote_user.yml
   - playbooks/var_naming.yml
   - roles/bad_deps/meta/main.yml
   - roles/static_import/tasks/setup.yml
   - yaml/broken.yml
+  - yaml/duplicate_anchor.yml

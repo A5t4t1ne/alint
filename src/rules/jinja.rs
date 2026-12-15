@@ -103,26 +103,36 @@ impl Rule for JinjaSpacingRule {
 /// holding it — from its key to the end of its value — as a task's
 /// findings are scoped to the task.
 fn check_entries(node: &Node, ctx: &mut Ctx) {
+    // The lines from `start` to the end of the string `value`.
+    let scope = |start: Pos, value: &Node, text: &str| Span {
+        start,
+        end: Pos {
+            line: value.span.start.line + text.lines().count().saturating_sub(1) as u32 + 1,
+            col: 0,
+        },
+    };
     match &node.value {
         Value::Map(entries) => {
             for (key, value) in entries {
                 if let Value::Str(text) = &value.value {
-                    ctx.enter_scope(Some(Span {
-                        start: key.span.start,
-                        end: Pos {
-                            line: value.span.start.line
-                                + text.lines().count().saturating_sub(1) as u32
-                                + 1,
-                            col: 0,
-                        },
-                    }));
+                    ctx.enter_scope(Some(scope(key.span.start, value, text)));
                     check(value, text, false, ctx);
                 } else {
                     check_entries(value, ctx);
                 }
             }
         }
-        Value::Seq(items) => items.iter().for_each(|item| check_entries(item, ctx)),
+        // A list's strings are values too (`known_hosts: ["{{x}}/a"]`).
+        Value::Seq(items) => {
+            for item in items {
+                if let Value::Str(text) = &item.value {
+                    ctx.enter_scope(Some(scope(item.span.start, item, text)));
+                    check(item, text, false, ctx);
+                } else {
+                    check_entries(item, ctx);
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -241,6 +251,15 @@ mod tests {
         // What black cannot parse is not judged at all, as upstream.
         let src = "- name: T\n  ansible.builtin.debug:\n    msg: '{{ a ~ b }}{{x}}'\n";
         assert!(!has_rule(&lint_tasks(src), "jinja[spacing]"));
+    }
+
+    #[test]
+    fn strings_in_a_vars_file_list_are_checked() {
+        let found = crate::rules::testutil::lint(
+            "group_vars/all.yml",
+            "---\nknown_hosts:\n  - \"{{ lookup('env','HOME') }}/.ssh/known_hosts\"\n  - /etc/ssh/ssh_known_hosts\n",
+        );
+        assert!(has_rule(&found, "jinja[spacing]"), "{found:?}");
     }
 
     #[test]

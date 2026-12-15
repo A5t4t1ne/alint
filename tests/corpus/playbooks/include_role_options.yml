@@ -1,0 +1,9 @@
+---
+# An include of a role takes a handful of options.
+- name: Include role
+  hosts: all
+  tasks:
+    - name: Include web
+      ansible.builtin.include_role:
+        name: web
+        frobnicate: true

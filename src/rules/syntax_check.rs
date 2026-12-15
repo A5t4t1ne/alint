@@ -177,6 +177,26 @@ const REMOVED_INCLUDE: &[&str] = &[
     "ansible.legacy.include",
 ];
 
+/// The keys a `vars_prompt` entry may have (`Play._load_vars_prompt`).
+const VARS_PROMPT_KEYS: &[&str] = &[
+    "name",
+    "prompt",
+    "default",
+    "private",
+    "confirm",
+    "encrypt",
+    "salt_size",
+    "salt",
+    "unsafe",
+];
+
+/// `Taggable._load_tags`: tags are a list, or a comma-separated string.
+fn tags_error(node: &Node) -> Option<SyntaxError> {
+    let tags = node.get("tags")?;
+    (!matches!(tags.value, Value::Seq(_) | Value::Str(_)))
+        .then(|| specific(tags.span, "tags must be specified as a list".to_string()))
+}
+
 /// What an `import_playbook` entry may carry besides the import itself
 /// (`PlaybookInclude.fattributes`).
 const PLAYBOOK_INCLUDE_ATTRIBUTES: &[&str] = &[
@@ -610,6 +630,9 @@ struct Checker<'a> {
     /// for this playbook: the `collections/` beside it, and the
     /// collections ansible-core keeps inside itself (`ansible._protomatter`).
     local_roots: Vec<PathBuf>,
+    /// Whether the tasks being checked are handlers, which Ansible loads
+    /// with a few rules of their own.
+    handlers: std::cell::Cell<bool>,
     /// The roles the plays so far use. Ansible adds each one's
     /// `library/` and `action_plugins/` when it loads the role, before
     /// the play's tasks, and keeps them for the rest of the playbook.
@@ -638,7 +661,106 @@ impl<'a> Checker<'a> {
             resolver,
             local_roots,
             role_dirs: Vec::new(),
+            handlers: std::cell::Cell::new(file.kind == FileKind::Handlers),
         }
+    }
+
+    /// The play keywords Ansible refuses a value of the wrong shape for
+    /// while it loads the play: `roles`, `tags`, `vars_prompt`,
+    /// `gather_subset`, `validate_argspec` and `vars_files`.
+    fn play_keywords(&self, play: &Node) -> Option<SyntaxError> {
+        let since_2_19 = self.file.upstream >= crate::upstream::Upstream::V25;
+        if let Some(roles) = play.get("roles") {
+            if !matches!(roles.value, Value::Seq(_) | Value::Null) {
+                return Some(specific(
+                    roles.span,
+                    format!(
+                        "A malformed role declaration was encountered: ds ({}) should be a list but was a <class '{}'>",
+                        roles.as_str().map_or_else(|| repr(roles), str::to_string),
+                        class_of(roles)
+                    ),
+                ));
+            }
+        }
+        if let Some(found) = tags_error(play) {
+            return Some(found);
+        }
+        for prompt in play
+            .get("vars_prompt")
+            .and_then(Node::as_seq)
+            .unwrap_or(&[])
+        {
+            let Some(entries) = prompt.as_map() else {
+                continue;
+            };
+            if !prompt.has("name") {
+                return Some(specific(
+                    prompt.span,
+                    "Invalid vars_prompt data structure, missing 'name' key".to_string(),
+                ));
+            }
+            if let Some(key) = entries.iter().find_map(|(k, _)| {
+                k.as_str()
+                    .filter(|name| !VARS_PROMPT_KEYS.contains(name))
+                    .map(|name| (k, name))
+            }) {
+                return Some(specific(
+                    key.0.span,
+                    format!(
+                        "Invalid vars_prompt data structure, found unsupported key '{}'",
+                        key.1
+                    ),
+                ));
+            }
+        }
+        if let Some(item) = play
+            .get("gather_subset")
+            .and_then(Node::as_seq)
+            .and_then(|items| items.iter().find(|item| item.as_str().is_none()))
+        {
+            let message = if since_2_19 {
+                format!(
+                    "Error processing keyword 'gather_subset': Keyword 'gather_subset' items must be of type 'str', not '{}'.",
+                    class_of(item)
+                )
+            } else {
+                format!(
+                    "the field 'gather_subset' should be a list of (<class 'str'>,), but the item '{}' is a <class '{}'>",
+                    repr(item),
+                    class_of(item)
+                )
+            };
+            return Some(specific(item.span, message));
+        }
+        if let Some(value) = play.get("validate_argspec") {
+            if !matches!(value.value, Value::Bool(_) | Value::Str(_) | Value::Null) {
+                return Some(specific(
+                    value.span,
+                    format!(
+                        "Error processing keyword 'validate_argspec': validate_argspec must be a boolean or string, not <class '{}'>",
+                        class_of(value)
+                    ),
+                ));
+            }
+        }
+        let vars_files = play.get("vars_files")?;
+        let entries: Vec<&Node> = match &vars_files.value {
+            Value::Null => return None,
+            Value::Seq(items) => items.iter().collect(),
+            _ => vec![vars_files],
+        };
+        // Each entry is a file, or a list of files to take the first of.
+        let bad = entries.into_iter().find_map(|entry| match &entry.value {
+            Value::Seq(choices) => choices.iter().find(|choice| choice.as_str().is_none()),
+            Value::Str(_) => None,
+            _ => Some(entry),
+        })?;
+        let message = if since_2_19 {
+            format!("Invalid `vars_files` value of type '{}'.", class_of(bad))
+        } else {
+            format!("Invalid vars_files entry found: {}", repr(bad))
+        };
+        Some(specific(bad.span, message))
     }
 
     /// What `PlaybookInclude` checks of an `import_playbook` entry before
@@ -805,9 +927,21 @@ impl<'a> Checker<'a> {
                 }
                 continue;
             }
+            // `user` is the old spelling of `remote_user`, and Ansible
+            // refuses both together before it looks at anything else.
+            if let (Some((user, _)), true) = (play.entry("user"), play.has("remote_user")) {
+                return Some(specific(
+                    user.span,
+                    "both 'user' and 'remote_user' are set for this play. The use of 'user' is deprecated, and should be removed".to_string(),
+                ));
+            }
             for (key, _) in entries {
                 let Some(name) = key.as_str() else { continue };
-                if !PLAY_ATTRIBUTES.contains(&name) {
+                // `validate_argspec` came with ansible-core 2.20.
+                let known = PLAY_ATTRIBUTES.contains(&name)
+                    && (name != "validate_argspec"
+                        || self.file.upstream >= crate::upstream::Upstream::V25);
+                if !known {
                     return Some(specific(
                         key.span,
                         format!("'{name}' is not a valid attribute for a Play"),
@@ -820,6 +954,9 @@ impl<'a> Checker<'a> {
             {
                 return Some(found);
             }
+            if let Some(found) = self.play_keywords(play) {
+                return Some(found);
+            }
             if let Some(found) = play
                 .get("roles")
                 .and_then(Node::as_seq)
@@ -830,10 +967,10 @@ impl<'a> Checker<'a> {
             self.collections = RefCell::new(string_list(play.get("collections")));
             self.add_roles(play);
             for section in ["pre_tasks", "tasks", "post_tasks", "handlers"] {
-                if let Some(found) = play
-                    .entry(section)
-                    .and_then(|(k, v)| self.tasks(section, k, v, false))
-                {
+                if let Some(found) = play.entry(section).and_then(|(k, v)| {
+                    self.handlers.set(section == "handlers");
+                    self.tasks(section, k, v, false)
+                }) {
                     return Some(found);
                 }
             }
@@ -882,30 +1019,50 @@ impl<'a> Checker<'a> {
             }
         };
         // Tasks outside a block are given an implicit one, whose loading
-        // is where an entry that is not a mapping fails.
-        if let Some(bad) = items.iter().position(|item| item.as_map().is_none()) {
-            let start = items[..bad]
-                .iter()
-                .rposition(|item| item.has("block"))
-                .map_or(0, |i| i + 1);
+        // is where an entry that is not a mapping fails. An empty entry
+        // (`-` alone) is skipped there, and ends the implicit block; inside
+        // a block's own list every entry has to be a task.
+        let skipped = |item: &Node| !in_block && matches!(item.value, Value::Null);
+        let boundary = |item: &Node| item.has("block") || skipped(item);
+        if let Some(bad) = items
+            .iter()
+            .position(|item| item.as_map().is_none() && !skipped(item))
+        {
+            let start = items[..bad].iter().rposition(boundary).map_or(0, |i| i + 1);
             let end = items[bad..]
                 .iter()
-                .position(|item| item.has("block"))
+                .position(boundary)
                 .map_or(items.len(), |i| bad + i);
             let group: Vec<String> = items[start..end].iter().map(repr).collect();
             if let Some(found) = items[..bad].iter().find_map(|task| self.task(task)) {
                 return Some(found);
             }
+            // An empty entry has no position of its own (the parser places
+            // it at the next token), so the list it is in stands for it.
+            let span = if matches!(items[bad].value, Value::Null) {
+                key.span
+            } else {
+                items[bad].span
+            };
             return Some(SyntaxError {
                 id: "syntax-check[malformed]",
-                span: items[bad].span,
+                span,
                 message: format!(
                     "A malformed block was encountered while loading block: The ds ([{}]) should be a dict but was a <class 'list'>",
                     group.join(", ")
                 ),
             });
         }
-        items.iter().find_map(|task| self.task(task))
+        items.iter().find_map(|task| {
+            // A block in a block's own list, among handlers.
+            if in_block && self.handlers.get() && task.has("block") {
+                return Some(specific(
+                    task.span,
+                    "Using a block as a handler is not supported.".to_string(),
+                ));
+            }
+            self.task(task)
+        })
     }
 
     fn task(&self, task: &Node) -> Option<SyntaxError> {
@@ -924,6 +1081,9 @@ impl<'a> Checker<'a> {
                 .entry("vars")
                 .and_then(|(k, v)| check_vars("Block", k, v))
             {
+                return Some(found);
+            }
+            if let Some(found) = tags_error(task) {
                 return Some(found);
             }
             let inherited = self.own_collections(task);
@@ -949,6 +1109,9 @@ impl<'a> Checker<'a> {
             .entry("vars")
             .and_then(|(k, v)| check_vars("Task", k, v))
         {
+            return Some(found);
+        }
+        if let Some(found) = tags_error(task) {
             return Some(found);
         }
         if let Some(register) = task.get("register") {
@@ -1038,10 +1201,10 @@ impl<'a> Checker<'a> {
                 });
             }
         }
-        if let Some(found) = candidates
-            .iter()
-            .find_map(|&(key, value, name)| include_error(task, key, value, name))
-        {
+        if let Some(found) = candidates.iter().find_map(|&(key, value, name)| {
+            include_error(task, key, value, name, self.handlers.get())
+                .or_else(|| role_include_error(task, key, value, name, self.file.upstream))
+        }) {
             return Some(found);
         }
         candidates.iter().find_map(|&(_, value, name)| {
@@ -1112,11 +1275,25 @@ fn action_name(value: &Node) -> Option<String> {
 
 /// What `TaskInclude` checks of an `include_tasks`, `import_tasks` or
 /// `include_role` task: its keywords, and its options.
-fn include_error(task: &Node, key: &Node, value: &Node, action: &str) -> Option<SyntaxError> {
+fn include_error(
+    task: &Node,
+    key: &Node,
+    value: &Node,
+    action: &str,
+    handlers: bool,
+) -> Option<SyntaxError> {
     let short = action
         .strip_prefix("ansible.builtin.")
         .or_else(|| action.strip_prefix("ansible.legacy."))
         .unwrap_or(action);
+    // A role cannot be a handler; an include of tasks can, and may then
+    // `listen` (`HandlerTaskInclude`).
+    if handlers && matches!(short, "include_role" | "import_role") {
+        return Some(specific(
+            key.span,
+            format!("Using '{action}' as a handler is not supported."),
+        ));
+    }
     if !matches!(short, "include_tasks" | "import_tasks" | "include_role") {
         return None;
     }
@@ -1131,6 +1308,7 @@ fn include_error(task: &Node, key: &Node, value: &Node, action: &str) -> Option<
             // A task keyword it does not take; loops are fine.
             if TASK_KEYWORDS.contains(&name)
                 && !INCLUDE_KEYWORDS.contains(&name)
+                && !(handlers && name == "listen")
                 && !name.starts_with("with_")
             {
                 return Some(specific(
@@ -1221,6 +1399,122 @@ fn include_error(task: &Node, key: &Node, value: &Node, action: &str) -> Option<
         )),
         _ => None,
     }
+}
+
+/// What `IncludeRole.load` checks of an `include_role` or `import_role`:
+/// a role to name, no option it does not know, `*_from` given as text,
+/// and `apply` and `rescuable` only where they apply (an include; a
+/// `rescuable` only since ansible-core 2.22).
+fn role_include_error(
+    task: &Node,
+    key: &Node,
+    value: &Node,
+    action: &str,
+    upstream: crate::upstream::Upstream,
+) -> Option<SyntaxError> {
+    let short = action
+        .strip_prefix("ansible.builtin.")
+        .or_else(|| action.strip_prefix("ansible.legacy."))
+        .unwrap_or(action);
+    let include = match short {
+        "include_role" => true,
+        "import_role" => false,
+        _ => return None,
+    };
+    // The options: the action's mapping or `key=value`s, and `args:`.
+    let mut options: Vec<(String, Option<&Node>)> = Vec::new();
+    match &value.value {
+        Value::Map(entries) => options.extend(
+            entries
+                .iter()
+                .filter_map(|(k, v)| Some((k.as_str()?.to_string(), Some(v)))),
+        ),
+        Value::Str(text) => {
+            if let Some(parsed) = crate::ansible::splitter::parse_kv(text, false) {
+                options.extend(parsed.pairs.into_iter().map(|(k, _)| (k, None)));
+            }
+        }
+        _ => {}
+    }
+    if let Some(args) = task.get("args").and_then(Node::as_map) {
+        options.extend(
+            args.iter()
+                .filter_map(|(k, v)| Some((k.as_str()?.to_string(), Some(v)))),
+        );
+    }
+    let option = |name: &str| options.iter().find(|(n, _)| n == name);
+    if option("name").is_none() && option("role").is_none() {
+        return Some(specific(
+            key.span,
+            format!("'name' is a required field for {action}."),
+        ));
+    }
+    let rescuable_known = upstream >= crate::upstream::Upstream::Latest;
+    let bad: Vec<&str> = options
+        .iter()
+        .map(|(name, _)| name.as_str())
+        .filter(|name| {
+            !matches!(
+                *name,
+                "name"
+                    | "role"
+                    | "tasks_from"
+                    | "vars_from"
+                    | "defaults_from"
+                    | "handlers_from"
+                    | "apply"
+                    | "public"
+                    | "allow_duplicates"
+                    | "rolespec_validate"
+            ) && !(*name == "rescuable" && rescuable_known)
+        })
+        .collect();
+    if !bad.is_empty() {
+        return Some(specific(
+            key.span,
+            format!("Invalid options for {action}: {}", bad.join(",")),
+        ));
+    }
+    for (name, node) in &options {
+        if let (true, Some(node)) = (name.ends_with("_from"), node) {
+            if node.as_str().is_none() {
+                return Some(specific(
+                    node.span,
+                    format!(
+                        "Expected a string for {name} but got <class '{}'> instead",
+                        class_of(node)
+                    ),
+                ));
+            }
+        }
+    }
+    let truthy = |node: Option<&Node>| node.is_some_and(Node::py_truthy);
+    if let Some((_, apply)) = option("apply") {
+        if !include && apply.map_or(true, Node::py_truthy) {
+            return Some(specific(
+                key.span,
+                format!("Invalid options for {action}: apply"),
+            ));
+        }
+        if let Some(apply) = apply.filter(|a| a.py_truthy() && a.as_map().is_none()) {
+            return Some(specific(
+                apply.span,
+                format!(
+                    "Expected a dict for apply but got <class '{}'> instead",
+                    class_of(apply)
+                ),
+            ));
+        }
+    }
+    if let Some((_, rescuable)) = option("rescuable") {
+        if !include && (rescuable.is_none() || truthy(*rescuable)) {
+            return Some(specific(
+                key.span,
+                format!("Invalid options for {action}: rescuable"),
+            ));
+        }
+    }
+    None
 }
 
 fn specific(span: Span, message: String) -> SyntaxError {
@@ -1430,6 +1724,71 @@ mod tests {
         let play = |roles: &str| found(&format!("---\n- name: P\n  hosts: all\n  roles:\n{roles}"));
         assert_eq!(play("    - foo: bar\n"), one("syntax-check[specific]", 5));
         assert!(play("    - web\n    - role: web\n      when: x\n").is_empty());
+    }
+
+    /// Handlers load with rules of their own (verified against
+    /// ansible-core 2.16 and 2.22): an include of tasks may `listen`, a
+    /// role cannot be a handler, nor a block inside a block.
+    #[test]
+    fn handlers_have_rules_of_their_own() {
+        let handlers = |body: &str| format!("---\n- name: P\n  hosts: all\n  handlers:\n{body}");
+        let listen = "    - name: I\n      ansible.builtin.include_tasks:\n        file: x.yml\n      listen: restart\n";
+        assert!(found(&handlers(listen)).is_empty());
+        assert!(found_in("roles/web/handlers/main.yml", &listen.replace("    ", "")).is_empty());
+        // Among tasks, `listen` is still no include keyword.
+        let as_task = format!("---\n- name: P\n  hosts: all\n  tasks:\n{listen}");
+        assert_eq!(found(&as_task), one("syntax-check[specific]", 8));
+        assert_eq!(
+            found(&handlers(
+                "    - name: R\n      ansible.builtin.include_role:\n        name: web\n"
+            )),
+            one("syntax-check[specific]", 6)
+        );
+        let nested = "    - name: B\n      block:\n        - name: Inner\n          block:\n            - ansible.builtin.debug:\n";
+        assert_eq!(found(&handlers(nested)), one("syntax-check[specific]", 7));
+        // A block directly among handlers is fine.
+        assert!(found(&handlers(
+            "    - name: B\n      block:\n        - ansible.builtin.debug:\n"
+        ))
+        .is_empty());
+    }
+
+    /// `-` alone in a task list is skipped by Ansible, and ends the
+    /// implicit block the tasks around it are loaded in; in a block's own
+    /// list it is a malformed block. Verified against ansible-core 2.16
+    /// and 2.22.
+    #[test]
+    fn an_empty_task_is_skipped_outside_a_block() {
+        let play = |tasks: &str| format!("---\n- name: P\n  hosts: all\n  tasks:\n{tasks}");
+        assert!(found(&play(
+            "    -\n    - name: A\n      ansible.builtin.debug:\n    -\n"
+        ))
+        .is_empty());
+        assert!(found_in(
+            "roles/web/tasks/main.yml",
+            "---\n-\n- name: A\n  ansible.builtin.debug:\n"
+        )
+        .is_empty());
+        assert_eq!(
+            found(&play(
+                "    - name: B\n      block:\n        -\n        - ansible.builtin.debug:\n"
+            )),
+            one("syntax-check[malformed]", 6)
+        );
+        // The message lists the implicit block the bad entry is in, which
+        // an empty entry ends.
+        let message = crate::rules::testutil::lint_messages(
+            "site.yml",
+            &play("    - name: A\n      ansible.builtin.debug:\n    -\n    - 1\n"),
+            &crate::rules::testutil::default_config(),
+        )
+        .into_iter()
+        .find(|(id, _)| id.starts_with("syntax-check"))
+        .map(|(_, message)| message);
+        assert_eq!(
+            message.as_deref(),
+            Some("A malformed block was encountered while loading block: The ds ([1]) should be a dict but was a <class 'list'>")
+        );
     }
 
     #[test]

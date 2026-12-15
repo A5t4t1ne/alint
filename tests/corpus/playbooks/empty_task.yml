@@ -1,0 +1,9 @@
+---
+# A `-` alone in a play's task list is no task: Ansible skips it (the
+# schema still objects).
+- name: Empty task
+  hosts: all
+  tasks:
+    - name: Ping
+      ansible.builtin.ping:
+    -
