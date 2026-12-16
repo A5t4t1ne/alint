@@ -25,9 +25,9 @@ notices when upstream moves on:
 Fix both with one scheduled workflow (weekly is plenty): install the
 newest ansible-core and ansible-lint, regenerate the keyword table,
 compare `SUPPORTED_ANSIBLE` with upstream's, and fail with a readable
-diff. ansible-core 2.22+ needs Python 3.13, which the default runner
-image does not have, so the job has to install it (or use a
-`python:3.13` container image). It should be a separate job from `ci`:
+diff. ansible-core 2.22+ needs Python 3.13; `actions/setup-python`
+provides it. It should be a separate workflow from `ci` (`schedule:`
+plus `workflow_dispatch:`):
 a new upstream release is a reason to update, not a broken commit.
 
 Keep the generator's `rustfmt --edition 2021` step if it is ever
@@ -35,8 +35,9 @@ rewritten: without it, `cargo fmt` would reformat the generated file and
 the drift check would fail against a file nobody edited.
 
 ### Before the first public release
-- No macOS runner on Codeberg. `scripts/ci.sh` runs on macOS; run it
-  there before a release.
+- The macOS release binaries are cross-built on Linux. CI tests on
+  macOS, but run one of the built binaries on a Mac before announcing a
+  release.
 - `Cargo.toml` has no `repository` or `authors`; crates.io wants
   `repository` for the sidebar link.
 - `scripts/bench.sh` is run by hand only. Nothing fails when a rule
@@ -238,15 +239,15 @@ page, `CHANGELOG.md`, and `CONTRIBUTING.md` describing the "one file in
 # Shipped
 
 ## CI, release binaries, LICENSE, benchmark
-- `.forgejo/workflows/ci.yml` runs `scripts/ci.sh` on Codeberg's hosted
-  runners in three jobs: fmt + clippy (`-D warnings`) + tests + toolchain
-  version consistency; the tests on `rust-version` (1.85, set by clap:
+- `.github/workflows/ci.yml` runs `scripts/ci.sh` on GitHub Actions in
+  three jobs: fmt + clippy (`-D warnings`) + tests + toolchain version
+  consistency, on Linux and macOS; the tests on `rust-version` (1.85, set by clap:
   the old 1.75 claim was never true); and a drift check that regenerates
   `keyword_types.rs` with the ansible-core its header names.
-- `.forgejo/workflows/release.yml` + `scripts/release.sh`: binaries for
+- `.github/workflows/release.yml` + `scripts/release.sh`: binaries for
   x86_64/aarch64 Linux (glibc 2.17) and macOS, built with
-  cargo-zigbuild, attached to the Codeberg release of a `v*` tag. Needs
-  the `RELEASE_TOKEN` secret.
+  cargo-zigbuild, attached to the GitHub release of a `v*` tag (created
+  if missing) with the workflow's own token.
 - `LICENSE`: MIT, `Copyright (c) 2026 A5t4t1ne`, matching the
   pseudonymous git identity the history uses. Copyright vests in the
   author whatever name the notice carries; enforcing it later means

@@ -15,7 +15,7 @@
 #       on Linux, so check one on a Mac before announcing a release.
 #
 # Needs rustup, python3, and on PATH: cargo-zigbuild and zig (CI installs
-# the versions in .forgejo/workflows/release.yml).
+# the versions in .github/workflows/release.yml).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"

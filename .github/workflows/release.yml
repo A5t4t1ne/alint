@@ -1,0 +1,37 @@
+# Release binaries for a pushed version tag (v0.1.8, ...), attached to the
+# GitHub release of that tag, which this creates if it does not exist yet.
+# The tag must match Cargo.toml's version.
+#
+# The build itself is scripts/release.sh, which runs the same anywhere.
+name: release
+
+"on":
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the release and upload its files
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  binaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install zig and cargo-zigbuild
+        run: |
+          python3 -m venv "$HOME/zig"
+          "$HOME/zig/bin/pip" install --quiet ziglang==0.17.1
+          cargo install --locked cargo-zigbuild@0.25.0
+      - name: Build
+        run: PATH="$HOME/zig/bin:$PATH" scripts/release.sh
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 ||
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes ""
+          gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS --clobber

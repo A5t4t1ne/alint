@@ -1,0 +1,43 @@
+# CI on GitHub Actions.
+#
+# Every job only calls scripts/ci.sh, which holds the actual checks, so a
+# laptop runs exactly what CI runs: `scripts/ci.sh all`. The runners come
+# with rustup; the compiler itself comes from rust-toolchain.toml.
+name: ci
+
+"on":
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: fmt, clippy, tests, versions (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/ci.sh versions check
+
+  msrv:
+    name: tests on the declared rust-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/ci.sh msrv
+
+  drift:
+    name: generated keyword table matches ansible-core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: scripts/ci.sh drift

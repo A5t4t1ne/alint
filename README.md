@@ -35,7 +35,7 @@ Failed: 26 error(s), 0 warning(s) in 3 file(s) scanned (300µs)
 
 ## Building and installing
 
-Each tagged release on Codeberg carries prebuilt binaries, with a
+Each tagged release on GitHub carries prebuilt binaries, with a
 `SHA256SUMS` file:
 
 | Archive | Runs on |
@@ -51,7 +51,7 @@ not scale across threads, so build from source there.
 
 ```sh
 cargo build --release --locked                                     # from a checkout
-cargo install --locked --git https://codeberg.org/A5t4t1ne/alint   # from anywhere
+cargo install --locked --git https://github.com/A5t4t1ne/alint     # from anywhere
 ```
 
 `--locked` builds with the dependency versions in `Cargo.lock`, the ones
@@ -80,8 +80,8 @@ release, so the claim stays true.
 the Rust version is named the same in every file that names it.
 `scripts/ci.sh all` adds the tests on the oldest supported Rust and a
 check that the generated `src/ansible/keyword_types.rs` is still what
-its generator makes. CI (`.forgejo/workflows/ci.yml`, on Codeberg's
-amd64 Linux runners) calls nothing else.
+its generator makes. CI (`.github/workflows/ci.yml`, on GitHub's
+Linux and macOS runners) calls nothing else.
 
 ## Usage
 
