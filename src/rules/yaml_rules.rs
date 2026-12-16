@@ -12,7 +12,7 @@ use crate::ansible::LintFile;
 use crate::config::{Comments, EmptyLines};
 use crate::fix::Fix;
 use crate::rules::{Ctx, Rule};
-use crate::yaml::{OctalKind, Pos, Span};
+use crate::yaml::{Pos, Span};
 
 pub struct YamlRule;
 
@@ -48,26 +48,16 @@ impl Rule for YamlRule {
         let in_workflows = file.rel_path.rsplit_once('/').is_some_and(|(dir, _)| {
             dir == ".github/workflows" || dir.ends_with("/.github/workflows")
         });
+        // The loader's own finding: an alias with no anchor. The rest of
+        // what it notices (duplicate keys, truthy and octal spellings) is
+        // reported from the tokens below, as yamllint does.
         for warning in file.load_warnings {
-            let allowed = match warning.octal_kind {
-                Some(OctalKind::Implicit) => yamllint.forbid_implicit_octal,
-                Some(OctalKind::Explicit) => yamllint.forbid_explicit_octal,
-                // key-duplicates has no off switch (see the doc comment
-                // on `YamllintConfig`); truthy does, via `.yamllint`.
-                None if warning.rule == "yaml[truthy]" => yamllint.truthy && !in_workflows,
-                None => true,
-            };
-            if allowed {
-                let fix = (warning.rule == "yaml[truthy]")
-                    .then(|| truthy_fix(file, warning.span.start))
-                    .flatten();
-                ctx.report_fix(warning.rule, warning.span, warning.message.clone(), fix);
+            if warning.rule == "yaml[alias-unresolved]" {
+                ctx.report(warning.rule, warning.span, warning.message.clone());
             }
         }
 
         let mut line_no: u32 = 0;
-        let mut saw_document_start = false;
-        let mut saw_content = false;
         let mut last_line_width: u32 = 0;
         // A run of blank lines is only judged once it ends, because
         // whether the limit is `max`, `max_start` or `max_end` depends on
@@ -135,19 +125,13 @@ impl Rule for YamlRule {
                     );
                 }
             }
-            if !saw_content {
-                let trimmed = line.trim();
-                if trimmed == "---" {
-                    saw_document_start = true;
-                    saw_content = true;
-                } else if !trimmed.is_empty() && !trimmed.starts_with('#') {
-                    saw_content = true;
-                }
-            }
             if let Some(max_line_length) = yamllint.line_length {
                 let width = line.chars().count();
+                let words = yamllint.line_length_allows_long_words
+                    || yamllint.line_length_allows_inline_mappings;
                 if width > max_line_length
-                    && !(yamllint.line_length_allows_long_words && is_one_word(line))
+                    && !(words && is_one_word(line))
+                    && !(yamllint.line_length_allows_inline_mappings && is_inline_mapping(line))
                 {
                     ctx.report(
                         "yaml[line-length]",
@@ -165,6 +149,49 @@ impl Rule for YamlRule {
             }
         }
 
+        // yamllint's token rules: needs the file to scan as YAML too.
+        if let Some(stream) = (!file.parse_failed)
+            .then(|| crate::yaml::tokens::scan(file.content))
+            .flatten()
+        {
+            for problem in super::yaml_tokens::check(&stream, yamllint, file.upstream) {
+                if problem.rule == "truthy" && in_workflows {
+                    continue;
+                }
+                let at = Pos {
+                    line: problem.line as u32,
+                    col: problem.column.saturating_sub(1) as u32,
+                };
+                let fix = match problem.rule {
+                    "truthy" => truthy_fix(file, at),
+                    // Only for the first document: one after `...` needs
+                    // its `---` there, not at the top.
+                    "document-start" if problem.first_document => Some(Fix::insert(
+                        "Add document start",
+                        Pos { line: 1, col: 0 },
+                        "---\n",
+                    )),
+                    _ => None,
+                };
+                ctx.report_fix(
+                    yaml_id(problem.rule),
+                    line_span(at.line, at.col),
+                    problem.message,
+                    fix,
+                );
+            }
+        }
+        if let Some(problem) = yamllint
+            .new_lines
+            .and_then(|kind| super::yaml_tokens::check_new_lines(file.content, kind))
+        {
+            ctx.report(
+                "yaml[new-lines]",
+                line_span(problem.line as u32, problem.column as u32 - 1),
+                problem.message,
+            );
+        }
+
         // A run still open at this point reaches the end of the file.
         if let (Some(limits), Some(run)) = (yamllint.empty_lines, blank_run) {
             report_blank_run(
@@ -176,18 +203,6 @@ impl Rule for YamlRule {
             );
         }
 
-        if yamllint.document_start && saw_content && !saw_document_start {
-            ctx.report_fix(
-                "yaml[document-start]",
-                line_span(1, 0),
-                "Missing document start \"---\"",
-                Some(Fix::insert(
-                    "Add document start",
-                    Pos { line: 1, col: 0 },
-                    "---\n",
-                )),
-            );
-        }
         if yamllint.new_line_at_end_of_file
             && !file.content.is_empty()
             && !file.content.ends_with('\n')
@@ -210,6 +225,17 @@ impl Rule for YamlRule {
             );
         }
 
+        // A rule's own `ignore:` in `.yamllint`.
+        if !yamllint.rule_ignores.is_empty() {
+            ctx.retain_findings(|finding| {
+                let rule = finding
+                    .id
+                    .strip_prefix("yaml[")
+                    .and_then(|rest| rest.strip_suffix(']'))
+                    .unwrap_or_default();
+                !yamllint.rule_ignores(rule, file.rel_path)
+            });
+        }
         if let Some(directives) = directives.filter(|d| d.seen_any) {
             ctx.retain_findings(|finding| {
                 !directives.suppresses(finding.id, finding.span.start.line)
@@ -246,6 +272,35 @@ const YAMLLINT_RULES: &[&str] = &[
     "trailing-spaces",
     "truthy",
 ];
+
+/// The finding id of a yamllint rule's problems.
+fn yaml_id(rule: &str) -> &'static str {
+    match rule {
+        "anchors" => "yaml[anchors]",
+        "braces" => "yaml[braces]",
+        "brackets" => "yaml[brackets]",
+        "colons" => "yaml[colons]",
+        "commas" => "yaml[commas]",
+        "comments" => "yaml[comments]",
+        "comments-indentation" => "yaml[comments-indentation]",
+        "document-end" => "yaml[document-end]",
+        "document-start" => "yaml[document-start]",
+        "empty-lines" => "yaml[empty-lines]",
+        "empty-values" => "yaml[empty-values]",
+        "float-values" => "yaml[float-values]",
+        "hyphens" => "yaml[hyphens]",
+        "indentation" => "yaml[indentation]",
+        "key-duplicates" => "yaml[key-duplicates]",
+        "key-ordering" => "yaml[key-ordering]",
+        "line-length" => "yaml[line-length]",
+        "new-line-at-end-of-file" => "yaml[new-line-at-end-of-file]",
+        "new-lines" => "yaml[new-lines]",
+        "octal-values" => "yaml[octal-values]",
+        "quoted-strings" => "yaml[quoted-strings]",
+        "trailing-spaces" => "yaml[trailing-spaces]",
+        _ => "yaml[truthy]",
+    }
+}
 
 const ALL_YAMLLINT_RULES: u32 = (1 << YAMLLINT_RULES.len()) - 1;
 
@@ -478,6 +533,10 @@ fn scan_comment(line: &str, state: &mut ScanState) -> Option<CommentScan> {
         };
         if opens_block_scalar(content) {
             state.block_parent_indent = Some(indent);
+            // yamllint finds comments between tokens, and one after a
+            // block scalar's header is inside the scalar's token: it is
+            // neither checked nor read as a directive.
+            return None;
         }
     }
     comment
@@ -588,6 +647,11 @@ fn truthy_fix(file: &LintFile, at: Pos) -> Option<Fix> {
     if !everywhere && file.kind == crate::ansible::FileKind::Unknown {
         return None;
     }
+    // A project that allows only `yes`/`no` gets no `true` from alint.
+    let allowed = &file.yamllint.truthy.as_ref()?.allowed_values;
+    if !allowed.iter().any(|value| value == canonical) {
+        return None;
+    }
     Some(Fix::replace_token(
         format!("Use `{canonical}`"),
         at,
@@ -596,16 +660,52 @@ fn truthy_fix(file: &LintFile, at: Pos) -> Option<Fix> {
     ))
 }
 
-/// yamllint's `allow-non-breakable-words`: after the indentation, and
-/// two more characters when the line starts with `#` or `-` (the marker
-/// and its space), there is no space left to break the line at.
+/// yamllint's `allow-non-breakable-words`: after the indentation — and
+/// every leading `#` and the character after them, or a `-` and the
+/// character after it — there is no space left to break the line at.
 fn is_one_word(line: &str) -> bool {
     let rest = line.trim_start_matches(' ');
     if rest.is_empty() {
         return false;
     }
-    let skip = if rest.starts_with(['#', '-']) { 2 } else { 0 };
-    !rest.chars().skip(skip).any(|c| c == ' ')
+    let rest: &str = if rest.starts_with('#') {
+        let after = rest.trim_start_matches('#');
+        after
+            .get(after.chars().next().map_or(0, char::len_utf8)..)
+            .unwrap_or("")
+    } else if rest.starts_with('-') {
+        rest.char_indices().nth(2).map_or("", |(i, _)| &rest[i..])
+    } else {
+        rest
+    };
+    !rest.contains(' ')
+}
+
+/// yamllint's `check_inline_mapping`: the line, read as YAML on its own,
+/// is a mapping in which some value is a plain scalar with no space from
+/// there to the end of the line (`url: https://…`).
+fn is_inline_mapping(line: &str) -> bool {
+    use yaml_rust2::scanner::TokenType;
+    let mut tokens = yaml_rust2::scanner::Scanner::new(line.chars());
+    if !tokens
+        .by_ref()
+        .any(|token| matches!(token.1, TokenType::BlockMappingStart))
+    {
+        return false;
+    }
+    while let Some(token) = tokens.next() {
+        if matches!(token.1, TokenType::Value) {
+            // The token after a value is taken, scalar or not.
+            match tokens.next() {
+                Some(value) if matches!(value.1, TokenType::Scalar(..)) => {
+                    return !line.chars().skip(value.0.col()).any(|c| c == ' ');
+                }
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    }
+    false
 }
 
 /// Whether a quote at this position would start a quoted scalar rather
@@ -746,6 +846,7 @@ mod tests {
         assert!(!long(&format!("      {url}")));
         assert!(!long(&format!("- {url}")));
         assert!(!long(&format!("# {url}")));
+        assert!(!long(&format!("## {url}")));
         assert!(long(&format!("link: {url}")));
         assert!(long(&format!("# see {url}")));
         let mut config = Config::default();
@@ -809,6 +910,8 @@ b: 2
         // Headers with indentation and chomping indicators count too.
         assert!(comment_lines("a: >-\n  text #not a comment\n").is_empty());
         assert!(comment_lines("a: |2\n   text #not a comment\n").is_empty());
+        // yamllint does not see a comment on the header line either.
+        assert!(comment_lines("a: > #note\n  text\n").is_empty());
     }
 
     #[test]
@@ -845,7 +948,7 @@ b: 2
         assert!(has_rule(&on, "yaml[truthy]"));
 
         let mut config = Config::default();
-        config.yamllint.truthy = false;
+        config.yamllint.truthy = None;
         let off = lint_with_config("roles/r/tasks/main.yml", src, &config);
         assert!(!off.iter().any(|(id, _)| id == "yaml[truthy]"));
     }
@@ -864,7 +967,7 @@ b: 2
     #[test]
     fn document_start_flagged_when_enabled_via_yamllint_config() {
         let mut config = Config::default();
-        config.yamllint.document_start = true;
+        config.yamllint.document_start = Some(true);
         let src = "- name: T\n  ansible.builtin.ping:\n";
         let results = lint_with_config("roles/r/tasks/main.yml", src, &config);
         assert!(has_rule(&results, "yaml[document-start]"));
@@ -1061,5 +1164,17 @@ b: 2
     fn a_directive_disables_only_the_rules_it_names() {
         let src = "---\n# yamllint disable rule:line-length\na: 1 #x\n";
         assert_eq!(comment_lines(src), vec![3]);
+    }
+}
+#[cfg(test)]
+mod inline_mapping_tests {
+    #[test]
+    fn inline_mappings_as_yamllint_reads_them() {
+        assert!(super::is_inline_mapping("  url: https://example.com/x"));
+        assert!(super::is_inline_mapping(
+            "    data: {'top_level_key': {'nested_key': 'do_not_convert'}}"
+        ));
+        assert!(!super::is_inline_mapping("  key: two words"));
+        assert!(!super::is_inline_mapping("  - just a list item"));
     }
 }

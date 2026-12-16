@@ -194,7 +194,7 @@ fn a_missing_final_newline_is_added() {
 #[test]
 fn document_start_is_inserted_when_the_config_asks_for_it() {
     let mut config = Config::default();
-    config.yamllint.document_start = true;
+    config.yamllint.document_start = Some(true);
     let src = "- name: T\n  ansible.builtin.ping:\n";
     let fixed = fix_source(PATH, src, &config, REGISTRY).unwrap().content;
     assert_eq!(fixed, "---\n- name: T\n  ansible.builtin.ping:\n");

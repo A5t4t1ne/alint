@@ -1,0 +1,23 @@
+---
+# yamllint rules the corpus's .yamllint turns on for this directory alone.
+a_used: &used {a: 1}
+b_unused: &unused 2
+c_copy: *used
+e_nan: .nan
+f_inf: -.inf
+g_scientific: 1e3
+h_no_zero: .5
+i_quoted: 'redundant'
+j_needed: 'a: b'
+k_empty: {key: }
+l_list: [1, 2,3]
+m_spaced: {a:  1}
+n_hyphen:
+  -   item
+o_allowed: yes
+p_forbidden: on
+on: keys are not checked
+a_out_of_order: 1
+...
+---
+second: document

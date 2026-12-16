@@ -40,6 +40,7 @@ mod upstream_basics;
 mod vars;
 mod yaml_indentation;
 mod yaml_rules;
+mod yaml_tokens;
 
 /// A finding as produced by a rule, before config filtering assigns a
 /// severity and file path.

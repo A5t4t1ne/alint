@@ -38,31 +38,15 @@ pub struct LoadResult {
     pub warnings: Vec<LoadWarning>,
 }
 
-/// A non-fatal problem noticed while loading (e.g. a duplicate key or a
-/// non-canonical truthy spelling). `rule` is the full `yaml[...]` id the
-/// yaml rule should report this under.
+/// A non-fatal problem noticed while loading: an alias with no anchor.
+/// `rule` is the full `yaml[...]` id the yaml rule reports it under.
+/// (yamllint's own checks, duplicate keys and truthy spellings among
+/// them, run on tokens: see `crate::rules::yaml_tokens`.)
 #[derive(Debug)]
 pub struct LoadWarning {
     pub span: Span,
     pub rule: &'static str,
     pub message: String,
-    /// Set only for `yaml[octal-values]` warnings, since that rule's two
-    /// forms are independently configurable via `.yamllint` — the
-    /// `rule` field alone (`"yaml[octal-values]"`) cannot tell them
-    /// apart. `yaml[truthy]` is configurable too, but as a single
-    /// on/off switch, so `rule` is enough to look it up — see
-    /// [`crate::config::YamllintConfig`]. `key-duplicates` has no
-    /// configuration alint reads at all; it stays unconditionally on.
-    pub octal_kind: Option<OctalKind>,
-}
-
-/// Which of yamllint's two `octal-values` sub-checks fired.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OctalKind {
-    /// A bare leading-zero number, e.g. `0755`.
-    Implicit,
-    /// An explicit `0o`-prefixed number, e.g. `0o755`.
-    Explicit,
 }
 
 #[derive(Debug)]
@@ -239,27 +223,6 @@ impl Builder {
             None => self.docs.push(node),
         }
     }
-
-    fn warn_duplicates(&mut self, entries: &[(Node, Node)]) {
-        // O(n²) over string keys; task mappings are small so this is cheap.
-        for (i, (key, _)) in entries.iter().enumerate() {
-            let Some(name) = key.as_str() else { continue };
-            if name == "<<" {
-                continue;
-            }
-            if entries[..i]
-                .iter()
-                .any(|(prev, _)| prev.as_str() == Some(name))
-            {
-                self.warnings.push(LoadWarning {
-                    span: key.span,
-                    rule: "yaml[key-duplicates]",
-                    message: format!("duplicate key \"{name}\""),
-                    octal_kind: None,
-                });
-            }
-        }
-    }
 }
 
 /// Expand YAML merge keys (`<<`). Explicit keys always win over merged
@@ -298,52 +261,6 @@ fn expand_merge_keys(entries: Vec<(Node, Node)>) -> Vec<(Node, Node)> {
     base
 }
 
-/// True for plain-scalar spellings that YAML 1.1 resolves to a boolean
-/// other than the canonical lowercase `true`/`false` (`yes`, `Yes`, `ON`,
-/// `False`, ...). Mirrors yamllint's default `truthy` rule.
-fn is_noncanonical_truthy(text: &str) -> bool {
-    matches!(
-        text,
-        "True"
-            | "TRUE"
-            | "yes"
-            | "Yes"
-            | "YES"
-            | "on"
-            | "On"
-            | "ON"
-            | "False"
-            | "FALSE"
-            | "no"
-            | "No"
-            | "NO"
-            | "off"
-            | "Off"
-            | "OFF"
-    )
-}
-
-/// True for plain scalars YAML 1.1 resolves via legacy leading-zero octal,
-/// e.g. `0755` (mirrors yamllint's `octal-values` `forbid-implicit-octal`:
-/// more than one digit, leading `0`, every remaining digit in `0`-`7`).
-fn is_implicit_octal(text: &str) -> bool {
-    text.len() > 1
-        && text.starts_with('0')
-        && text.as_bytes()[1..]
-            .iter()
-            .all(|b| (b'0'..=b'7').contains(b))
-}
-
-/// True for plain scalars using the explicit `0o` octal prefix, e.g.
-/// `0o755` (mirrors yamllint's `forbid-explicit-octal`).
-fn is_explicit_octal(text: &str) -> bool {
-    text.len() > 2
-        && text.starts_with("0o")
-        && text.as_bytes()[2..]
-            .iter()
-            .all(|b| (b'0'..=b'7').contains(b))
-}
-
 impl MarkedEventReceiver for Builder {
     fn on_event(&mut self, ev: Event, mark: Marker) {
         if self.overflow || self.too_deep {
@@ -363,33 +280,6 @@ impl MarkedEventReceiver for Builder {
             | Event::DocumentStart
             | Event::DocumentEnd => {}
             Event::Scalar(text, style, anchor, _tag) => {
-                if style == TScalarStyle::Plain {
-                    if is_noncanonical_truthy(&text) {
-                        self.warnings.push(LoadWarning {
-                            span: Span::point(pos),
-                            rule: "yaml[truthy]",
-                            message: format!(
-                                "Truthy value should be `true` or `false` (found `{text}`)"
-                            ),
-                            octal_kind: None,
-                        });
-                    }
-                    if is_implicit_octal(&text) {
-                        self.warnings.push(LoadWarning {
-                            span: Span::point(pos),
-                            rule: "yaml[octal-values]",
-                            message: format!("Forbidden implicit octal value \"{text}\""),
-                            octal_kind: Some(OctalKind::Implicit),
-                        });
-                    } else if is_explicit_octal(&text) {
-                        self.warnings.push(LoadWarning {
-                            span: Span::point(pos),
-                            rule: "yaml[octal-values]",
-                            message: format!("Forbidden explicit octal value \"{text}\""),
-                            octal_kind: Some(OctalKind::Explicit),
-                        });
-                    }
-                }
                 let value = if style == TScalarStyle::Plain {
                     Value::from_plain(text)
                 } else {
@@ -438,7 +328,6 @@ impl MarkedEventReceiver for Builder {
                     ..
                 }) = self.stack.pop()
                 {
-                    self.warn_duplicates(&entries);
                     let entries = expand_merge_keys(entries);
                     // The parser's MappingStart marker points past the first
                     // key; anchor the span at the first key itself so
@@ -470,7 +359,6 @@ impl MarkedEventReceiver for Builder {
                             span: Span::point(pos),
                             rule: "yaml[alias-unresolved]",
                             message: "unresolved YAML alias".to_string(),
-                            octal_kind: None,
                         });
                         Node {
                             value: Value::Null,
@@ -508,51 +396,6 @@ mod tests {
         assert_eq!(root.get("a").unwrap().as_bool(), Some(true));
         assert_eq!(root.get("b").unwrap().as_str(), Some("yes"));
         assert_eq!(root.get("c").unwrap().as_str(), Some("123"));
-    }
-
-    #[test]
-    fn duplicate_keys_are_reported() {
-        let result = parse_str("a: 1\nb: 2\na: 3\n").unwrap();
-        assert_eq!(result.warnings.len(), 1);
-        assert_eq!(result.warnings[0].rule, "yaml[key-duplicates]");
-        assert!(result.warnings[0].message.contains("\"a\""));
-        assert_eq!(result.warnings[0].span.start.line, 3);
-    }
-
-    #[test]
-    fn noncanonical_truthy_spellings_are_reported() {
-        let result = parse_str("a: yes\nb: true\nc: Off\nd: 'no'\ne: false\n").unwrap();
-        let flagged_lines: Vec<u32> = result
-            .warnings
-            .iter()
-            .filter(|w| w.rule == "yaml[truthy]")
-            .map(|w| w.span.start.line)
-            .collect();
-        // `a: yes` (1) and `c: Off` (3) are non-canonical; `b: true` (2)
-        // is already canonical, `d: 'no'` (4) is quoted so it is a plain
-        // string not a boolean, and `e: false` (5) is canonical.
-        assert_eq!(flagged_lines, vec![1, 3]);
-    }
-
-    #[test]
-    fn implicit_and_explicit_octal_values_are_reported() {
-        let result = parse_str("a: 0755\nb: 0o755\nc: '0755'\nd: 8\ne: 018\nf: 010,021\n").unwrap();
-        let octal: Vec<(&str, OctalKind)> = result
-            .warnings
-            .iter()
-            .filter(|w| w.rule == "yaml[octal-values]")
-            .map(|w| (w.message.as_str(), w.octal_kind.unwrap()))
-            .collect();
-        // `a` is implicit octal, `b` is explicit; `c` is quoted so it's a
-        // plain string; `d` has no leading zero; `e` has an `8`, which is
-        // not a valid octal digit; `f` contains a comma so it never looks
-        // like a bare number to begin with (matches yamllint's own
-        // `010,021` "passes" example).
-        assert_eq!(octal.len(), 2);
-        assert_eq!(octal[0].1, OctalKind::Implicit);
-        assert!(octal[0].0.contains("\"0755\""));
-        assert_eq!(octal[1].1, OctalKind::Explicit);
-        assert!(octal[1].0.contains("\"0o755\""));
     }
 
     #[test]

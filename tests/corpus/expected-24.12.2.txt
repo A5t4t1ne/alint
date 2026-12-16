@@ -127,12 +127,25 @@ yaml/broken.yml:4:2: load-failure[runtimeerror] failed to parse YAML: illegal pl
 yaml/duplicate_anchor.yml:5:9: load-failure[composererror] found duplicate anchor 'value'
 yaml/inconsistent.yml:6:5: yaml[indentation] Wrong indentation: expected 2 but found 4
 yaml/long_words.yml:9:161: yaml[line-length] Line too long (173 > 160 characters)
-yaml/text_rules.yml:3:9: yaml[truthy] Truthy value should be `true` or `false` (found `yes`)
 yaml/text_rules.yml:4:8: yaml[octal-values] Forbidden implicit octal value "0644"
 yaml/text_rules.yml:5:17: yaml[octal-values] Forbidden explicit octal value "0o644"
 yaml/text_rules.yml:6:17: yaml[trailing-spaces] Trailing spaces
 yaml/text_rules.yml:7:2: yaml[comments] Missing starting space in comment
-yaml/text_rules.yml:9:1: yaml[key-duplicates] duplicate key "key"
+yaml/text_rules.yml:9:1: yaml[key-duplicates] Duplication of key "key" in mapping
 yaml/text_rules.yml:12:1: yaml[empty-lines] Too many blank lines (3 > 2)
 yaml/text_rules.yml:14:161: yaml[line-length] Line too long (166 > 160 characters)
 yaml/text_rules.yml:15:1: yaml[new-line-at-end-of-file] No new line character at the end of file
+yamllint/rules.yml:4:11: yaml[anchors] Found unused anchor "unused"
+yamllint/rules.yml:6:8: yaml[float-values] Forbidden not a number value ".nan"
+yamllint/rules.yml:7:8: yaml[float-values] Forbidden infinite value "-.inf"
+yamllint/rules.yml:8:15: yaml[float-values] Forbidden scientific notation "1e3"
+yamllint/rules.yml:9:12: yaml[float-values] Forbidden decimal missing 0 prefix ".5"
+yamllint/rules.yml:10:11: yaml[quoted-strings] String value is redundantly quoted with any quotes
+yamllint/rules.yml:12:15: yaml[empty-values] Empty value in flow mapping
+yamllint/rules.yml:13:15: yaml[commas] Too few spaces after comma
+yamllint/rules.yml:14:15: yaml[colons] Too many spaces after colon
+yamllint/rules.yml:16:6: yaml[hyphens] Too many spaces after hyphen
+yamllint/rules.yml:18:14: yaml[truthy] Truthy value should be one of [false, true, yes] (found `on`)
+yamllint/rules.yml:19:1: yaml[key-ordering] Wrong ordering of key "on" in mapping
+yamllint/rules.yml:20:1: yaml[key-ordering] Wrong ordering of key "a_out_of_order" in mapping
+yamllint/rules.yml:23:1: yaml[document-end] Missing document end "..."

@@ -53,6 +53,12 @@ three spots, where PyYAML applies no indentation rule, are relaxed.
    The tokens' own markers are left as they were, so parsing and every
    position derived from events are unaffected.
 
+6. `scan_block_scalar_content_line`: the position moves on by the
+   characters of a block scalar's line, not its bytes. Upstream counts
+   bytes there, so every position after a block scalar line holding a
+   non-ASCII character was off by one column (and one index) per extra
+   byte, for the rest of the file.
+
 ## Updating
 
 To move to a newer yaml-rust2: copy its `src/` over this one, reapply the

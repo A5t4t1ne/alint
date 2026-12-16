@@ -1,0 +1,5 @@
+---
+# Not covered by the corpus's .yamllint additions: no document end
+# needed, and keys in any order.
+zebra: 1
+apple: 'quoted'
