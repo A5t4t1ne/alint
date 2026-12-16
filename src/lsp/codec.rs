@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn unbounded_header_line_is_refused() {
         let mut input = b"Content-Length: ".to_vec();
-        input.extend(std::iter::repeat(b'0').take(MAX_HEADER_LINE * 2));
+        input.extend(std::iter::repeat_n(b'0', MAX_HEADER_LINE * 2));
         let mut reader = io::BufReader::new(&input[..]);
         assert!(read_message(&mut reader).is_err());
     }

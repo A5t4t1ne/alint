@@ -505,7 +505,7 @@ fn scan_comment(line: &str, state: &mut ScanState) -> Option<CommentScan> {
                 '\'' | '"' if opens_a_scalar(previous) => state.open_quote = Some(ch),
                 // YAML only starts a comment at the beginning of a line
                 // or after whitespace: `4#x` is the scalar `4#x`.
-                '#' if last_content_end.map_or(true, |end| end < offset) => {
+                '#' if last_content_end.is_none_or(|end| end < offset) => {
                     comment = Some(CommentScan {
                         offset,
                         column,

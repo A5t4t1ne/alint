@@ -143,7 +143,7 @@ pub fn check(content: &str, options: Indentation) -> Vec<Problem> {
             };
             let explicit_key = matches!(token.1, TokenType::Key)
                 && chars.get(start) == Some(&'?')
-                && chars.get(start + 1).map_or(true, |c| c.is_whitespace());
+                && chars.get(start + 1).is_none_or(|c| c.is_whitespace());
             Tok {
                 ty: token.1,
                 line: mark.line(),

@@ -54,8 +54,9 @@ with and pulls in `rustfmt` and `clippy`, so every checkout, machine and
 pipeline compiles with the same compiler and gets the same lints.
 `.tool-versions` is the asdf equivalent and names the same version.
 
-Note that `rust-version` in `Cargo.toml` is a third, different claim (the
-oldest compiler supported) and is not currently verified by anything.
+`rust-version` in `Cargo.toml` is a different claim: the oldest compiler
+alint supports (1.85, set by clap). CI builds and tests on exactly that
+release, so the claim stays true.
 
 ## Usage
 

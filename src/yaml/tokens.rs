@@ -132,7 +132,7 @@ pub fn scan(content: &str) -> Option<Stream> {
                     && stream
                         .chars
                         .get(start + 1)
-                        .map_or(true, |c| c.is_whitespace())
+                        .is_none_or(|c| c.is_whitespace())
                 {
                     width(1)
                 } else {

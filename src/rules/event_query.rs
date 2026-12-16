@@ -204,7 +204,7 @@ fn is_fqcn(text: &str) -> bool {
 fn has_field(text: &str, field: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     text.match_indices(field).any(|(at, _)| {
-        let before_ok = text[..at].chars().next_back().map_or(true, |c| !word(c));
+        let before_ok = text[..at].chars().next_back().is_none_or(|c| !word(c));
         let after = text[at + field.len()..].trim_start();
         before_ok && after.starts_with(':')
     })

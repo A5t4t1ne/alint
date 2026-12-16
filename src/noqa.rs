@@ -212,7 +212,7 @@ pub fn find_directive(line: &str) -> Option<(usize, Directive)> {
             let word_boundary = after
                 .chars()
                 .next()
-                .map_or(true, |c| !(c.is_ascii_alphanumeric() || c == '_'));
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
             if word_boundary {
                 // The colon is optional upstream: `# noqa: rule` and
                 // `# noqa rule` are the same directive — ansible-lint's
