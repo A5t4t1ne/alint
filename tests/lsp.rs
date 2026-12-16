@@ -8,13 +8,11 @@
 //! shutdown handshake produces the exit code the spec asks for.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Stdio};
 
 use serde_json::{json, Value};
 
-fn binary() -> &'static str {
-    env!("CARGO_BIN_EXE_alint")
-}
+mod common;
 
 fn send(child: &mut Child, message: &Value) {
     let body = serde_json::to_vec(message).unwrap();
@@ -49,7 +47,7 @@ fn receive(reader: &mut BufReader<ChildStdout>) -> Value {
 
 #[test]
 fn the_binary_serves_a_full_session_over_stdio() {
-    let mut child = Command::new(binary())
+    let mut child = common::alint()
         .arg("--lsp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -146,7 +144,7 @@ fn the_binary_serves_a_full_session_over_stdio() {
 
 #[test]
 fn exiting_without_a_shutdown_is_reported_as_a_failure() {
-    let mut child = Command::new(binary())
+    let mut child = common::alint()
         .arg("--lsp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

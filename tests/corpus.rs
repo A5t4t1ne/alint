@@ -37,6 +37,9 @@ use alint::upstream::Upstream;
 const CORPUS: &str = "tests/corpus";
 
 fn findings(upstream: Upstream, config_name: &str) -> String {
+    // Not the ANSIBLE_* variables, roles or config of the machine running
+    // the test: see `alint::env`.
+    alint::env::isolate();
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let corpus = manifest.join(CORPUS);
     let mut config = load_config(&corpus.join(config_name)).expect("the corpus config loads");

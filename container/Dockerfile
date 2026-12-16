@@ -65,7 +65,11 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     && rustup component add rust-src rust-analyzer llvm-tools-preview clippy rustfmt \
     && cargo install --locked cargo-edit cargo-watch cargo-nextest cargo-audit \
         cargo-expand cargo-deny bacon \
-    && rm -rf ${CARGO_HOME}/registry ${CARGO_HOME}/git
+    && rm -rf ${CARGO_HOME}/registry ${CARGO_HOME}/git \
+    && mkdir ${CARGO_HOME}/registry ${CARGO_HOME}/git
+# ^ Recreated empty, as this user: run.sh mounts named volumes here, and a
+#   volume mounted over a path the image lacks comes up owned by root,
+#   which leaves cargo unable to download anything.
 
 RUN curl -fsSL https://claude.ai/install.sh | bash
 

@@ -179,7 +179,7 @@ pub fn select(
             Upstream::parse(value).ok_or_else(|| invalid("--ansible-lint-version", value))?;
         return Ok((upstream, Source::Flag));
     }
-    if let Some(value) = std::env::var(ENV_VAR).ok().filter(|v| !v.trim().is_empty()) {
+    if let Some(value) = crate::env::var(ENV_VAR).filter(|v| !v.trim().is_empty()) {
         let upstream = Upstream::parse(&value).ok_or_else(|| invalid(ENV_VAR, &value))?;
         return Ok((upstream, Source::Environment));
     }

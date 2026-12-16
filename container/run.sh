@@ -23,14 +23,17 @@ fi
 # :Z               : relabels the folder for SELinux (needed on Fedora/RHEL;
 #                    harmless elsewhere). Remove if you share the folder with
 #                    other containers.
+# :U (volumes)     : chowns the cargo cache volumes to the "dev" user. Without
+#                    it a volume created by an older image is owned by root
+#                    and every download fails with "Permission denied".
 # no --cap-drop / no-new-privileges: sudo needs setuid and the default capability
 #                    set; they would break it.
 if ! podman container exists "$NAME"; then
   podman create -it --name "$NAME" \
     --userns=keep-id \
     -v "$HOST_DIR":/workspace:Z \
-    -v alint-dev-cargo-registry:/usr/local/cargo/registry \
-    -v alint-dev-cargo-git:/usr/local/cargo/git \
+    -v alint-dev-cargo-registry:/usr/local/cargo/registry:U \
+    -v alint-dev-cargo-git:/usr/local/cargo/git:U \
     --pids-limit=4096 \
     "$IMAGE" >/dev/null
 fi

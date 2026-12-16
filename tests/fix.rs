@@ -4,7 +4,7 @@
 //! lean on properties rather than examples: whatever the input, fixing
 //! must converge, must not invent new findings, and must be idempotent.
 
-use std::process::Command;
+mod common;
 
 use alint::config::Config;
 use alint::fix::{fix_source, unified_diff};
@@ -261,7 +261,7 @@ fn the_binary_rewrites_files_with_fix() {
         "write",
         "---\n- name: Install   \n  apt:\n    name: nginx\n",
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_alint"))
+    let out = common::alint()
         .arg("--fix")
         .arg(&dir)
         .output()
@@ -283,7 +283,7 @@ fn the_binary_rewrites_files_with_fix() {
 fn the_binary_leaves_files_alone_with_diff() {
     let original = "---\n- name: Install\n  apt:\n    name: nginx\n";
     let dir = scratch("diff", original);
-    let out = Command::new(env!("CARGO_BIN_EXE_alint"))
+    let out = common::alint()
         .args(["--diff", "-q"])
         .arg(&dir)
         .output()
@@ -306,7 +306,7 @@ fn a_clean_tree_needs_no_fixing() {
     let clean =
         "---\n- name: Install nginx\n  ansible.builtin.apt:\n    name: nginx\n    state: present\n";
     let dir = scratch("clean", clean);
-    let out = Command::new(env!("CARGO_BIN_EXE_alint"))
+    let out = common::alint()
         .args(["--diff", "-q"])
         .arg(&dir)
         .output()

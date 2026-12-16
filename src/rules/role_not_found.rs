@@ -371,8 +371,8 @@ fn home_relative(path: &Path) -> String {
         return crate::discovery::display_path(&rel);
     }
     let shown = path.display().to_string();
-    match std::env::var("HOME") {
-        Ok(home) if !home.is_empty() && shown.starts_with(&home) => {
+    match crate::env::var("HOME") {
+        Some(home) if !home.is_empty() && shown.starts_with(&home) => {
             format!("~{}", &shown[home.len()..])
         }
         _ => shown,
