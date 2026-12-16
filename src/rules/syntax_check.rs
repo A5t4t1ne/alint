@@ -1490,7 +1490,7 @@ fn role_include_error(
     }
     let truthy = |node: Option<&Node>| node.is_some_and(Node::py_truthy);
     if let Some((_, apply)) = option("apply") {
-        if !include && apply.map_or(true, Node::py_truthy) {
+        if !include && apply.is_none_or(Node::py_truthy) {
             return Some(specific(
                 key.span,
                 format!("Invalid options for {action}: apply"),

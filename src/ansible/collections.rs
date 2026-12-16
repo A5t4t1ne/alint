@@ -1676,7 +1676,7 @@ fn parse_python_literal(text: &str) -> Option<String> {
     let formatted = text[..prefix_len].contains(['f', 'F']);
     let body = &text[prefix_len..];
     let quote = body.chars().next().filter(|c| *c == '\'' || *c == '"')?;
-    let triple: String = std::iter::repeat(quote).take(3).collect();
+    let triple: String = std::iter::repeat_n(quote, 3).collect();
     let (delimiter, inner) = if body.starts_with(&triple) {
         (triple.as_str(), &body[3..])
     } else {

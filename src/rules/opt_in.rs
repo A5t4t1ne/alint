@@ -52,7 +52,7 @@ impl Rule for NoSameOwnerRule {
         let found = match module {
             // Unless delegated, `archive` (on by default) keeps both.
             "synchronize" | "ansible.posix.synchronize" => {
-                let archive = arg("archive").map_or(true, Node::py_truthy);
+                let archive = arg("archive").is_none_or(Node::py_truthy);
                 task.get("delegate_to").is_none()
                     && (arg("owner").map_or(archive, Node::py_truthy)
                         || arg("group").map_or(archive, Node::py_truthy))

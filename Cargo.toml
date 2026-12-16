@@ -2,7 +2,11 @@
 name = "alint"
 version = "0.1.7"
 edition = "2021"
-rust-version = "1.75"
+# The oldest Rust that builds and tests alint (clap 4.6 needs 1.85), checked
+# in CI. Resolver 3 keeps `cargo update` from choosing dependency versions
+# that need a newer Rust than this.
+rust-version = "1.85"
+resolver = "3"
 description = "A fast, memory-frugal Ansible linter written in Rust"
 license = "MIT"
 
