@@ -8,32 +8,27 @@ reasoning. Anything already shipped is recorded at the bottom.
 
 ## Tier 1 — infrastructure gaps (cheap, and everything else rests on them)
 
-### CI — nothing exists today
-No workflow at all. With 237 tests and a *generated* source file, this is
-the biggest structural hole in the project. A first workflow wants four
-jobs:
+### ~~CI — nothing exists today~~ — DONE
+`.forgejo/workflows/ci.yml` runs `scripts/ci.sh` on Codeberg's hosted
+runners, in three jobs: fmt + clippy (`-D warnings`) + tests + Rust
+version consistency; the tests on `rust-version` (1.85, which clap
+sets: the old 1.75 claim was never true); and a drift check that
+regenerates `keyword_types.rs` with the ansible-core its header names and
+fails on any difference.
 
-- `cargo test` + `cargo clippy --all-targets -- -D warnings` +
-  `cargo fmt --check`. All three pass as of the formatting pass, so this
-  job starts green rather than needing a cleanup first.
-- **Spec drift check**: re-run `tools/gen-keyword-types.py` against a
-  pinned ansible-core and fail on a diff. Nothing currently notices when
-  a new ansible-core adds keywords, so `keyword` silently decays. (Module
-  argument specs no longer need this: they are read from the installed
-  ansible-core at lint time.)
+The generator pipes its output through `rustfmt --edition 2021` so the
+committed table matches what `cargo fmt` produces. That coupling is
+deliberate and load-bearing: without it, `cargo fmt` would reformat the
+generated file and the drift check would then fail against a file nobody
+edited. Keep it if the generator is ever rewritten.
 
-  The generator pipes its output through `rustfmt --edition 2021` so the
-  committed table matches what `cargo fmt` produces. That coupling is
-  deliberate and load-bearing: without it, `cargo fmt` would reformat the
-  generated file and this drift check would then fail against a file
-  nobody edited. Keep it if the generator is ever rewritten.
-- **MSRV check** against the declared `rust-version = "1.75"`, which is
-  still unverified. The build toolchain is now pinned
-  (`rust-toolchain.toml` / `.tool-versions`, both at 1.95.0), but that
-  pins what we *build* with, not the oldest compiler we *claim*. Nobody
-  has ever compiled this on 1.75, so the claim is a guess. Either check
-  it in CI (`cargo +1.75.0 check`) or drop it to whatever CI proves.
-- Half a day, and it stops every other item on this list from rotting.
+Still open:
+- The drift check catches hand edits and generator changes, not a *new*
+  ansible-core adding keywords: noticing that means regenerating against
+  the newest release on a schedule (ansible-core 2.22+ needs Python
+  3.13, which the default runner image does not have).
+- No macOS runner on Codeberg. `scripts/ci.sh` runs on macOS; run it
+  there before a release.
 
 ### ~~`LICENSE` file is missing~~ — DONE
 MIT, `Copyright (c) 2026 A5t4t1ne`, matching the pseudonymous git
