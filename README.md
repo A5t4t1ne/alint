@@ -30,7 +30,8 @@ Failed: 26 error(s), 0 warning(s) in 3 file(s) scanned (300µs)
 3. **Memory.** Nothing about a file outlives its lint. Each worker thread
    holds at most one file's content and parse tree at a time, so peak
    memory is `O(threads × largest file)` — independent of repository
-   size. Linting ~25,000 tasks peaks well under 20 MiB.
+   size. Linting ~25,000 tasks peaks at 25 MiB on one thread, 35 MiB on
+   eight.
 
 ## Building and installing
 
@@ -964,17 +965,21 @@ extracted independently, so nothing needs to special-case that.
 
 `scripts/bench.sh` generates a synthetic repository (default 500 roles /
 1,500 files / ~25,500 tasks) and times both linters on it. Measured on
-this machine (Linux, 2026-07):
+this machine (Linux, 8 threads, 2026-12):
 
 | | wall time | peak RSS |
 |---|---|---|
-| alint 0.1.0 | **0.11 s** | **12 MiB** |
-| ansible-lint 26.4.0 (ansible-core 2.21.1) | 371 s | 404 MiB |
+| alint 0.1.7 | **0.20 s** | **35 MiB** |
+| ansible-lint 26.11.1 (ansible-core 2.21.7) | 193 s | 352 MiB |
 
-That is ~3,400× faster using ~34× less memory. The comparison is not
+That is ~950× faster using ~10× less memory. The comparison is not
 rule-for-rule identical (ansible-lint runs more rules, including a full
 ansible-core syntax check), but it reflects the honest end-to-end cost
 of linting the same tree in CI.
+
+Peak memory is the kernel's own figure (`getrusage`) for the largest
+process. Figures before 2026-12 came from sampling `/proc` every 50 ms,
+which missed most of a run as short as alint's and under-reported it.
 
 ## Security
 

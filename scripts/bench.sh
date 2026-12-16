@@ -37,35 +37,34 @@ echo "corpus ready: $files files, ~$tasks tasks"
 echo
 
 # Wall time and peak RSS of a command, tolerant of nonzero exit codes
-# (a linter finding violations exits 2 by design).
+# (a linter finding violations exits 2 by design). The peak comes from the
+# kernel's own accounting (getrusage) once the command has exited, not from
+# sampling while it runs, which missed most of a run as short as alint's;
+# it is that of the largest single process the command started. Works the
+# same on Linux and macOS, unlike /proc or `date +%N`.
 measure() {
-    local label="$1"
-    shift
-    local start end rss
-    start=$(date +%s.%N)
-    "$@" >/dev/null 2>&1 &
-    local pid=$!
-    rss=0
-    while kill -0 "$pid" 2>/dev/null; do
-        local now
-        now=$(awk '/VmHWM/ {print $2}' "/proc/$pid/status" 2>/dev/null || echo 0)
-        [ "${now:-0}" -gt "$rss" ] && rss=$now
-        sleep 0.05
-    done
-    wait "$pid" || true
-    end=$(date +%s.%N)
-    printf "%s: %.2fs wall, %d MiB peak RSS\n" "$label" \
-        "$(echo "$end $start" | awk '{print $1-$2}')" "$((rss / 1024))"
+    python3 - "$@" <<'PY'
+import resource, subprocess, sys, time
+
+label, command = sys.argv[1], sys.argv[2:]
+start = time.perf_counter()
+subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+wall = time.perf_counter() - start
+peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+if sys.platform != "darwin":
+    peak *= 1024  # Linux reports kilobytes, macOS bytes
+print(f"{label}: {wall:.2f}s wall, {peak / 2**20:.0f} MiB peak RSS")
+PY
 }
 
-cargo build --release --quiet --manifest-path "$here/Cargo.toml"
+cargo build --release --locked --quiet --manifest-path "$here/Cargo.toml"
 echo "== alint =="
 "$here/target/release/alint" --no-color -q "$corpus" | tail -2 || true
 measure "alint" "$here/target/release/alint" --no-color -q "$corpus"
 
 if command -v ansible-lint >/dev/null 2>&1; then
     echo
-    echo "== ansible-lint ($(ansible-lint --version 2>/dev/null | head -1)) =="
+    echo "== ansible-lint ($(ansible-lint --nocolor --version 2>/dev/null | head -1)) =="
     measure "ansible-lint" ansible-lint -q "$corpus"
 else
     echo
