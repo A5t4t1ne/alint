@@ -58,6 +58,16 @@ pipeline compiles with the same compiler and gets the same lints.
 alint supports (1.85, set by clap). CI builds and tests on exactly that
 release, so the claim stays true.
 
+### Checks before pushing
+
+`scripts/ci.sh` runs what CI runs, the same way on Linux and macOS:
+`cargo fmt --check`, clippy with `-D warnings`, the tests, and a check that
+the Rust version is named the same in every file that names it.
+`scripts/ci.sh all` adds the tests on the oldest supported Rust and a
+check that the generated `src/ansible/keyword_types.rs` is still what
+its generator makes. CI (`.forgejo/workflows/ci.yml`, on Codeberg's
+amd64 Linux runners) calls nothing else.
+
 ## Usage
 
 ```console

@@ -6,7 +6,9 @@
 # Pinned, every machine and pipeline gets the same compiler and the same
 # lints; bumping is a deliberate commit that fixes whatever new lints say.
 #
-# Bump it together with `.tool-versions`.
+# Bump it together with `.tool-versions` and `RUST_VERSION` in
+# container/Dockerfile; `scripts/ci.sh versions` (run in CI) fails when
+# they disagree.
 #
 # The `components` line is what makes `cargo fmt` and `cargo clippy`
 # available everywhere, which matters because the generated keyword table
@@ -18,7 +20,7 @@
 # `.tool-versions` beside it is the asdf equivalent.
 #
 # This is *not* the same thing as `rust-version` in Cargo.toml. That
-# declares the oldest compiler the crate claims to support; this says which compiler we actually build with.
+# declares the oldest compiler the crate supports (CI tests on it); this says which compiler we actually build with.
 
 [toolchain]
 channel = "1.100.1"
