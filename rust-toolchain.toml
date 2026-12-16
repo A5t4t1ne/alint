@@ -1,0 +1,25 @@
+# The toolchain this project builds with.
+#
+# An exact version rather than `stable`. Clippy runs with `-D warnings`,
+# and every Rust release adds lints, so under `stable` a new release could
+# fail the build with no change to the code, on one machine before another.
+# Pinned, every machine and pipeline gets the same compiler and the same
+# lints; bumping is a deliberate commit that fixes whatever new lints say.
+#
+# Bump it together with `.tool-versions`.
+#
+# The `components` line is what makes `cargo fmt` and `cargo clippy`
+# available everywhere, which matters because the generated keyword table
+# is formatted by rustfmt (see tools/gen-keyword-types.py) and would
+# otherwise drift from what `cargo fmt` produces.
+#
+# NOTE: this file is a rustup feature. Where Rust comes from asdf, a
+# distro package or Nix, rustup never runs and this file is ignored.
+# `.tool-versions` beside it is the asdf equivalent.
+#
+# This is *not* the same thing as `rust-version` in Cargo.toml. That
+# declares the oldest compiler the crate claims to support; this says which compiler we actually build with.
+
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

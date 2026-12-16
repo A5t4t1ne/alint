@@ -35,20 +35,24 @@ Failed: 26 error(s), 0 warning(s) in 3 file(s) scanned (300µs)
 ## Building and installing
 
 ```sh
-cargo build --release                                     # from a checkout
-cargo install --git https://codeberg.org/A5t4t1ne/alint   # from anywhere
+cargo build --release --locked                                     # from a checkout
+cargo install --locked --git https://codeberg.org/A5t4t1ne/alint   # from anywhere
 ```
+
+`--locked` builds with the dependency versions in `Cargo.lock`, the ones
+the tests ran against. Without it cargo picks the newest compatible
+version of every dependency at install time, so two installs a week apart
+can be different programs.
 
 `cargo install` puts `alint` in `~/.cargo/bin`, which is what the
 [editor integration](#editor-integration-lsp) expects on `PATH`. Add
 `--force` when reinstalling, since the version number alone will not tell
 cargo that anything changed.
 
-`rust-toolchain.toml` tracks `stable` and pulls in `rustfmt` and
-`clippy`, so a fresh checkout has the tooling the project expects.
-`.tool-versions` is the asdf equivalent, naming a concrete version
-because asdf cannot express "stable" — treat it as a known-good floor
-rather than a match for whatever rustup resolves.
+`rust-toolchain.toml` pins the exact Rust release the project builds
+with and pulls in `rustfmt` and `clippy`, so every checkout, machine and
+pipeline compiles with the same compiler and gets the same lints.
+`.tool-versions` is the asdf equivalent and names the same version.
 
 Note that `rust-version` in `Cargo.toml` is a third, different claim (the
 oldest compiler supported) and is not currently verified by anything.

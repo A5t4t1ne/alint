@@ -1,5 +1,9 @@
 //! End-to-end tests over the demo project: full pipeline from file
 //! content to filtered violations, exactly as the binary drives it.
+//!
+//! A test that lints files calls [`alint::env::isolate`] first (the
+//! helpers below do), so that the `ANSIBLE_*` variables, roles and
+//! config of the machine running it cannot change what it finds.
 
 use std::path::PathBuf;
 
@@ -13,6 +17,7 @@ fn demo_dir() -> PathBuf {
 }
 
 fn lint_demo(config: &Config) -> alint::runner::Summary {
+    alint::env::isolate();
     let rules = active_rules(config.profile, config.extra_checks, |id, tags| {
         config.is_enabled_extra(id, id, tags)
     });
@@ -105,6 +110,7 @@ fn basic_profile_excludes_safety_rules() {
 
 #[test]
 fn exclude_paths_prunes_files() {
+    alint::env::isolate();
     let config = Config {
         exclude_paths: vec!["demo/roles".into()],
         ..Config::default()
@@ -125,6 +131,7 @@ fn exclude_paths_prunes_files() {
 
 #[test]
 fn severity_mapping_respects_warn_list_end_to_end() {
+    alint::env::isolate();
     let config = Config {
         warn_list: vec!["experimental".into(), "fqcn".into()],
         ..Config::default()
@@ -149,6 +156,7 @@ fn severity_mapping_respects_warn_list_end_to_end() {
 /// only ones worth driving through a real directory.
 #[test]
 fn collection_layout_checks_read_the_directory() {
+    alint::env::isolate();
     let dir = std::env::temp_dir().join(format!("alint-galaxy-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let manifest = "---\nnamespace: acme\nname: infra\nversion: 1.0.0\nrepository: https://example.com/acme/infra\nlicense: MIT\ntags:\n  - linux\n";
@@ -208,6 +216,7 @@ fn rules_of(summary: &alint::runner::Summary) -> Vec<&str> {
 /// opt-in; this pins that down against a careless profile assignment.
 #[test]
 fn the_only_upstream_less_rule_is_opt_in() {
+    alint::env::isolate();
     let default_config = Config::default().merge_cli(None, &[], &[], &[]);
     let default_rules = active_rules(
         default_config.profile,
@@ -266,6 +275,7 @@ fn the_only_upstream_less_rule_is_opt_in() {
 /// though ansible-lint has them: its default run would never report them.
 #[test]
 fn upstream_opt_in_rules_are_opt_in() {
+    alint::env::isolate();
     let default_config = Config::default().merge_cli(None, &[], &[], &[]);
     let default_rules = active_rules(
         default_config.profile,
@@ -290,6 +300,7 @@ fn upstream_opt_in_rules_are_opt_in() {
 /// standing in for ansible-core (`tests/fixtures/ansible_core`), so these
 /// tests do not depend on what the machine running them has installed.
 fn with_fixture_core(config: Config) -> Config {
+    alint::env::isolate();
     let core =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ansible_core/ansible");
     Config {
@@ -345,6 +356,7 @@ fn argument_findings_are_warnings_under_the_default_config() {
 /// among what a `requirements.yml` installs.
 #[test]
 fn roles_ansible_would_not_find_are_reported_under_extra() {
+    alint::env::isolate();
     let dir = std::env::temp_dir().join(format!("alint-role-not-found-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     let write = |rel: &str, content: &str| {

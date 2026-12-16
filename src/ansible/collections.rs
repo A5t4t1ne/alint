@@ -344,7 +344,7 @@ impl Collections {
     /// Whether modules may also come from somewhere alint does not look:
     /// `ANSIBLE_LIBRARY`, or `library` in `ansible.cfg`.
     pub fn has_custom_library(&self) -> bool {
-        std::env::var_os("ANSIBLE_LIBRARY").is_some()
+        crate::env::var_os("ANSIBLE_LIBRARY").is_some()
             || ansible_cfg_value(&self.project_dir, &["library"]).is_some()
     }
 
@@ -358,8 +358,9 @@ impl Collections {
         if !self.project_dir.join("galaxy.yml").is_file() {
             dirs.push(self.project_dir.join("plugins/modules"));
         }
-        dirs.push(PathBuf::from(expand("~/.ansible/plugins/modules")));
-        dirs.push(PathBuf::from("/usr/share/ansible/plugins/modules"));
+        dirs.extend(machine_defaults(
+            "~/.ansible/plugins/modules:/usr/share/ansible/plugins/modules",
+        ));
         dirs.iter().any(|dir| {
             ["", ".py", ".ps1", ".sh"]
                 .iter()
@@ -374,16 +375,13 @@ impl Collections {
     /// (the second is where it installs `requirements.yml`).
     pub fn roles_paths(&self) -> &[PathBuf] {
         self.roles_paths.get_or_init(|| {
-            let mut paths = if let Ok(value) = std::env::var("ANSIBLE_ROLES_PATH") {
+            let mut paths = if let Some(value) = crate::env::var("ANSIBLE_ROLES_PATH") {
                 split_path_list(&value, None)
             } else if let Some((cfg, value)) = ansible_cfg_value(&self.project_dir, &["roles_path"])
             {
                 split_path_list(&value, cfg.parent())
             } else {
-                split_path_list(
-                    "~/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles",
-                    None,
-                )
+                machine_defaults("~/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles")
             };
             paths.push(self.project_dir.join("roles"));
             paths.push(self.project_dir.join(".ansible/roles"));
@@ -767,9 +765,8 @@ impl Locations {
 /// `ANSIBLE_COLLECTIONS_PATH` (or its older plural spelling), else
 /// `collections_path` from `ansible.cfg`, else Ansible's default.
 fn configured_paths(project_dir: &Path) -> Vec<PathBuf> {
-    let from_env = std::env::var("ANSIBLE_COLLECTIONS_PATH")
-        .or_else(|_| std::env::var("ANSIBLE_COLLECTIONS_PATHS"))
-        .ok();
+    let from_env = crate::env::var("ANSIBLE_COLLECTIONS_PATH")
+        .or_else(|| crate::env::var("ANSIBLE_COLLECTIONS_PATHS"));
     if let Some(value) = from_env {
         return split_path_list(&value, None);
     }
@@ -778,16 +775,23 @@ fn configured_paths(project_dir: &Path) -> Vec<PathBuf> {
     {
         return split_path_list(&value, cfg.parent());
     }
-    split_path_list(
-        "~/.ansible/collections:/usr/share/ansible/collections",
-        None,
-    )
+    machine_defaults("~/.ansible/collections:/usr/share/ansible/collections")
+}
+
+/// One of Ansible's built-in default path lists. These name places on
+/// this machine rather than in the project, so an isolated run (see
+/// [`crate::env`]) has none.
+fn machine_defaults(list: &str) -> Vec<PathBuf> {
+    if crate::env::isolated() {
+        return Vec::new();
+    }
+    split_path_list(list, None)
 }
 
 /// `ANSIBLE_COLLECTIONS_SCAN_SYS_PATH`: Ansible's switch for whether
 /// Python's own path is searched for collections. On unless turned off.
 fn scan_sys_path() -> bool {
-    !std::env::var("ANSIBLE_COLLECTIONS_SCAN_SYS_PATH").is_ok_and(|value| {
+    !crate::env::var("ANSIBLE_COLLECTIONS_SCAN_SYS_PATH").is_some_and(|value| {
         matches!(
             value.to_ascii_lowercase().as_str(),
             "false" | "no" | "0" | "off"
@@ -816,7 +820,7 @@ fn split_path_list(value: &str, base: Option<&Path>) -> Vec<PathBuf> {
 /// `~` and `$VAR`/`${VAR}` expansion, as Ansible applies to path
 /// settings.
 fn expand(text: &str) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
+    let home = crate::env::var("HOME").unwrap_or_default();
     let text = match text.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
         _ => text.to_string(),
@@ -844,8 +848,8 @@ fn expand(text: &str) -> String {
         if braced && chars.peek() == Some(&'}') {
             chars.next();
         }
-        match std::env::var(&name) {
-            Ok(value) if !name.is_empty() => out.push_str(&value),
+        match crate::env::var(&name) {
+            Some(value) if !name.is_empty() => out.push_str(&value),
             // Unset variables are left as written, like Python's
             // `os.path.expandvars`.
             _ => {
@@ -867,8 +871,8 @@ fn expand(text: &str) -> String {
 /// `ansible.cfg` Ansible would read — `ANSIBLE_CONFIG`, else the
 /// project's, else `~/.ansible.cfg`, else `/etc/ansible/ansible.cfg`.
 fn ansible_cfg_value(project_dir: &Path, keys: &[&str]) -> Option<(PathBuf, String)> {
-    let home = std::env::var("HOME").map(PathBuf::from).ok();
-    let from_env = std::env::var("ANSIBLE_CONFIG").ok().map(|value| {
+    let home = crate::env::var("HOME").map(PathBuf::from);
+    let from_env = crate::env::var("ANSIBLE_CONFIG").map(|value| {
         let path = PathBuf::from(expand(&value));
         if path.is_dir() {
             path.join("ansible.cfg")
@@ -880,7 +884,7 @@ fn ansible_cfg_value(project_dir: &Path, keys: &[&str]) -> Option<(PathBuf, Stri
         .into_iter()
         .chain([project_dir.join("ansible.cfg")])
         .chain(home.map(|home| home.join(".ansible.cfg")))
-        .chain([PathBuf::from("/etc/ansible/ansible.cfg")]);
+        .chain((!crate::env::isolated()).then(|| PathBuf::from("/etc/ansible/ansible.cfg")));
     // Only the first config file that exists is read — Ansible does not
     // layer them.
     let cfg = candidates.into_iter().find(|path| path.is_file())?;
@@ -961,11 +965,11 @@ fn find_python_site_dirs() -> Vec<PathBuf> {
     // and IDEs set the variable only) — after the scripts' own
     // interpreters, which are what ansible-lint itself runs on.
     for variable in ["VIRTUAL_ENV", "CONDA_PREFIX"] {
-        if let Some(prefix) = std::env::var_os(variable).filter(|v| !v.is_empty()) {
+        if let Some(prefix) = crate::env::var_os(variable).filter(|v| !v.is_empty()) {
             prefixes.push(PathBuf::from(prefix));
         }
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = crate::env::var_os("HOME").map(PathBuf::from);
     site_dirs(&prefixes, &versions, home.as_deref())
 }
 
@@ -1079,7 +1083,7 @@ fn python_version_dirs(lib: &Path) -> Vec<PathBuf> {
 }
 
 fn which(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    let path = crate::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(program))
         .find(|candidate| candidate.is_file())
@@ -2235,6 +2239,9 @@ mod tests {
     #[test]
     #[ignore]
     fn every_installed_module() {
+        // About this machine, so it reads the real environment; run it on
+        // its own, as above, or the other tests would see it too.
+        crate::env::set_isolated(false);
         let collections = Collections::for_project(std::env::current_dir().unwrap());
         let locations = collections.locations();
         eprintln!(
