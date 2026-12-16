@@ -1818,8 +1818,10 @@ impl<T: Iterator<Item = char>> Scanner<T> {
             self.buffer.push_back(c).unwrap();
 
             // We need to manually update our position; we haven't called a `skip` function.
-            self.mark.col += line_buffer.len();
-            self.mark.index += line_buffer.len();
+            // ALINT PATCH: in chars, as everywhere else, not in bytes.
+            let read = line_buffer.chars().count();
+            self.mark.col += read;
+            self.mark.index += read;
 
             // We can now append our bytes to our `string`.
             string.reserve(line_buffer.len());

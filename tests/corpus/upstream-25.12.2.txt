@@ -20,13 +20,13 @@ includes/not_a_list.yml:4:1: syntax-check[specific][/]: included task files must
 includes/shared.yml:3: name[missing][/]: All tasks should be named.
 includes/static_setup.yml:3:3: syntax-check[specific][/]: 'delegate_to' is not a valid attribute for a TaskInclude
 inventory/hosts.yml:1: schema[inventory][/]: $.all Additional properties are not allowed ('foo' was unexpected). See https://docs.ansible.com/projects/ansible/latest/inventory_guide/intro_inventory.html
-no_such_include.yml:1: load-failure[filenotfounderror][/]: [Errno 2] No such file or directory: '/tmp/claude-1000/s/171878164250/scratchpad/corpus-25.12.2-HEdB/no_such_include.yml' (warning)
+no_such_include.yml:1: load-failure[filenotfounderror][/]: [Errno 2] No such file or directory: '/tmp/claude-1000/s/171878164250/scratchpad/corpus-25.12.2-Tv77/no_such_include.yml' (warning)
 playbooks/aliased_task.yml:7: risky-file-permissions: File permissions unset or incorrect.
 playbooks/args.yml:6: args[module][/]: Unsupported parameters for (basic.py) module: stat. Supported parameters include: _diff_peek, _original_basename, access_time, access_time_format, attributes, follow, force, group, mode, modification_time, modification_time_format, owner, path, recurse, selevel, serole, setype, seuser, src, state, unsafe_writes (attr, dest, name). (warning)
 playbooks/args.yml:10: args[module][/]: value of state must be one of: absent, directory, file, hard, link, touch, got: presnt (warning)
 playbooks/args.yml:10: risky-file-permissions: File permissions unset or incorrect.
 playbooks/args.yml:14: args[module][/]: missing required arguments: path (warning)
-playbooks/args_mutex.yml:7: args[module][/]: Module arguments {'cmd', 'argv'} are mutually exclusive (warning)
+playbooks/args_mutex.yml:7: args[module][/]: Module arguments {'argv', 'cmd'} are mutually exclusive (warning)
 playbooks/bare_vars.yml:1: schema[playbook][/]: $[0].tasks[0].with_items 'my_list' does not match '^\\{[\\{%](.|[\r\n])*[\\}%]\\}$'[/]
 playbooks/bare_vars.yml:8: deprecated-bare-vars: Possible bare variable 'my_list' used in a 'with_items' loop. You should use the full variable syntax ('{{ my_list }}') or convert it to a list if that is not really a variable.
 playbooks/become.yml:7:18: schema[playbook][/]: 'become_method' must be one of the currently available values: ansible.builtin.runas, ansible.builtin.su, ansible.builtin.sudo, ansible.netcommon.enable, community.general.doas, community.general.dzdo, community.general.ksu, community.general.machinectl, community.general.pbrun, community.general.pfexec, community.general.pmrun, community.general.run0, community.general.sesu, community.general.sudosu, containers.podman.podman_unshare
@@ -89,7 +89,7 @@ playbooks/misc.yml:42:13: no-handler: Tasks that run when changed should likely 
 playbooks/misc.yml:43: key-order[task][/]: You can improve the task key order to: name, ansible.builtin.debug
 playbooks/misc.yml:46: no-relative-paths: The src argument should not use a relative path.
 playbooks/misc.yml:51: risky-file-permissions: File permissions unset or incorrect.
-playbooks/missing_role.yml:8:7: syntax-check[specific][/]: the role 'not_installed_role' was not found in /tmp/claude-1000/s/171878164250/scratchpad/corpus-25.12.2-HEdB/playbooks/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-25.12.2-HEdB/.ansible/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-25.12.2-HEdB/roles:/home/dave/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-25.12.2-HEdB/playbooks
+playbooks/missing_role.yml:8:7: syntax-check[specific][/]: the role 'not_installed_role' was not found in /tmp/claude-1000/s/171878164250/scratchpad/corpus-25.12.2-Tv77/playbooks/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-25.12.2-Tv77/.ansible/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-25.12.2-Tv77/roles:/home/dave/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles:/tmp/claude-1000/s/171878164250/scratchpad/corpus-25.12.2-Tv77/playbooks
 playbooks/moves.yml:6: schema[moves][/]: with_flattened was moved to with_community.general.flattened in 2.10
 playbooks/moves.yml:11: schema[moves][/]: with_cartesian was moved to with_community.general.flattened in 2.10
 playbooks/new_rules.yml:8:14: no-tabs: Most files should not contain tabs.
@@ -148,7 +148,6 @@ second occurrence
   in "<unicode string>", line 5, column 9 (warning)
 yaml/inconsistent.yml:6: yaml[indentation][/]: Wrong indentation: expected 2 but found 4
 yaml/long_words.yml:9: yaml[line-length]: Line too long (173 > 160 characters)
-yaml/text_rules.yml:3: yaml[truthy][/]: Truthy value should be one of [false, true]
 yaml/text_rules.yml:4: yaml[octal-values]: Forbidden implicit octal value "0644"
 yaml/text_rules.yml:5: yaml[octal-values]: Forbidden explicit octal value "0o644"
 yaml/text_rules.yml:6: yaml[trailing-spaces]: Trailing spaces
@@ -157,3 +156,17 @@ yaml/text_rules.yml:9: yaml[key-duplicates]: Duplication of key "key" in mapping
 yaml/text_rules.yml:12: yaml[empty-lines]: Too many blank lines (3 > 2)
 yaml/text_rules.yml:14: yaml[line-length]: Line too long (166 > 160 characters)
 yaml/text_rules.yml:15: yaml[new-line-at-end-of-file]: No new line character at the end of file
+yamllint/rules.yml:4: yaml[anchors][/]: Found unused anchor "unused"
+yamllint/rules.yml:6: yaml[float-values]: Forbidden not a number value ".nan"
+yamllint/rules.yml:7: yaml[float-values]: Forbidden infinite value "-.inf"
+yamllint/rules.yml:8: yaml[float-values]: Forbidden scientific notation "1e3"
+yamllint/rules.yml:9: yaml[float-values]: Forbidden decimal missing 0 prefix ".5"
+yamllint/rules.yml:10: yaml[quoted-strings]: String value is redundantly quoted with any quotes
+yamllint/rules.yml:12: yaml[empty-values]: Empty value in flow mapping
+yamllint/rules.yml:13: yaml[commas][/]: Too few spaces after comma
+yamllint/rules.yml:14: yaml[colons][/]: Too many spaces after colon
+yamllint/rules.yml:16: yaml[hyphens][/]: Too many spaces after hyphen
+yamllint/rules.yml:18: yaml[truthy][/]: Truthy value should be one of [false, true, yes]
+yamllint/rules.yml:19: yaml[key-ordering]: Wrong ordering of key "on" in mapping
+yamllint/rules.yml:20: yaml[key-ordering]: Wrong ordering of key "a_out_of_order" in mapping
+yamllint/rules.yml:23: yaml[document-end]: Missing document end "..."

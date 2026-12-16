@@ -28,7 +28,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use alint::ansible::collections::Collections;
-use alint::config::load_config;
+use alint::config::{discover_yamllint, load_config, load_yamllint};
 use alint::discovery::discover_in;
 use alint::rules::active_rules;
 use alint::runner::lint_files;
@@ -41,6 +41,9 @@ fn findings(upstream: Upstream, config_name: &str) -> String {
     let corpus = manifest.join(CORPUS);
     let mut config = load_config(&corpus.join(config_name)).expect("the corpus config loads");
     config.upstream = upstream;
+    if let Some(path) = discover_yamllint(&corpus) {
+        config.yamllint = load_yamllint(&path).expect("the corpus .yamllint loads");
+    }
     let fixtures = manifest.join("tests/fixtures");
     // No JSON schemas: the fixture ones are stand-ins too small to say
     // anything about real files, and the validator has its own tests.
