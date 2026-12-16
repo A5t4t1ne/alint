@@ -34,6 +34,20 @@ Failed: 26 error(s), 0 warning(s) in 3 file(s) scanned (300µs)
 
 ## Building and installing
 
+Each tagged release on Codeberg carries prebuilt binaries, with a
+`SHA256SUMS` file:
+
+| Archive | Runs on |
+|---|---|
+| `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` | any Linux with glibc 2.17 or newer: RHEL/CentOS 7+, Ubuntu 14.04+, Debian 8+ |
+| `aarch64-apple-darwin` | macOS 11+ on Apple silicon |
+| `x86_64-apple-darwin` | macOS 10.12+ on Intel |
+
+All four come from one Linux build (`scripts/release.sh`, through
+cargo-zigbuild), so they do not depend on what the build machine ran.
+There is no musl build, for Alpine and similar: musl's allocator does
+not scale across threads, so build from source there.
+
 ```sh
 cargo build --release --locked                                     # from a checkout
 cargo install --locked --git https://codeberg.org/A5t4t1ne/alint   # from anywhere

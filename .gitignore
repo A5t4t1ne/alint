@@ -1,3 +1,4 @@
 /target
 /.ansible
 /tests/corpus/.ansible
+/dist
