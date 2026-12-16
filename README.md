@@ -1140,9 +1140,7 @@ Worth knowing before you rely on it:
   it references and upstream lints none of them.
 - **`var-naming`'s pattern is fixed** at `^[a-z_][a-z0-9_]*$`. Upstream's
   `var_naming_pattern` config key is not read, so a project with a
-  different house style has to skip the rule outright. (Supporting it
-  means either taking a regex dependency or accepting a restricted
-  pattern subset — alint has no regex engine by design.)
+  different house style has to skip the rule outright.
 - **`args` needs what it checks against to be installed**: ansible-core
   for builtin modules, the collection for the rest, and checks only as
   far as their documentation describes them (see [Module argument
@@ -1153,33 +1151,21 @@ Worth knowing before you rely on it:
   list is updated.
 - **No stdin input**, so `pre-commit` and editor pipelines have to go
   through real files.
-- **`.yamllint`'s `extends:` is not resolved in general**; the bundled
-  ansible-lint overlay is assumed as the base. This is visible where the
-  two bases disagree: a project writing `extends: default` means
-  yamllint's own numbers, so `comments` wants **2** spaces before an
-  inline comment where ansible-lint's overlay wants 1. Spell the option
-  out (`comments: {min-spaces-from-content: 2}`) and alint will honor
-  it. One specific case *is* handled: `extends: default` (or `relaxed`,
-  which itself extends `default`) inherits yamllint's own
-  `octal-values: disable`, which — per how ansible-lint actually merges
-  a project's `.yamllint` — *replaces* its overlay's forced-on setting
-  rather than leaving it in place. Since that shape is close to
-  universal in real `.yamllint` files, alint reproduces it directly:
-  `octal-values` reads as off under `extends: default`/`relaxed` unless
-  the project's own file reconfigures it, matching ansible-lint's actual
-  behavior rather than its overlay's nominal default.
 - **The language server reloads config only when it is saved in the
-  editor** — an external `git checkout` is not noticed.
+  editor** — an external `git checkout` is not noticed. (The server
+  handles `workspace/didChangeWatchedFiles` but does not yet register
+  for it, so few editors send it.)
 
 ## Roadmap
 
 `todo_next.md` carries the full list with effort and risk notes. The
 short version, in order of leverage:
 
-**Infrastructure.** There is no CI yet, which matters most for
-`keyword_types.rs`: it is generated, and nothing detects drift when a
-new ansible-core adds keywords. The performance claims above also have no benchmark backing
-them.
+**Keeping up with upstream.** CI checks that `keyword_types.rs` matches
+the ansible-core it was generated from, but nothing yet notices a *newer*
+ansible-core adding keywords, or `meta-runtime`'s supported-version list
+going stale. One scheduled job against the newest release would catch
+both.
 
 **Editor experience.** Advertising `source.fixAll` would give "fix all
 alint issues on save" in every editor for very little code, since
@@ -1187,9 +1173,10 @@ alint issues on save" in every editor for very little code, since
 modules, arguments, `notify:` and `# noqa:` ids; `when:` variables and
 `include_role:` names are the remaining gaps.
 
-**Output and input.** Source-context lines with a caret under the span
-(ruff/rustc style), stdin support, a `.pre-commit-hooks.yaml`, and GitHub
-Actions annotations so findings appear inline on pull requests.
+**Output and input.** A `.pre-commit-hooks.yaml` and stdin support
+first, since they are how most people would adopt alint; then
+source-context lines with a caret under the span (ruff/rustc style) and
+GitHub Actions annotations so findings appear inline on pull requests.
 
 **More autofixes.** `jinja[spacing]` and `no-jinja-when` both need the
 scalar's *source* text rather than its parsed value — templates are

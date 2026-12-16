@@ -6,66 +6,58 @@ reasoning. Anything already shipped is recorded at the bottom.
 
 ---
 
-## Tier 1 — infrastructure gaps (cheap, and everything else rests on them)
+## Tier 1 — keep the knowledge copied from upstream fresh
 
-### ~~CI — nothing exists today~~ — DONE
-`.forgejo/workflows/ci.yml` runs `scripts/ci.sh` on Codeberg's hosted
-runners, in three jobs: fmt + clippy (`-D warnings`) + tests + Rust
-version consistency; the tests on `rust-version` (1.85, which clap
-sets: the old 1.75 claim was never true); and a drift check that
-regenerates `keyword_types.rs` with the ansible-core its header names and
-fails on any difference.
+### Scheduled check against the newest ansible-core
+Two things in the source are copies of upstream facts, and nothing
+notices when upstream moves on:
 
-The generator pipes its output through `rustfmt --edition 2021` so the
-committed table matches what `cargo fmt` produces. That coupling is
-deliberate and load-bearing: without it, `cargo fmt` would reformat the
-generated file and the drift check would then fail against a file nobody
-edited. Keep it if the generator is ever rewritten.
+- `src/ansible/keyword_types.rs`, generated from ansible-core 2.21.2. The
+  CI drift check regenerates it with *that* version, so it catches hand
+  edits and generator changes, not a newer ansible-core adding or
+  retyping keywords.
+- `SUPPORTED_ANSIBLE` in `src/rules/meta.rs`, which names ansible-core
+  branches literally, as upstream does (it currently stops at 2.19).
+  When a branch leaves support, `meta-runtime` starts recommending
+  versions nobody should target. `supported_ansible_also` lets a project
+  work around it, but the list itself still needs updating.
 
-Still open:
-- The drift check catches hand edits and generator changes, not a *new*
-  ansible-core adding keywords: noticing that means regenerating against
-  the newest release on a schedule (ansible-core 2.22+ needs Python
-  3.13, which the default runner image does not have).
+Fix both with one scheduled workflow (weekly is plenty): install the
+newest ansible-core and ansible-lint, regenerate the keyword table,
+compare `SUPPORTED_ANSIBLE` with upstream's, and fail with a readable
+diff. ansible-core 2.22+ needs Python 3.13, which the default runner
+image does not have, so the job has to install it (or use a
+`python:3.13` container image). It should be a separate job from `ci`:
+a new upstream release is a reason to update, not a broken commit.
+
+Keep the generator's `rustfmt --edition 2021` step if it is ever
+rewritten: without it, `cargo fmt` would reformat the generated file and
+the drift check would fail against a file nobody edited.
+
+### Before the first public release
 - No macOS runner on Codeberg. `scripts/ci.sh` runs on macOS; run it
   there before a release.
-
-### ~~`LICENSE` file is missing~~ — DONE
-MIT, `Copyright (c) 2026 A5t4t1ne`, matching the pseudonymous git
-identity the history already uses. A handle is fine here: copyright vests
-in the author whatever name the notice carries. The only practical
-caveat is that enforcing it later means showing you are behind the
-handle — which the commit history and account ownership do.
-
-Still open if publishing to crates.io: `Cargo.toml` has no `authors`,
-`repository` or `description` beyond the one line, and crates.io wants
-`repository` for the sidebar link.
-
-### No benchmarks
-The README makes specific performance claims ("~25,000 tasks peaks well
-under 20 MiB", timings in µs) with nothing to verify or regression-test
-them. A small `benches/` harness over a generated repo would let the
-claims be checked and would catch a rule that accidentally goes
-quadratic. Note the project's own no-dependency stance argues against
-pulling in criterion — a hand-rolled timing harness fits better.
+- `Cargo.toml` has no `repository` or `authors`; crates.io wants
+  `repository` for the sidebar link.
+- `scripts/bench.sh` is run by hand only. Nothing fails when a rule
+  goes quadratic; a coarse time budget in CI would catch that, though
+  shared runners make tight limits flaky.
 
 ---
 
-## Tier 2 — high user value, and now cheap
+## Tier 2 — adoption first, then editor ergonomics
 
-### ~~LSP completion~~ — DONE
-`src/lsp/completion.rs`. Task keywords, fully qualified module names,
-module arguments with types and choices, `notify:` handlers, and rule ids
-after `# noqa:`.
+### `.pre-commit-hooks.yaml`
+ansible-lint users overwhelmingly drive it through pre-commit. A hook
+definition is a dozen lines and is the most likely way anyone else
+adopts this. Now that release binaries exist, a `language: system` hook
+or a cargo-installed one are both viable.
 
-Still open, deliberately deferred as lower value:
-- `when:`/Jinja → variables from `register:` and `vars:` earlier in the
-  document. Needs a scope model (which variables are in scope at this
-  point) that none of the other contexts required.
-- `include_role:`/`import_role:` → role names from the workspace, which
-  means walking `roles/` and caching it.
-- Rule ids inside `.ansible-lint` itself (hover already does this; the
-  completion context detector does not yet special-case config files).
+### stdin support (`alint -`)
+Needed for editor pipelines, `pre-commit`, and quick one-off checks.
+`lint_source` already takes a buffer, so this is CLI plumbing plus a
+decision about what path to report (`--stdin-filename`, since file kind
+is derived from the path).
 
 ### `source.fixAll` + `textDocument/formatting`
 `fix.rs` already produces verified edits and the LSP already offers them
@@ -80,16 +72,26 @@ line with a caret under the span (ruff/rustc style) makes findings
 readable without jumping to the file. The spans are already exact enough
 to render this.
 
-### stdin support (`alint -`)
-Needed for editor pipelines, `pre-commit`, and quick one-off checks.
-`lint_source` already takes a buffer, so this is CLI plumbing plus a
-decision about what path to report (`--stdin-filename`, since file kind
-is derived from the path).
+### LSP: register the config-file watcher
+`src/lsp/server.rs` already reloads the config and re-lints on
+`workspace/didChangeWatchedFiles`, but never asks for it: most clients
+(VS Code included) only send that notification for globs the server
+registers through `client/registerCapability`. Until it does, config
+reloads in practice only when `.ansible-lint` is saved inside the editor,
+and a `git checkout` or a `sed` goes unnoticed. What is left is sending
+the registration after `initialized` (when the client advertises
+`dynamicRegistration`) and tracking the outgoing request id.
 
-### `.pre-commit-hooks.yaml`
-ansible-lint users overwhelmingly drive it through pre-commit. A hook
-definition is a dozen lines and is the most likely way anyone else
-adopts this.
+### Completion gaps
+`src/lsp/completion.rs` covers task keywords, module names, arguments,
+`notify:` and `# noqa:` ids. Deliberately deferred as lower value:
+- `when:`/Jinja → variables from `register:` and `vars:` earlier in the
+  document. Needs a scope model (which variables are in scope at this
+  point) that none of the other contexts required.
+- `include_role:`/`import_role:` → role names from the workspace, which
+  means walking `roles/` and caching it.
+- Rule ids inside `.ansible-lint` itself (hover already does this; the
+  completion context detector does not yet special-case config files).
 
 ---
 
@@ -127,41 +129,27 @@ The spec table already carries more than the rule consumes:
 
 ### Config coverage
 Supported today: `profile`, `exclude_paths`, `skip_list`, `warn_list`,
-`enable_list`, `supported_ansible_also`, plus a `.yamllint` subset.
-Missing and worth adding:
+`enable_list`, `supported_ansible_also`, `mock_modules`, `mock_roles`,
+`loop_var_prefix`, `max_tasks`, `max_block_depth`, and `.yamllint` read
+the way yamllint reads it (`extends:` included). Missing:
 
 - `var_naming_pattern` — `src/rules/vars.rs` hardcodes
   `^[a-z_][a-z0-9_]*$` as *both* a display string (`PATTERN_DESC`) and a
   hand-written `is_valid_var_name`. Teams with a house style currently
-  cannot use `var-naming` at all. **This is harder than it looks**: the
-  project has no regex engine on purpose ("every text check is a
-  hand-rolled scan"), so supporting an arbitrary user pattern means
-  either taking a regex dependency — a real departure from the design —
-  or accepting a restricted character-class subset that covers the
-  patterns people actually write. Decide which before starting.
-- `.yamllint` `extends:` is not resolved (assumed to be `default`).
-- `mock_modules` / `mock_roles` / `kinds` for projects that lean on them.
-
-### LSP: watch the config file properly
-Config reloads only when `.ansible-lint` is saved *inside the editor*. An
-external change — `git checkout`, another editor, a `sed` — is not
-noticed. Fixing means registering `workspace/didChangeWatchedFiles` via
-`client/registerCapability`, which also means tracking outgoing request
-ids. Small but not zero.
+  cannot use `var-naming` at all. The earlier blocker (no regex engine)
+  is gone: `src/rules/schema/regex.rs` is a small engine with Python
+  `re.search` semantics, and `loop_var_prefix` already uses it. Same
+  pattern here: compile once from config, fall back to the hand-written
+  check when the key is absent, report a pattern the engine cannot read
+  rather than guessing.
+- `kinds` for projects that lean on it.
 
 ### Rules not yet implemented
-Measured against ansible-lint 26.9 on six sample projects (2026-10), the
-upstream findings alint still has no rule for, most frequent first:
-`syntax-check[*]` (74 — mostly environment:
-uninstalled roles/modules),
-`no-same-owner` (12,
-opt-in), `yaml[brackets|colons|braces|commas|hyphens|comments-indentation]`
-(~24), `meta-incorrect` (8), `loop-var-prefix` (8), `meta-video-links`
-(4), `galaxy-version-incorrect` (4, opt-in), `no-tabs` (3),
-`jinja[invalid]` (3), `no-log-password` (2, opt-in), `complexity` (2),
-`sanity` (6), `avoid-implicit` (1), `fqcn[deep]` (1, a `.py` file).
-
-These are additive and low risk — one file each plus a `REGISTRY` line.
+Of the upstream findings measured on the sample projects in 2026-10,
+only `jinja[invalid]` is still without a rule (it exists in `noqa.rs`
+as an alias target only). `syntax-check[*]` is covered as far as it can
+be without running Ansible (`src/rules/syntax_check.rs`). Re-measure
+against the current ansible-lint before picking the next batch.
 
 ### `schema` without ansible-lint installed
 `schema` reads ansible-lint's JSON schemas from where it is installed,
@@ -175,21 +163,7 @@ come from other repositories again.
 Also open: a play's `collections:` keyword and the collection a role or
 test target lives in are not used for resolving short module names
 (neither does upstream; in a collection's own test targets that makes
-`group:` read as the builtin); `var_naming_pattern` and
-`loop_var_prefix` config keys; files git tracks despite `.gitignore`.
-
-`loop-var-prefix` is the natural follow-on to `var-naming[no-role-prefix]`:
-same idea (a role's names should not collide with anyone else's), same
-role-detection machinery, applied to `loop_control.loop_var`.
-
-### `meta-runtime`'s supported list will go stale
-`SUPPORTED_ANSIBLE` in `src/rules/meta.rs` names ansible-core branches
-literally, exactly as upstream does. When 2.15 leaves support and 2.20
-arrives, the rule starts recommending versions nobody should target.
-`supported_ansible_also` lets a project work around it, but the list
-itself needs a maintainer or a generator — the same problem the spec
-tables have, and worth solving the same way (a drift check in CI that
-notices when the constant no longer matches upstream's).
+`group:` read as the builtin); files git tracks despite `.gitignore`.
 
 ---
 
@@ -219,8 +193,7 @@ lines. `codeclimate` and `junit` follow if anyone asks.
 ## Tier 5 — distribution
 
 Nothing here is interesting, but all of it is between the project and
-anyone actually using it: a release workflow with prebuilt binaries,
-publishing to crates.io, shell completions (clap generates them), a man
+anyone actually using it: publishing to crates.io, shell completions (clap generates them), a man
 page, `CHANGELOG.md`, and `CONTRIBUTING.md` describing the "one file in
 `src/rules/`, one `REGISTRY` line, tests via `testutil`" loop.
 
@@ -235,9 +208,11 @@ page, `CHANGELOG.md`, and `CONTRIBUTING.md` describing the "one file in
   module with one of those names. If that ever surfaces, the fix is a
   small deny-list, not reinstating the old mapping.
 - **Generated table staleness.** `keyword_types.rs` is generated from
-  ansible-core 2.21.2. Until the CI drift check exists, it decays
-  silently. (`argspecs.rs` used to be generated too; module specs are now
-  read from the installed ansible-core at lint time.)
+  ansible-core 2.21.2. The CI drift check keeps it consistent with that
+  version, but it still decays silently as newer releases ship, until
+  the scheduled check in Tier 1 exists. (`argspecs.rs` used to be
+  generated too; module specs are now read from the installed
+  ansible-core at lint time.)
 - **Block-level keywords are unchecked.** `keyword[type]` sees tasks and
   plays, but `collect_tasks` flattens `block`/`rescue`/`always` without
   ever emitting the block mapping itself, so `no_log: asdf` on a block
@@ -261,6 +236,38 @@ page, `CHANGELOG.md`, and `CONTRIBUTING.md` describing the "one file in
 ---
 
 # Shipped
+
+## CI, release binaries, LICENSE, benchmark
+- `.forgejo/workflows/ci.yml` runs `scripts/ci.sh` on Codeberg's hosted
+  runners in three jobs: fmt + clippy (`-D warnings`) + tests + toolchain
+  version consistency; the tests on `rust-version` (1.85, set by clap:
+  the old 1.75 claim was never true); and a drift check that regenerates
+  `keyword_types.rs` with the ansible-core its header names.
+- `.forgejo/workflows/release.yml` + `scripts/release.sh`: binaries for
+  x86_64/aarch64 Linux (glibc 2.17) and macOS, built with
+  cargo-zigbuild, attached to the Codeberg release of a `v*` tag. Needs
+  the `RELEASE_TOKEN` secret.
+- `LICENSE`: MIT, `Copyright (c) 2026 A5t4t1ne`, matching the
+  pseudonymous git identity the history uses. Copyright vests in the
+  author whatever name the notice carries; enforcing it later means
+  showing you are behind the handle, which the commit history and
+  account ownership do.
+- `scripts/bench.sh`: a synthetic repository (500 roles, ~25,500 tasks)
+  timed under alint and, when installed, ansible-lint, with peak RSS
+  measured on Linux and macOS. Hand-run, not wired into CI.
+
+## Upstream rules batch
+no-tabs, playbook-extension, avoid-implicit, meta-incorrect,
+meta-video-links, complexity, loop-var-prefix, sanity, fqcn[deep],
+event-query, the remaining yamllint token rules, and the opt-in rules
+(no-same-owner, no-prompting, no-log-password, galaxy-version-incorrect,
+jinja-template-extension, role-argument-spec), each compared with
+ansible-lint 26.11, 25.12, 24.12 and 6.22.
+
+## LSP completion
+`src/lsp/completion.rs`: task keywords, fully qualified module names,
+module arguments with types and choices, `notify:` handlers, and rule
+ids after `# noqa:`.
 
 ## Collection metadata and role-prefix rules
 Four gaps closed at once, all reported by running upstream ansible-lint
