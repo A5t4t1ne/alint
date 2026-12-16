@@ -5,6 +5,16 @@ ARG UBUNTU_VERSION=24.04
 FROM ubuntu:${UBUNTU_VERSION}
 
 ARG DEBIAN_FRONTEND=noninteractive
+
+# Pinned so that rebuilding the image gives the same tools, not whatever
+# is newest that day. RUST_VERSION must match rust-toolchain.toml
+# (scripts/ci.sh versions checks it). The Ansible versions are what this
+# image resolved to when last built: ansible-core 2.22+ needs Python 3.13,
+# and Ubuntu 24.04 ships 3.12, so 2.21 is as new as this base goes.
+ARG RUST_VERSION=1.100.1
+ARG ANSIBLE_VERSION=14.7.0
+ARG ANSIBLE_CORE_VERSION=2.21.7
+ARG ANSIBLE_LINT_VERSION=26.11.1
 ARG USERNAME=dev
 ARG UID=1000
 ARG GID=1000
@@ -45,15 +55,18 @@ RUN (getent group wheel >/dev/null || groupadd wheel) \
     && chmod 0440 /etc/sudoers.d/wheel \
     && visudo -cf /etc/sudoers.d/wheel
 
-# --- Ansible + ansible-lint (newest stable from PyPI at build time) ---
+# --- Ansible + ansible-lint (versions pinned above) ---
 # Isolated venv so it doesn't clash with Ubuntu's system Python packages.
 RUN python3 -m venv /opt/ansible \
     && /opt/ansible/bin/pip install --no-cache-dir --upgrade pip \
-    && /opt/ansible/bin/pip install --no-cache-dir ansible ansible-lint \
+    && /opt/ansible/bin/pip install --no-cache-dir \
+        "ansible==${ANSIBLE_VERSION}" \
+        "ansible-core==${ANSIBLE_CORE_VERSION}" \
+        "ansible-lint==${ANSIBLE_LINT_VERSION}" \
     && for b in /opt/ansible/bin/ansible*; do ln -sf "$b" /usr/local/bin/; done \
     && ansible --version && ansible-lint --version
 
-# --- Rust (newest stable at build time, via rustup) ---
+# --- Rust (RUST_VERSION, via rustup) ---
 ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     PATH=/usr/local/cargo/bin:$PATH
@@ -61,10 +74,11 @@ RUN mkdir -p ${RUSTUP_HOME} ${CARGO_HOME} && chown -R ${UID}:${GID} ${RUSTUP_HOM
 
 USER ${USERNAME}
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-        | sh -s -- -y --profile default --default-toolchain stable \
+        | sh -s -- -y --profile default --default-toolchain "${RUST_VERSION}" \
     && rustup component add rust-src rust-analyzer llvm-tools-preview clippy rustfmt \
-    && cargo install --locked cargo-edit cargo-watch cargo-nextest cargo-audit \
-        cargo-expand cargo-deny bacon \
+    && cargo install --locked cargo-edit@0.13.14 cargo-watch@8.5.3 \
+        cargo-nextest@0.9.154 cargo-audit@0.23.0 cargo-expand@1.0.130 \
+        cargo-deny@0.22.3 bacon@3.27.0 \
     && rm -rf ${CARGO_HOME}/registry ${CARGO_HOME}/git \
     && mkdir ${CARGO_HOME}/registry ${CARGO_HOME}/git
 # ^ Recreated empty, as this user: run.sh mounts named volumes here, and a
